@@ -382,6 +382,9 @@ where
                 .unwrap_or_default();
             let hint = match status.as_u16() {
                 401 if api.token.is_none() => "; set FORGE_TOKEN to the operator token `forge serve` printed",
+                401 if api.token.as_deref().is_some_and(|t| t.starts_with("forge_rn_")) => {
+                    "; FORGE_TOKEN holds the runner token, which is only for `forge agent`"
+                }
                 401 => "; FORGE_TOKEN is not an active operator token",
                 421 => "; FORGE_API must be the URL the server was started with",
                 _ => "",

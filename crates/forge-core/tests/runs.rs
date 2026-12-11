@@ -808,3 +808,23 @@ async fn max_wall_clock_minutes_fails_the_run() {
     assert!(run["reason"].as_str().unwrap().contains("maxWallClockMinutes (240)"));
     assert!(f.claim().await.is_none());
 }
+
+#[tokio::test]
+async fn a_runner_token_on_an_operator_route_names_the_token_it_needs() {
+    let f = Forge::new().await;
+    for uri in ["/runs", "/runners"] {
+        let req = request("GET", uri)
+            .header("authorization", format!("Bearer {RUNNER_TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let (resp, body) = send_json(&f.app, req).await;
+        assert_eq!(resp.status(), 401, "{uri}");
+        assert!(
+            body["detail"]
+                .as_str()
+                .unwrap()
+                .contains("the operator token (forge_op_...)"),
+            "{uri}: {body}"
+        );
+    }
+}

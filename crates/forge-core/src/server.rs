@@ -455,7 +455,17 @@ async fn dispatch(state: Arc<AppState>, op: &'static Operation, mut req: Request
             Some(c) => {
                 req.extensions_mut().insert(c);
             }
-            None => return unauthorized(op, "the bearer token is not valid for this operation"),
+            None => {
+                let wanted = match (operator_route, op.accepts("runnerToken") && handler.is_some()) {
+                    (true, false) => "the operator token (forge_op_...)",
+                    (false, true) => "a runner token (forge_rn_...) bound to the session's runner",
+                    _ => "the operator token (forge_op_...) or a runner token (forge_rn_...)",
+                };
+                return unauthorized(
+                    op,
+                    &format!("the bearer token is not valid for this operation; it takes {wanted}"),
+                );
+            }
         }
     }
     match handler {
