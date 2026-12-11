@@ -1,0 +1,8 @@
+# A scorer with an empty rubric.
+base: full
+expect:
+  - {severity: error, rule: scorer-body}
+patch:
+  - file: "scorers/quality/scorer.md"
+    replace: "Judge whether the change is readable and tested.\n"
+    with: "\n"

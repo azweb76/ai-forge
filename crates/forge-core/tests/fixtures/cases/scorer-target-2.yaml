@@ -1,0 +1,8 @@
+# A scorer targets workers and stages.
+base: full
+expect:
+  - {severity: error, rule: scorer-target}
+patch:
+  - file: "scorers/quality/scorer.md"
+    replace: "workers: [implementer]\n"
+    with: "workers: [implementer]\nstages: [audit]\n"

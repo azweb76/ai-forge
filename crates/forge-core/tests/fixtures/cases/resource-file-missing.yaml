@@ -1,0 +1,8 @@
+# A worker directory without worker.md.
+base: full
+expect:
+  - {severity: error, rule: resource-file-missing}
+patch:
+  - file: "workers/helper/README.md"
+    write: |
+      No worker here.

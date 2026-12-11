@@ -1,0 +1,8 @@
+# signatureScheme with token auth.
+base: full
+expect:
+  - {severity: error, rule: webhook-signature-scheme}
+patch:
+  - file: "webhooks/sentry.yaml"
+    replace: "authMode: signature"
+    with: "authMode: token"

@@ -1,0 +1,11 @@
+# A nested scope staffed by its parent scope's worker.
+base: full
+expect:
+  - {severity: error, rule: worker-containment}
+patch:
+  - file: "factory.yaml"
+    replace: "          prompt: Audit the change against the spec.\n"
+    with: "          start:\n            to: recheck\n          stages:\n            recheck:\n              worker: auditor\n              prompt: Recheck the spec.\n              to: end\n"
+  - file: "factory.yaml"
+    replace: "          worker: auditor\n          start:"
+    with: "          worker: lead\n          start:"

@@ -1,0 +1,5 @@
+description: macOS for app builds.
+platform:
+  os: macos
+  mac:
+    version: "15"

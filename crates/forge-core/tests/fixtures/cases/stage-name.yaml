@@ -1,0 +1,11 @@
+# A stage named end.
+base: full
+expect:
+  - {severity: error, rule: stage-name}
+patch:
+  - file: "factory.yaml"
+    replace: "    handoff:\n"
+    with: "    end:\n"
+  - file: "factory.yaml"
+    replace: "      to: handoff\n"
+    with: "      to: end\n"

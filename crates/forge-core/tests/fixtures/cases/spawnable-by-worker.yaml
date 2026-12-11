@@ -1,0 +1,11 @@
+# spawnableBy names no worker.
+base: minimal
+expect:
+  - {severity: error, rule: spawnable-by-worker}
+patch:
+  - file: "workers/helper/worker.md"
+    write: |
+      ---
+      spawnableBy: [foreman, ghost]
+      ---
+      You help.

@@ -1,0 +1,8 @@
+# Two configurations share a name.
+base: full
+expect:
+  - {severity: error, rule: suite-configurations}
+patch:
+  - file: "benchmarks/impl-bench/suite.yaml"
+    replace: "  - name: bigger-model\n"
+    with: "  - name: baseline\n"

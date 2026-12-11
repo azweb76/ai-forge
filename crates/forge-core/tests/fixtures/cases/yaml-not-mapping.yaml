@@ -1,0 +1,8 @@
+# A runner file that is a list.
+base: full
+expect:
+  - {severity: error, rule: yaml-not-mapping}
+patch:
+  - file: "runners/mac.yaml"
+    write: |
+      - macos

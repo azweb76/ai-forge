@@ -1,0 +1,5 @@
+schemaVersion: "0.1"
+name: Minimal
+repositories: []
+workerDefaults:
+  model: default-model

@@ -1,0 +1,8 @@
+# workerDefaults sets neither model nor harness.
+base: minimal
+expect:
+  - {severity: error, rule: model-xor-harness}
+patch:
+  - file: "factory.yaml"
+    replace: "  model: default-model\n"
+    with: "  runner: null\n"

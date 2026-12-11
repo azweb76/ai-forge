@@ -1,0 +1,8 @@
+# Two schedules without a name.
+base: full
+expect:
+  - {severity: error, rule: schedule-name}
+patch:
+  - file: "automations/nightly/automation.md"
+    replace: "      name: hourly\n"
+    with: ""

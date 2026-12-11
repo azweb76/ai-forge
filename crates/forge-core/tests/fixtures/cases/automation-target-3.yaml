@@ -1,0 +1,8 @@
+# An automation names no stage.
+base: full
+expect:
+  - {severity: error, rule: automation-target}
+patch:
+  - file: "automations/issue-labeled/automation.md"
+    replace: "stage: spec\n"
+    with: "stage: review\n"

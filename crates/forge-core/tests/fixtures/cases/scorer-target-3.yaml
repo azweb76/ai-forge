@@ -1,0 +1,17 @@
+# A scorer targets stages without a blueprint.
+base: minimal
+expect:
+  - {severity: error, rule: scorer-target}
+patch:
+  - file: "scorers/s/scorer.md"
+    write: |
+      ---
+      name: S
+      model: m
+      stages: [spec]
+      labels:
+        - {value: ok, score: 1}
+        - {value: no, score: 0}
+      passingScore: 1
+      ---
+      Rubric.

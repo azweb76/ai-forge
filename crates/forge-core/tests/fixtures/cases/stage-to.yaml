@@ -1,0 +1,8 @@
+# to names no sibling stage.
+base: full
+expect:
+  - {severity: error, rule: stage-to}
+patch:
+  - file: "factory.yaml"
+    replace: "      prompt: Summarize the outcome for the requester.\n      to: end\n"
+    with: "      prompt: Summarize the outcome for the requester.\n      to: nowhere\n"

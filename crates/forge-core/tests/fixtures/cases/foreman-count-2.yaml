@@ -1,0 +1,8 @@
+# No foreman.
+base: minimal
+expect:
+  - {severity: error, rule: foreman-count}
+patch:
+  - file: "workers/foreman/worker.md"
+    replace: "workerRole: foreman"
+    with: "workerRole: custom"

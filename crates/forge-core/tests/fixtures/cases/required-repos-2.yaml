@@ -1,0 +1,20 @@
+# requiredRepos names a repository on the wrong forge.
+base: full
+expect:
+  - {severity: error, rule: required-repos}
+patch:
+  - file: "automations/nightly/automation.md"
+    write: |
+      ---
+      worker: foreman
+      requiredRepos:
+        - owner: acme/platform
+          name: web
+          codeForge: github
+      triggers:
+        - provider: schedule
+          event: cron_fired
+          schedule:
+            cron: "@daily"
+      ---
+      Sweep.

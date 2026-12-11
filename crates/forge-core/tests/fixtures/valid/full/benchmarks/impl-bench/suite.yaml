@@ -1,0 +1,11 @@
+name: Implementation bench
+worker: implementer
+correctnessScorer:
+  runner: linux
+configurations:
+  - name: baseline
+  - name: bigger-model
+    workers:
+      - worker: implementer
+        model: bigger-model
+tasks: [add-endpoint, fix-bug]

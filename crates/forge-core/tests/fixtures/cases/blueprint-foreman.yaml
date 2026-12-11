@@ -1,0 +1,8 @@
+# blueprint.worker is not the foreman.
+base: full
+expect:
+  - {severity: error, rule: blueprint-foreman}
+patch:
+  - file: "factory.yaml"
+    replace: "blueprint:\n  worker: foreman\n"
+    with: "blueprint:\n  worker: auditor\n"

@@ -1,0 +1,8 @@
+# Two scorers share a name.
+base: full
+expect:
+  - {severity: error, rule: scorer-name-unique}
+patch:
+  - file: "scorers/flow/scorer.md"
+    replace: "name: Audit follow-through"
+    with: "name: Code quality"

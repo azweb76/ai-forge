@@ -1,0 +1,8 @@
+# workerDefaults sets model and harness.
+base: full
+expect:
+  - {severity: error, rule: model-xor-harness}
+patch:
+  - file: "factory.yaml"
+    replace: "workerDefaults:\n"
+    with: "workerDefaults:\n  model: other-model\n"

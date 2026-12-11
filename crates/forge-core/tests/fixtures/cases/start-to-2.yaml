@@ -1,0 +1,8 @@
+# start.to names a stage in another scope.
+base: full
+expect:
+  - {severity: error, rule: start-to}
+patch:
+  - file: "factory.yaml"
+    replace: "  start:\n    to: intake\n"
+    with: "  start:\n    to: [{stage: intake, when: always}, {stage: spec, when: never}]\n"

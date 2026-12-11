@@ -1,0 +1,9 @@
+description: Default Linux sandbox.
+platform:
+  os: linux
+  arch: x86_64
+  linux:
+    dockerImage: ghcr.io/acme/agent:1
+    registryCredentialSecretName: REGISTRY_TOKEN
+setupCommands:
+  - npm ci

@@ -1,0 +1,11 @@
+# A worker directory whose name ends in a space.
+base: full
+expect:
+  - {severity: error, rule: path-identity}
+patch:
+  - file: "workers/helper /worker.md"
+    write: |
+      ---
+      workerRole: custom
+      ---
+      You help.

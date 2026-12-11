@@ -1,0 +1,8 @@
+# A scorer targets no worker directory.
+base: full
+expect:
+  - {severity: error, rule: scorer-target}
+patch:
+  - file: "scorers/quality/scorer.md"
+    replace: "workers: [implementer]"
+    with: "workers: [ghost]"

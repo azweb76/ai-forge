@@ -1,0 +1,8 @@
+# Warp's webhook_ids key, which Forge does not use.
+base: full
+expect:
+  - {severity: warning, rule: trigger-filter-unknown}
+patch:
+  - file: "automations/sentry-alert/automation.md"
+    replace: "      webhook: sentry\n"
+    with: "      webhook_ids: [abc]\n"

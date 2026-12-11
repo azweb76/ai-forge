@@ -1,0 +1,9 @@
+# A suite targets a stage without a blueprint.
+base: minimal
+expect:
+  - {severity: error, rule: suite-target}
+patch:
+  - file: "benchmarks/b/suite.yaml"
+    write: |
+      name: B
+      stage: spec

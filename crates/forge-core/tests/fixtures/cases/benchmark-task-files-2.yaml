@@ -1,0 +1,8 @@
+# A task file the suite does not list.
+base: full
+expect:
+  - {severity: error, rule: benchmark-task-files}
+patch:
+  - file: "benchmarks/impl-bench/suite.yaml"
+    replace: "tasks: [add-endpoint, fix-bug]"
+    with: "tasks: [add-endpoint]"

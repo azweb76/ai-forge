@@ -1,0 +1,8 @@
+# spawnableBy beside a blueprint.
+base: full
+expect:
+  - {severity: error, rule: spawnable-by-blueprint}
+patch:
+  - file: "workers/auditor/worker.md"
+    replace: "workerRole: review\n"
+    with: "workerRole: review\nspawnableBy: [foreman]\n"

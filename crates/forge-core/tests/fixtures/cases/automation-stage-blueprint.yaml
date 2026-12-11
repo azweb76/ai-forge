@@ -1,0 +1,14 @@
+# A stage target without a blueprint.
+base: minimal
+expect:
+  - {severity: error, rule: automation-stage-blueprint}
+patch:
+  - file: "automations/a/automation.md"
+    write: |
+      ---
+      stage: spec
+      triggers:
+        - provider: github
+          event: issue_labeled
+      ---
+      Go.

@@ -1,0 +1,8 @@
+# A schedule trigger without schedule.
+base: full
+expect:
+  - {severity: error, rule: trigger-schedule}
+patch:
+  - file: "automations/nightly/automation.md"
+    replace: "    schedule:\n      cron: \"0 6 * * 1-5\"\n"
+    with: ""

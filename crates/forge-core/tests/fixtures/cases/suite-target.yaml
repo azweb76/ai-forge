@@ -1,0 +1,8 @@
+# A suite targets no worker directory.
+base: full
+expect:
+  - {severity: error, rule: suite-target}
+patch:
+  - file: "benchmarks/impl-bench/suite.yaml"
+    replace: "worker: implementer\n"
+    with: "worker: ghost\n"

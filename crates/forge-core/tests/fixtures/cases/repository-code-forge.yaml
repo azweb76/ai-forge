@@ -1,0 +1,8 @@
+# Two forges, and a repository that sets none.
+base: full
+expect:
+  - {severity: error, rule: repository-code-forge}
+patch:
+  - file: "factory.yaml"
+    replace: "  - owner: acme/platform\n    name: web\n    codeForge: gitlab\n"
+    with: "  - owner: acme/platform\n    name: web\n"

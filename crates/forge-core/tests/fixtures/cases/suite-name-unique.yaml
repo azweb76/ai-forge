@@ -1,0 +1,9 @@
+# Two suites share a name.
+base: full
+expect:
+  - {severity: error, rule: suite-name-unique}
+patch:
+  - file: "benchmarks/other/suite.yaml"
+    write: |
+      name: Implementation bench
+      scopeMode: task

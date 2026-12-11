@@ -1,0 +1,8 @@
+# requiredRepos names an undeclared repository.
+base: full
+expect:
+  - {severity: error, rule: required-repos}
+patch:
+  - file: "workers/implementer/worker.md"
+    replace: "    name: api\n"
+    with: "    name: billing\n"

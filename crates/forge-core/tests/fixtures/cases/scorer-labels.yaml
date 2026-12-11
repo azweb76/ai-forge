@@ -1,0 +1,8 @@
+# Every label passes.
+base: full
+expect:
+  - {severity: error, rule: scorer-labels}
+patch:
+  - file: "scorers/quality/scorer.md"
+    replace: "    score: 0\n"
+    with: "    score: 0.5\n"

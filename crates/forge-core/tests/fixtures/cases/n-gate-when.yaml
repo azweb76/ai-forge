@@ -1,0 +1,5 @@
+# The reference fixture's gate with a when sentence.
+base: full
+expect:
+  - {severity: note, rule: gate-when}
+patch:

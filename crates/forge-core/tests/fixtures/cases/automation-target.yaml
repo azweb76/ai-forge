@@ -1,0 +1,8 @@
+# An automation names a worker and a stage.
+base: full
+expect:
+  - {severity: error, rule: automation-target}
+patch:
+  - file: "automations/issue-labeled/automation.md"
+    replace: "stage: spec\n"
+    with: "stage: spec\nworker: foreman\n"

@@ -1,0 +1,966 @@
+openapi: 3.2.1
+info:
+  title: Forge Factory API
+  version: 0.1.0
+  summary: Control plane for Open Factory Spec v0.1.
+  description: |
+    Forge Factory loads one factory tree (`FORGE_FACTORY`), walks its blueprint, and places each
+    stage on a runner. The CLI, the console, and runners are clients of this API.
+
+    Every operation is listed from the first release. An operation whose phase has not landed
+    returns 501 with `application/problem+json` that echoes its `operationId`. The phase is in
+    each operation's `x-forge-phase`.
+
+    Every route requires a bearer credential except `GET /openapi.json`, `GET /docs`, and
+    `ingestWebhook`. Requests whose `Host` is not the configured host get 421. State-changing
+    requests that carry an `Origin` header must come from the configured origin.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: http://127.0.0.1:8740
+    description: Default loopback bind.
+tags:
+  - name: factory
+    description: Read and edit the factory tree in `FORGE_FACTORY`.
+  - name: runs
+    description: Runs, stage visits, and gates.
+  - name: runners
+    description: Runner registration and session leases.
+  - name: intake
+    description: Webhooks and provider events.
+  - name: scoring
+    description: Scores and benchmark trials.
+security:
+  - operatorToken: []
+paths:
+  /validate:
+    post:
+      operationId: validateFactory
+      x-forge-phase: 1
+      tags: [factory]
+      summary: Validate the factory tree.
+      description: |
+        Loads `FORGE_FACTORY` and reports schema failures and the cross-file invariants of
+        Open Factory Spec v0.1 §5. A factory with errors still returns 200; `valid` is false.
+      responses:
+        "200":
+          description: Validation report.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationReport"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /factory:
+    get:
+      operationId: getFactory
+      x-forge-phase: 1
+      tags: [factory]
+      summary: Inspect the factory tree.
+      description: |
+        Lists every resource in the spec tree and the phase that executes it. Each file-backed
+        resource carries an `etag`. Stages and gates belong to the `blueprint` resource.
+      responses:
+        "200":
+          description: The factory tree.
+          headers:
+            ETag:
+              description: Hash of the whole tree.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FactoryView"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /factory/{resource}:
+    put:
+      operationId: putFactoryResource
+      x-forge-phase: 4
+      tags: [factory]
+      summary: Replace one spec file.
+      description: |
+        Validates the tree with one file changed, then writes it atomically. `resource` names a
+        spec kind and id, such as `workers%2Fimplementer` or `blueprint`; a `/` inside it is
+        percent-encoded.
+      parameters:
+        - $ref: "#/components/parameters/Resource"
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LaterPhaseBody"
+      responses:
+        "200":
+          description: The resource was written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LaterPhaseBody"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+  /runs:
+    get:
+      operationId: listRuns
+      x-forge-phase: 2
+      tags: [runs]
+      summary: List recent runs.
+      responses:
+        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+    post:
+      operationId: createRun
+      x-forge-phase: 2
+      tags: [runs]
+      summary: Start a run from an intent.
+      security:
+        - operatorToken: []
+        - serviceCredential: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LaterPhaseBody"
+      responses:
+        "201": { $ref: "#/components/responses/LaterPhaseOk" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+  /runs/{runId}:
+    get:
+      operationId: getRun
+      x-forge-phase: 2
+      tags: [runs]
+      summary: Read one run.
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+      responses:
+        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+  /runs/{runId}/cancel:
+    post:
+      operationId: cancelRun
+      x-forge-phase: 2
+      tags: [runs]
+      summary: Cancel a run and revoke its leases.
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+      responses:
+        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+  /runs/{runId}/gates/{gate}:
+    post:
+      operationId: answerGate
+      x-forge-phase: 2
+      tags: [runs]
+      summary: Answer an open gate.
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+        - name: gate
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LaterPhaseBody"
+      responses:
+        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+  /runners/register:
+    post:
+      operationId: registerRunner
+      x-forge-phase: 2
+      tags: [runners]
+      summary: Register a machine and the runner names it hosts.
+      security:
+        - runnerToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LaterPhaseBody"
+      responses:
+        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+  /runners:
+    get:
+      operationId: listRunners
+      x-forge-phase: 2
+      tags: [runners]
+      summary: List registered machines.
+      responses:
+        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+  /sessions/claim:
+    post:
+      operationId: claimSession
+      x-forge-phase: 2
+      tags: [runners]
+      summary: Claim one ready session.
+      security:
+        - runnerToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LaterPhaseBody"
+      responses:
+        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+  /sessions/{sessionId}/heartbeat:
+    post:
+      operationId: heartbeatSession
+      x-forge-phase: 2
+      tags: [runners]
+      summary: Extend a session lease.
+      security:
+        - runnerToken: []
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LaterPhaseBody"
+      responses:
+        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+  /sessions/{sessionId}/log:
+    post:
+      operationId: appendSessionLog
+      x-forge-phase: 2
+      tags: [runners]
+      summary: Append a log chunk to a session.
+      security:
+        - runnerToken: []
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LaterPhaseBody"
+      responses:
+        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+    get:
+      operationId: getSessionLog
+      x-forge-phase: 2
+      tags: [runners]
+      summary: Read a session's stored log chunks.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+        - name: after
+          in: query
+          required: false
+          description: Return chunks after this sequence number.
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+  /sessions/{sessionId}/result:
+    post:
+      operationId: submitSessionResult
+      x-forge-phase: 2
+      tags: [runners]
+      summary: Submit a session's result.
+      security:
+        - runnerToken: []
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LaterPhaseBody"
+      responses:
+        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+  /executors/{harness}:
+    put:
+      operationId: putExecutor
+      x-forge-phase: 4
+      tags: [runners]
+      summary: Set the agent argv for a harness type.
+      parameters:
+        - name: harness
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LaterPhaseBody"
+      responses:
+        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+  /runner-endpoints/{name}:
+    put:
+      operationId: putRunnerEndpoint
+      x-forge-phase: 3
+      tags: [runners]
+      summary: Configure a runner endpoint and issue its token.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LaterPhaseBody"
+      responses:
+        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+  /webhooks/{name}:
+    post:
+      operationId: ingestWebhook
+      x-forge-phase: 5
+      tags: [intake]
+      summary: Receive a delivery for `webhooks/<name>.yaml`.
+      description: Authenticated by the webhook's own secret, not a Forge credential.
+      security: []
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LaterPhaseBody"
+      responses:
+        "202": { $ref: "#/components/responses/LaterPhaseOk" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+  /providers/{provider}/events:
+    post:
+      operationId: ingestProviderEvent
+      x-forge-phase: 5
+      tags: [intake]
+      summary: Receive an event from a first-party provider such as GitHub.
+      description: Authenticated by the provider's signature, not a Forge credential.
+      security: []
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LaterPhaseBody"
+      responses:
+        "202": { $ref: "#/components/responses/LaterPhaseOk" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+  /runs/{runId}/scores:
+    post:
+      operationId: scoreRun
+      x-forge-phase: 6
+      tags: [scoring]
+      summary: Score a finished stage or task.
+      security:
+        - operatorToken: []
+        - serviceCredential: []
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LaterPhaseBody"
+      responses:
+        "201": { $ref: "#/components/responses/LaterPhaseOk" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+  /benchmarks/{suite}/trials:
+    post:
+      operationId: createBenchmarkTrial
+      x-forge-phase: 7
+      tags: [scoring]
+      summary: Start a benchmark trial.
+      parameters:
+        - name: suite
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LaterPhaseBody"
+      responses:
+        "201": { $ref: "#/components/responses/LaterPhaseOk" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "501": { $ref: "#/components/responses/NotImplemented" }
+components:
+  securitySchemes:
+    operatorToken:
+      type: http
+      scheme: bearer
+      description: Printed once by `forge serve` on first start. Held by the CLI and the console.
+    runnerToken:
+      type: http
+      scheme: bearer
+      description: Bound to runner names. Used by `forge-runner` and `forge agent`.
+    serviceCredential:
+      type: http
+      scheme: bearer
+      description: Held by the scheduler and scorer clients inside `forge serve`.
+  parameters:
+    RunId:
+      name: runId
+      in: path
+      required: true
+      schema:
+        type: string
+    SessionId:
+      name: sessionId
+      in: path
+      required: true
+      schema:
+        type: string
+    Resource:
+      name: resource
+      in: path
+      required: true
+      description: A spec kind and id, such as `blueprint` or `workers%2Fimplementer`.
+      schema:
+        type: string
+  responses:
+    Unauthorized:
+      description: No credential, or a credential this operation does not accept.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Forbidden:
+      description: The request came from a foreign `Origin`.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    MisdirectedRequest:
+      description: The `Host` header does not name this server.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    NotImplemented:
+      description: The operation's phase has not landed. The problem echoes the `operationId`.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    InternalError:
+      description: The server could not complete the request.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    LaterPhaseOk:
+      description: Defined by the phase that lands this operation.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/LaterPhaseBody"
+  schemas:
+    Problem:
+      type: object
+      description: RFC 9457 problem details.
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+          format: int32
+        detail:
+          type: string
+        instance:
+          type: string
+        operationId:
+          type: string
+          description: The operation that was called, when one matched.
+        phase:
+          type: integer
+          format: int32
+          description: For 501, the phase that lands the operation.
+        diagnostics:
+          type: array
+          items:
+            $ref: "#/components/schemas/Diagnostic"
+    LaterPhaseBody:
+      type: object
+      description: Placeholder. The phase that lands the operation defines this body.
+      additionalProperties: true
+    Severity:
+      type: string
+      enum: [error, warning, note]
+    Diagnostic:
+      type: object
+      required: [severity, rule, file, pointer, message]
+      properties:
+        severity:
+          $ref: "#/components/schemas/Severity"
+        rule:
+          type: string
+          description: Stable rule id, such as `foreman-count` or `schema/required`.
+        file:
+          type: string
+          description: Path relative to the factory root. Empty for rules about the whole tree.
+        pointer:
+          type: string
+          description: JSON pointer into the file's YAML mapping (the frontmatter, for Markdown).
+        message:
+          type: string
+        line:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 1-based line in the file, when known.
+        column:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 1-based column in the file, when known.
+    ValidationReport:
+      type: object
+      required: [valid, errors, warnings, notes, diagnostics]
+      properties:
+        valid:
+          type: boolean
+          description: True when there are no errors.
+        errors:
+          type: integer
+          format: int64
+        warnings:
+          type: integer
+          format: int64
+        notes:
+          type: integer
+          format: int64
+        diagnostics:
+          type: array
+          items:
+            $ref: "#/components/schemas/Diagnostic"
+    Execution:
+      type: object
+      description: Which phase executes a resource, and whether that phase has landed here.
+      required: [phase, active]
+      properties:
+        phase:
+          type: integer
+          format: int32
+        active:
+          type: boolean
+    Document:
+      type: object
+      description: A parsed YAML mapping, in file order.
+      additionalProperties: true
+    FileResource:
+      type: object
+      required: [resource, file, etag, execution]
+      properties:
+        resource:
+          type: string
+          description: Spec kind and id, such as `workers/implementer`.
+        file:
+          type: string
+          description: Path relative to the factory root.
+        etag:
+          type: string
+          description: Strong entity tag of the file contents, quoted as in HTTP.
+        execution:
+          $ref: "#/components/schemas/Execution"
+    FactoryView:
+      type: object
+      required:
+        - valid
+        - errors
+        - warnings
+        - notes
+        - serverPhase
+        - workers
+        - prompts
+        - stages
+        - gates
+        - runners
+        - skills
+        - automations
+        - webhooks
+        - scorers
+        - benchmarks
+      properties:
+        valid:
+          type: boolean
+        errors:
+          type: integer
+          format: int64
+        warnings:
+          type: integer
+          format: int64
+        notes:
+          type: integer
+          format: int64
+        serverPhase:
+          type: integer
+          format: int32
+          description: The latest phase this server implements.
+        factory:
+          $ref: "#/components/schemas/FactoryFile"
+        blueprint:
+          $ref: "#/components/schemas/BlueprintView"
+        workers:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkerView"
+        prompts:
+          type: array
+          description: Stage prompt files referenced by the blueprint.
+          items:
+            $ref: "#/components/schemas/FileResource"
+        stages:
+          type: array
+          items:
+            $ref: "#/components/schemas/StageView"
+        gates:
+          type: array
+          items:
+            $ref: "#/components/schemas/GateView"
+        runners:
+          type: array
+          items:
+            $ref: "#/components/schemas/RunnerView"
+        skills:
+          type: array
+          items:
+            $ref: "#/components/schemas/SkillView"
+        automations:
+          type: array
+          items:
+            $ref: "#/components/schemas/AutomationView"
+        webhooks:
+          type: array
+          items:
+            $ref: "#/components/schemas/WebhookView"
+        scorers:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScorerView"
+        benchmarks:
+          type: array
+          items:
+            $ref: "#/components/schemas/SuiteView"
+    FactoryFile:
+      type: object
+      required: [resource, file, etag, execution, name, document]
+      properties:
+        resource:
+          type: string
+        file:
+          type: string
+        etag:
+          type: string
+        execution:
+          $ref: "#/components/schemas/Execution"
+        name:
+          type: string
+        document:
+          $ref: "#/components/schemas/Document"
+    BlueprintView:
+      type: object
+      required: [resource, file, etag, execution, worker]
+      properties:
+        resource:
+          type: string
+        file:
+          type: string
+        etag:
+          type: string
+        execution:
+          $ref: "#/components/schemas/Execution"
+        worker:
+          type: string
+          description: The worker that drives the root scope.
+    WorkerView:
+      type: object
+      required: [id, resource, file, etag, execution, role, frontmatter, body]
+      properties:
+        id:
+          type: string
+        resource:
+          type: string
+        file:
+          type: string
+        etag:
+          type: string
+        execution:
+          $ref: "#/components/schemas/Execution"
+        role:
+          type: string
+        frontmatter:
+          $ref: "#/components/schemas/Document"
+        body:
+          type: string
+    StageView:
+      type: object
+      required: [name, resource, scope, scopeWorker, worker, kind, session, to, gates, execution]
+      properties:
+        name:
+          type: string
+        resource:
+          type: string
+          description: Always `blueprint`.
+        scope:
+          type: string
+          description: The enclosing nested stage, or `blueprint` for the root scope.
+        scopeWorker:
+          type: string
+          description: The worker that drives the enclosing scope.
+        worker:
+          type: string
+        kind:
+          type: string
+          enum: [leaf, scope]
+        session:
+          type: string
+          enum: [inline, child]
+          description: Inline when the stage's worker drives the enclosing scope (spec §5.3).
+        to:
+          type: array
+          description: Edge targets in order. `end` completes the scope.
+          items:
+            type: string
+        gates:
+          type: array
+          items:
+            type: string
+        prompt:
+          type: string
+          description: The prompt file, for a leaf stage whose prompt is a file.
+        execution:
+          $ref: "#/components/schemas/Execution"
+    GateView:
+      type: object
+      required: [stage, name, resource, opens, prompt, outputs, execution]
+      properties:
+        stage:
+          type: string
+        name:
+          type: string
+        resource:
+          type: string
+        opens:
+          type: string
+          enum: [every-visit, when]
+          description: A gate without `when` opens on every visit.
+        when:
+          type: string
+        prompt:
+          type: string
+        outputs:
+          type: string
+        execution:
+          $ref: "#/components/schemas/Execution"
+    RunnerView:
+      type: object
+      required: [id, resource, file, etag, execution, os, document]
+      properties:
+        id:
+          type: string
+        resource:
+          type: string
+        file:
+          type: string
+        etag:
+          type: string
+        execution:
+          $ref: "#/components/schemas/Execution"
+        os:
+          type: string
+        document:
+          $ref: "#/components/schemas/Document"
+    SkillView:
+      type: object
+      required: [name, resource, file, etag, execution, scope]
+      properties:
+        name:
+          type: string
+        resource:
+          type: string
+        file:
+          type: string
+          description: The skill's `SKILL.md`.
+        etag:
+          type: string
+        execution:
+          $ref: "#/components/schemas/Execution"
+        scope:
+          type: string
+          enum: [factory, worker]
+        worker:
+          type: string
+          description: The owning worker, for a worker-scoped skill.
+        description:
+          type: string
+    AutomationView:
+      type: object
+      required: [id, resource, file, etag, execution, frontmatter, body]
+      properties:
+        id:
+          type: string
+        resource:
+          type: string
+        file:
+          type: string
+        etag:
+          type: string
+        execution:
+          $ref: "#/components/schemas/Execution"
+        frontmatter:
+          $ref: "#/components/schemas/Document"
+        body:
+          type: string
+    WebhookView:
+      type: object
+      required: [id, resource, file, etag, execution, document]
+      properties:
+        id:
+          type: string
+        resource:
+          type: string
+        file:
+          type: string
+        etag:
+          type: string
+        execution:
+          $ref: "#/components/schemas/Execution"
+        document:
+          $ref: "#/components/schemas/Document"
+    ScorerView:
+      type: object
+      required: [slug, resource, file, etag, execution, frontmatter, body]
+      properties:
+        slug:
+          type: string
+        name:
+          type: string
+        resource:
+          type: string
+        file:
+          type: string
+        etag:
+          type: string
+        execution:
+          $ref: "#/components/schemas/Execution"
+        frontmatter:
+          $ref: "#/components/schemas/Document"
+        body:
+          type: string
+    SuiteView:
+      type: object
+      required: [slug, resource, file, etag, execution, document, tasks]
+      properties:
+        slug:
+          type: string
+        name:
+          type: string
+        resource:
+          type: string
+        file:
+          type: string
+        etag:
+          type: string
+        execution:
+          $ref: "#/components/schemas/Execution"
+        document:
+          $ref: "#/components/schemas/Document"
+        tasks:
+          type: array
+          items:
+            $ref: "#/components/schemas/TaskView"
+    TaskView:
+      type: object
+      required: [slug, resource, file, etag, document]
+      properties:
+        slug:
+          type: string
+        resource:
+          type: string
+        file:
+          type: string
+        etag:
+          type: string
+        document:
+          $ref: "#/components/schemas/Document"

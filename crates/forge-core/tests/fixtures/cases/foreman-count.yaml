@@ -1,0 +1,8 @@
+# Two foremen.
+base: full
+expect:
+  - {severity: error, rule: foreman-count}
+patch:
+  - file: "workers/lead/worker.md"
+    replace: "workerRole: spec"
+    with: "workerRole: foreman"

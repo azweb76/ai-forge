@@ -1,0 +1,8 @@
+# A GitHub trigger with a schedule.
+base: full
+expect:
+  - {severity: error, rule: trigger-schedule}
+patch:
+  - file: "automations/issue-labeled/automation.md"
+    replace: "    event: issue_labeled\n"
+    with: "    event: issue_labeled\n    schedule:\n      cron: \"@daily\"\n"

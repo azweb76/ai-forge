@@ -1,0 +1,22 @@
+{
+  "name": "ai-forge",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.29.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "lint:openapi": "REDOCLY_TELEMETRY=off REDOCLY_SUPPRESS_UPDATE_NOTICE=true redocly lint openapi/forge.openapi.yaml",
+    "check:ts-client": "node scripts/check-ts-client.mjs",
+    "vendor:schemas": "node scripts/vendor-schemas.mjs",
+    "vendor:swagger-ui": "node scripts/vendor-swagger-ui.mjs",
+    "check:swagger-ui": "node scripts/vendor-swagger-ui.mjs --check"
+  },
+  "devDependencies": {
+    "@redocly/cli": "2.90.0",
+    "openapi-typescript": "7.13.0",
+    "swagger-ui-dist": "5.36.0",
+    "typescript": "5.9.3"
+  }
+}

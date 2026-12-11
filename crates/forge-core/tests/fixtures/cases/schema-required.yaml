@@ -1,0 +1,8 @@
+# factory.yaml without name.
+base: full
+expect:
+  - {severity: error, rule: schema/required}
+patch:
+  - file: "factory.yaml"
+    replace: "name: Forge fixture\n"
+    with: ""

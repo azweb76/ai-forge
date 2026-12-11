@@ -1,0 +1,12 @@
+[package]
+name = "forge-openapi"
+description = "Loads and checks the Forge OpenAPI document, and down-converts it for generators that cannot read 3.2."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde_json.workspace = true
+yaml-rust2.workspace = true

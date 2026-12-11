@@ -1,0 +1,8 @@
+# An automation names no worker directory.
+base: full
+expect:
+  - {severity: error, rule: automation-target}
+patch:
+  - file: "automations/sentry-alert/automation.md"
+    replace: "worker: implementer"
+    with: "worker: ghost"
