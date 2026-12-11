@@ -1,0 +1,8 @@
+# A worker names a runner with no file.
+base: full
+expect:
+  - {severity: error, rule: runner-ref}
+patch:
+  - file: "workers/implementer/worker.md"
+    replace: "runner: linux"
+    with: "runner: windows"

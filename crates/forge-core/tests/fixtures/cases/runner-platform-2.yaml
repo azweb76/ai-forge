@@ -1,0 +1,11 @@
+# A Windows runner with a Linux block.
+base: full
+expect:
+  - {severity: error, rule: runner-platform}
+patch:
+  - file: "runners/win.yaml"
+    write: |
+      platform:
+        os: windows
+        linux:
+          dockerImage: x

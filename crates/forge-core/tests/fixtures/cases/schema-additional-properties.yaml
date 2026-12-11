@@ -1,0 +1,8 @@
+# An unknown key without an x- prefix.
+base: full
+expect:
+  - {severity: error, rule: schema/additionalProperties}
+patch:
+  - file: "factory.yaml"
+    replace: "name: Forge fixture\n"
+    with: "name: Forge fixture\nalias: forge\n"

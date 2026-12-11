@@ -1,0 +1,8 @@
+# An unknown spec version.
+base: full
+expect:
+  - {severity: error, rule: schema-version}
+patch:
+  - file: "factory.yaml"
+    replace: "schemaVersion: \"0.1\""
+    with: "schemaVersion: \"0.2\""

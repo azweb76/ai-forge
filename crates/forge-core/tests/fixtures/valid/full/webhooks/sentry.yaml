@@ -1,0 +1,4 @@
+authMode: signature
+signatureScheme: sentry
+secretName: SENTRY_SECRET
+deliveryIdHeader: Request-ID

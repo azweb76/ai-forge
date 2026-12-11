@@ -1,0 +1,8 @@
+# No scorer model anywhere.
+base: full
+expect:
+  - {severity: error, rule: scorer-model}
+patch:
+  - file: "factory.yaml"
+    replace: "scorerDefaults:\n  model: judge-model\n"
+    with: ""

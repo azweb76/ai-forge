@@ -1,0 +1,10 @@
+# A task without startingRepoRefs.
+base: full
+expect:
+  - {severity: warning, rule: benchmark-task-no-refs}
+patch:
+  - file: "benchmarks/impl-bench/tasks/fix-bug.yaml"
+    write: |
+      title: Fix the pagination bug
+      prompt: Page two repeats page one.
+      successCriteria: Page two starts after page one.

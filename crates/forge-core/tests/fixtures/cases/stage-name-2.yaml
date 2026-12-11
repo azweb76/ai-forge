@@ -1,0 +1,11 @@
+# A stage name with a slash.
+base: full
+expect:
+  - {severity: error, rule: stage-name}
+patch:
+  - file: "factory.yaml"
+    replace: "    handoff:\n"
+    with: "    hand/off:\n"
+  - file: "factory.yaml"
+    replace: "      to: handoff\n"
+    with: "      to: hand/off\n"

@@ -1,0 +1,8 @@
+# Broken YAML.
+base: full
+expect:
+  - {severity: error, rule: yaml-syntax}
+patch:
+  - file: "runners/mac.yaml"
+    write: |
+      platform: [os: macos

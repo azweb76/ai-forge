@@ -1,0 +1,8 @@
+# workerDefaults names a runner with no file.
+base: full
+expect:
+  - {severity: error, rule: runner-ref}
+patch:
+  - file: "factory.yaml"
+    replace: "  runner: linux\n"
+    with: "  runner: gpu\n"

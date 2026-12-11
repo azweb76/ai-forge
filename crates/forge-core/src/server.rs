@@ -1,0 +1,628 @@
+//! `forge serve`: the HTTP API.
+//!
+//! Routes come from the OpenAPI document. Each operation is dispatched by its `operationId` to a
+//! handler in [`handlers`]; an operation with no handler yet answers 501 and echoes its id.
+
+use crate::api_doc::{self, Operation};
+use crate::db::Db;
+use crate::{inspect, schemas, tokens, validate};
+use anyhow::{Context, bail};
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{MethodFilter, MethodRouter, get};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::{Arc, RwLock};
+
+pub const DEFAULT_LISTEN: &str = "127.0.0.1:8740";
+
+// ---- configuration ------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct Tls {
+    pub cert: PathBuf,
+    pub key: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// `FORGE_LISTEN`.
+    pub listen: SocketAddr,
+    /// `FORGE_API`: the base URL clients use, without a trailing slash.
+    pub api: String,
+    /// Whether `FORGE_API` was set, rather than derived from `listen`.
+    pub api_explicit: bool,
+    /// `FORGE_DB`.
+    pub db: PathBuf,
+    /// `FORGE_FACTORY`.
+    pub factory: PathBuf,
+    /// `FORGE_TLS_CERT` and `FORGE_TLS_KEY`.
+    pub tls: Option<Tls>,
+}
+
+/// A base URL split into its parts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+}
+
+impl Origin {
+    pub fn parse(url: &str) -> Result<Origin, String> {
+        let (scheme, rest) = url.split_once("://").ok_or("expected scheme://host[:port]")?;
+        let scheme = scheme.to_ascii_lowercase();
+        let default_port = match scheme.as_str() {
+            "http" => 80,
+            "https" => 443,
+            _ => return Err(format!("unsupported scheme `{scheme}`")),
+        };
+        let authority = rest.strip_suffix('/').unwrap_or(rest);
+        if authority.contains(['/', '?', '#', '@']) {
+            return Err("FORGE_API must be scheme://host[:port] with no path".into());
+        }
+        let (host, port) = split_host_port(authority, default_port)?;
+        Ok(Origin { scheme, host, port })
+    }
+
+    pub fn default_port(&self) -> u16 {
+        if self.scheme == "https" { 443 } else { 80 }
+    }
+
+    /// As a browser serialises it in an `Origin` header.
+    pub fn serialize(&self) -> String {
+        if self.port == self.default_port() {
+            format!("{}://{}", self.scheme, self.host)
+        } else {
+            format!("{}://{}:{}", self.scheme, self.host, self.port)
+        }
+    }
+}
+
+/// Splits `host[:port]`, with IPv6 hosts in brackets. Hosts are lower-cased.
+fn split_host_port(authority: &str, default_port: u16) -> Result<(String, u16), String> {
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let (h, after) = rest.split_once(']').ok_or("unclosed `[` in host")?;
+        let port = match after.strip_prefix(':') {
+            Some(p) => p.parse().map_err(|_| format!("bad port `{p}`"))?,
+            None if after.is_empty() => default_port,
+            None => return Err(format!("bad host `{authority}`")),
+        };
+        (format!("[{}]", h.to_ascii_lowercase()), port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (
+                h.to_ascii_lowercase(),
+                p.parse().map_err(|_| format!("bad port `{p}`"))?,
+            ),
+            None => (authority.to_ascii_lowercase(), default_port),
+        }
+    };
+    if host.is_empty() || host == "[]" {
+        return Err("empty host".into());
+    }
+    Ok((host, port))
+}
+
+impl Config {
+    /// Reads `FORGE_LISTEN`, `FORGE_API`, `FORGE_DB`, `FORGE_FACTORY`, `FORGE_TLS_CERT` and
+    /// `FORGE_TLS_KEY`.
+    pub fn from_env() -> anyhow::Result<Config> {
+        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+        Config::build(
+            var("FORGE_LISTEN").as_deref(),
+            var("FORGE_API").as_deref(),
+            var("FORGE_DB").as_deref(),
+            var("FORGE_FACTORY").as_deref(),
+            var("FORGE_TLS_CERT").as_deref(),
+            var("FORGE_TLS_KEY").as_deref(),
+        )
+    }
+
+    pub fn build(
+        listen: Option<&str>,
+        api: Option<&str>,
+        db: Option<&str>,
+        factory: Option<&str>,
+        cert: Option<&str>,
+        key: Option<&str>,
+    ) -> anyhow::Result<Config> {
+        let listen: SocketAddr = listen
+            .unwrap_or(DEFAULT_LISTEN)
+            .parse()
+            .context("FORGE_LISTEN must be an address and port, such as 127.0.0.1:8740")?;
+        let tls = match (cert, key) {
+            (Some(c), Some(k)) => Some(Tls {
+                cert: c.into(),
+                key: k.into(),
+            }),
+            (None, None) => None,
+            _ => bail!("set both FORGE_TLS_CERT and FORGE_TLS_KEY, or neither"),
+        };
+        if !listen.ip().is_loopback() {
+            if tls.is_none() {
+                bail!(
+                    "FORGE_LISTEN is {listen}, which is not a loopback address; a non-loopback address requires FORGE_TLS_CERT and FORGE_TLS_KEY"
+                );
+            }
+            if api.is_none() {
+                bail!("FORGE_LISTEN is {listen}; set FORGE_API to the https URL clients use to reach this server");
+            }
+        }
+        let scheme = if tls.is_some() { "https" } else { "http" };
+        let api_explicit = api.is_some();
+        let api = api
+            .map(|a| a.trim_end_matches('/').to_string())
+            .unwrap_or_else(|| format!("{scheme}://{listen}"));
+        let origin = Origin::parse(&api).map_err(|e| anyhow::anyhow!("FORGE_API {api}: {e}"))?;
+        if origin.scheme != scheme {
+            bail!("FORGE_API is {api}, but the server speaks {scheme}");
+        }
+        Ok(Config {
+            listen,
+            api,
+            api_explicit,
+            db: db.unwrap_or("forge.sqlite").into(),
+            factory: factory.unwrap_or(".").into(),
+            tls,
+        })
+    }
+
+    pub fn origin(&self) -> Origin {
+        Origin::parse(&self.api).expect("checked in Config::build")
+    }
+
+    /// `Host` values this server answers: the `FORGE_API` host, and, on a loopback bind with no
+    /// explicit `FORGE_API`, its loopback aliases.
+    pub fn allowed_hosts(&self) -> Vec<(String, u16)> {
+        let o = self.origin();
+        let mut hosts = vec![(o.host.clone(), o.port)];
+        if !self.api_explicit && self.listen.ip().is_loopback() {
+            let port = self.listen.port();
+            for h in ["127.0.0.1", "localhost", "[::1]"] {
+                hosts.push((h.to_string(), port));
+            }
+        }
+        hosts.sort();
+        hosts.dedup();
+        hosts
+    }
+
+    pub fn allowed_origins(&self) -> Vec<String> {
+        let o = self.origin();
+        self.allowed_hosts()
+            .into_iter()
+            .map(|(host, port)| {
+                Origin {
+                    scheme: o.scheme.clone(),
+                    host,
+                    port,
+                }
+                .serialize()
+            })
+            .collect()
+    }
+}
+
+// ---- state --------------------------------------------------------------------------------
+
+pub struct AppState {
+    pub config: Config,
+    /// Hashes of active operator tokens. `forge serve` is the only writer of the token table,
+    /// so this copy stays current.
+    operator_tokens: RwLock<Vec<String>>,
+    hosts: Vec<(String, u16)>,
+    origins: Vec<String>,
+    /// `/openapi.json` with `servers` pointing at `FORGE_API`.
+    openapi_json: String,
+}
+
+impl AppState {
+    pub fn new(config: Config, operator_token_hashes: Vec<String>) -> Arc<AppState> {
+        let mut doc = api_doc::document().clone();
+        doc["servers"] = json!([{ "url": config.api, "description": "This server (FORGE_API)." }]);
+        Arc::new(AppState {
+            hosts: config.allowed_hosts(),
+            origins: config.allowed_origins(),
+            config,
+            operator_tokens: RwLock::new(operator_token_hashes),
+            openapi_json: serde_json::to_string(&doc).unwrap(),
+        })
+    }
+
+    fn operator_token_ok(&self, token: &str) -> bool {
+        let h = tokens::hash(token);
+        let list = self.operator_tokens.read().unwrap();
+        // Check every entry so timing does not reveal which one matched.
+        list.iter().fold(false, |acc, k| tokens::hashes_equal(k, &h) | acc)
+    }
+}
+
+// ---- problems ------------------------------------------------------------------------------
+
+pub fn problem(status: StatusCode, detail: impl Into<String>, extra: Value) -> Response {
+    let mut body = json!({
+        "type": "about:blank",
+        "title": status.canonical_reason().unwrap_or(""),
+        "status": status.as_u16(),
+        "detail": detail.into(),
+    });
+    if let (Some(b), Value::Object(extra)) = (body.as_object_mut(), extra) {
+        b.extend(extra);
+    }
+    let mut resp = (status, body.to_string()).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/problem+json"),
+    );
+    resp
+}
+
+fn unauthorized(op: &Operation, detail: &str) -> Response {
+    let mut r = problem(StatusCode::UNAUTHORIZED, detail, json!({ "operationId": op.id }));
+    r.headers_mut()
+        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    r
+}
+
+// ---- handlers ------------------------------------------------------------------------------
+
+type HandlerFuture = Pin<Box<dyn Future<Output = Response> + Send>>;
+pub type Handler = fn(Arc<AppState>, Request) -> HandlerFuture;
+
+/// Handlers by `operationId`. An operation in the document without an entry here returns 501.
+pub fn handlers() -> BTreeMap<&'static str, Handler> {
+    let mut m: BTreeMap<&'static str, Handler> = BTreeMap::new();
+    m.insert("validateFactory", |s, r| Box::pin(validate_factory(s, r)));
+    m.insert("getFactory", |s, r| Box::pin(get_factory(s, r)));
+    m
+}
+
+async fn checked(state: &AppState) -> Result<validate::Checked, Response> {
+    let root = state.config.factory.clone();
+    tokio::task::spawn_blocking(move || validate::check(&root))
+        .await
+        .map_err(|e| {
+            tracing::error!("validation task failed: {e}");
+            problem(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "validation failed unexpectedly",
+                json!({}),
+            )
+        })
+}
+
+async fn validate_factory(state: Arc<AppState>, _req: Request) -> Response {
+    match checked(&state).await {
+        Ok(c) => axum::Json(c.report).into_response(),
+        Err(r) => r,
+    }
+}
+
+async fn get_factory(state: Arc<AppState>, req: Request) -> Response {
+    let c = match checked(&state).await {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let (body, etag) = inspect::view(&c);
+    let matches = req
+        .headers()
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|t| t.trim() == etag || t.trim() == "*"));
+    let mut resp = if matches {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        axum::Json(body).into_response()
+    };
+    resp.headers_mut()
+        .insert(header::ETAG, HeaderValue::from_str(&etag).expect("etag is ASCII"));
+    resp
+}
+
+/// Authenticates, then runs the handler for `op` or answers 501.
+async fn dispatch(state: Arc<AppState>, op: &'static Operation, req: Request) -> Response {
+    let handler = handlers().get(op.id.as_str()).copied();
+    if op.needs_credential() {
+        let token = bearer(req.headers());
+        // Only operator tokens exist before phase 2, so an operation that has not landed answers
+        // 501 to an operator, whatever credential it will take when it lands.
+        let operator_route = op.accepts("operatorToken") || handler.is_none();
+        match token {
+            None => return unauthorized(op, "this operation requires a bearer token"),
+            Some(t) if operator_route && state.operator_token_ok(t) => {}
+            Some(_) => return unauthorized(op, "the bearer token is not valid for this operation"),
+        }
+    }
+    match handler {
+        Some(h) => h(state, req).await,
+        None => problem(
+            StatusCode::NOT_IMPLEMENTED,
+            format!(
+                "{} lands in phase {}; this server implements phase {}",
+                op.id,
+                op.phase,
+                api_doc::SERVER_PHASE
+            ),
+            json!({ "operationId": op.id, "phase": op.phase }),
+        ),
+    }
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let v = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = v.split_once(' ')?;
+    (scheme.eq_ignore_ascii_case("bearer") && !token.trim().is_empty()).then(|| token.trim())
+}
+
+// ---- Host and Origin -----------------------------------------------------------------------
+
+/// Refuses a foreign `Host` (421) on every route, which blocks DNS rebinding against a loopback
+/// bind, and a foreign `Origin` (403) on state-changing requests.
+async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| req.uri().authority().map(|a| a.to_string()));
+    let default_port = state.config.origin().default_port();
+    let host_ok = host
+        .as_deref()
+        .and_then(|h| split_host_port(h, default_port).ok())
+        .is_some_and(|hp| state.hosts.contains(&hp));
+    if !host_ok {
+        return problem(
+            StatusCode::MISDIRECTED_REQUEST,
+            "the Host header does not name this server",
+            json!({}),
+        );
+    }
+    let safe = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    if !safe && let Some(origin) = req.headers().get(header::ORIGIN) {
+        let ok = origin
+            .to_str()
+            .ok()
+            .is_some_and(|o| state.origins.iter().any(|a| a.eq_ignore_ascii_case(o)));
+        if !ok {
+            return problem(
+                StatusCode::FORBIDDEN,
+                "the request came from a foreign Origin",
+                json!({}),
+            );
+        }
+    }
+    let mut resp = next.run(req).await;
+    let h = resp.headers_mut();
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
+    resp
+}
+
+// ---- documentation -------------------------------------------------------------------------
+
+const DOCS_HTML: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Forge Factory API</title>
+<link rel="icon" type="image/png" href="/docs/favicon-32x32.png">
+<link rel="stylesheet" href="/docs/swagger-ui.css">
+</head>
+<body>
+<div id="swagger-ui"></div>
+<script src="/docs/swagger-ui-bundle.js"></script>
+<script src="/docs/init.js"></script>
+</body>
+</html>
+"#;
+
+const DOCS_INIT: &str = r#"window.ui = SwaggerUIBundle({
+  url: "/openapi.json",
+  dom_id: "\#swagger-ui",
+  deepLinking: true,
+  displayOperationId: true,
+  persistAuthorization: false,
+  tryItOutEnabled: false
+});
+"#;
+
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+fn asset(body: &'static [u8], content_type: &'static str) -> Response {
+    let mut r = Body::from(body).into_response();
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=3600"));
+    r
+}
+
+async fn docs_page() -> Response {
+    let mut r = asset(DOCS_HTML.as_bytes(), "text/html; charset=utf-8");
+    r.headers_mut()
+        .insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+async fn docs_asset(axum::extract::Path(file): axum::extract::Path<String>) -> Response {
+    match file.as_str() {
+        "swagger-ui-bundle.js" => asset(
+            include_bytes!("../assets/swagger-ui/swagger-ui-bundle.js"),
+            "text/javascript; charset=utf-8",
+        ),
+        "swagger-ui.css" => asset(
+            include_bytes!("../assets/swagger-ui/swagger-ui.css"),
+            "text/css; charset=utf-8",
+        ),
+        "favicon-32x32.png" => asset(include_bytes!("../assets/swagger-ui/favicon-32x32.png"), "image/png"),
+        "init.js" => asset(DOCS_INIT.as_bytes(), "text/javascript; charset=utf-8"),
+        "LICENSE" => asset(
+            include_bytes!("../assets/swagger-ui/LICENSE"),
+            "text/plain; charset=utf-8",
+        ),
+        _ => problem(StatusCode::NOT_FOUND, "no such file", json!({})),
+    }
+}
+
+async fn openapi_json(State(state): State<Arc<AppState>>) -> Response {
+    let mut r = state.openapi_json.clone().into_response();
+    r.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    r
+}
+
+// ---- router and serve ----------------------------------------------------------------------
+
+pub fn app(state: Arc<AppState>) -> Router {
+    let mut by_path: BTreeMap<&str, Vec<&'static Operation>> = BTreeMap::new();
+    for op in api_doc::operations() {
+        by_path.entry(op.path.as_str()).or_default().push(op);
+    }
+    let mut router: Router<Arc<AppState>> = Router::new();
+    for (path, ops) in by_path {
+        let mut mr: MethodRouter<Arc<AppState>> = MethodRouter::new();
+        for op in ops {
+            let method = Method::from_bytes(op.method.as_bytes()).expect("HTTP method");
+            let filter = MethodFilter::try_from(method).expect("supported HTTP method");
+            mr = mr.on(filter, move |State(s): State<Arc<AppState>>, req: Request| {
+                dispatch(s, op, req)
+            });
+        }
+        router = router.route(path, mr);
+    }
+    router
+        .route("/openapi.json", get(openapi_json))
+        .route("/docs", get(docs_page))
+        .route("/docs/", get(docs_page))
+        .route("/docs/{file}", get(docs_asset))
+        .fallback(|| async { problem(StatusCode::NOT_FOUND, "no such route", json!({})) })
+        .layer(middleware::from_fn_with_state(state.clone(), guard))
+        .with_state(state)
+}
+
+pub struct ServeOptions {
+    pub rotate_operator_token: bool,
+}
+
+/// Opens the database, issues an operator token on first start, and serves until Ctrl-C.
+pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
+    schemas::init();
+    let factory = config.factory.clone();
+    if !factory.is_dir() {
+        bail!("FORGE_FACTORY {} is not a directory", factory.display());
+    }
+    let db = Db::open(&config.db)?;
+    if opts.rotate_operator_token {
+        let n = db.revoke_operator_tokens()?;
+        eprintln!("forge serve: revoked {n} operator token(s)");
+    }
+    if db.active_operator_tokens()?.is_empty() {
+        let token = tokens::new_operator_token();
+        db.add_operator_token(&tokens::hash(&token), tokens::OPERATOR_ENV)?;
+        eprintln!(
+            "forge serve: new operator token (shown once; export it as {}):\n{token}",
+            tokens::OPERATOR_ENV
+        );
+    }
+    let state = AppState::new(config.clone(), db.active_operator_tokens()?);
+    let app = app(state);
+    eprintln!(
+        "forge serve: {} (listening on {}), factory {}, database {}",
+        config.api,
+        config.listen,
+        factory.display(),
+        config.db.display()
+    );
+
+    let handle = axum_server::Handle::new();
+    let h = handle.clone();
+    tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        h.graceful_shutdown(Some(std::time::Duration::from_secs(5)));
+    });
+    let svc = app.into_make_service();
+    match &config.tls {
+        Some(tls) => {
+            // ring keeps the build free of a C toolchain; rustls marks it deprecated only because
+            // it lacks post-quantum key exchange.
+            #[allow(deprecated)]
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let rc = axum_server::tls_rustls::RustlsConfig::from_pem_file(&tls.cert, &tls.key)
+                .await
+                .context("load FORGE_TLS_CERT and FORGE_TLS_KEY")?;
+            axum_server::bind_rustls(config.listen, rc)
+                .handle(handle)
+                .serve(svc)
+                .await?;
+        }
+        None => axum_server::bind(config.listen).handle(handle).serve(svc).await?,
+    }
+    // Keep the database (and its lock) until the server stops.
+    drop(db);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origins_parse_and_serialize() {
+        let o = Origin::parse("https://Forge.Example.com/").unwrap();
+        assert_eq!((o.host.as_str(), o.port), ("forge.example.com", 443));
+        assert_eq!(o.serialize(), "https://forge.example.com");
+        let o = Origin::parse("http://[::1]:8740").unwrap();
+        assert_eq!((o.host.as_str(), o.port), ("[::1]", 8740));
+        assert!(Origin::parse("http://x/api").is_err());
+        assert!(Origin::parse("ftp://x").is_err());
+    }
+
+    #[test]
+    fn config_rules() {
+        let c = Config::build(None, None, None, None, None, None).unwrap();
+        assert_eq!(c.api, "http://127.0.0.1:8740");
+        assert!(c.allowed_hosts().contains(&("localhost".into(), 8740)));
+        assert!(Config::build(Some("0.0.0.0:8740"), None, None, None, None, None).is_err());
+        assert!(Config::build(Some("0.0.0.0:8740"), Some("https://f.example"), None, None, None, None).is_err());
+        let c = Config::build(
+            Some("0.0.0.0:8740"),
+            Some("https://f.example"),
+            None,
+            None,
+            Some("c"),
+            Some("k"),
+        )
+        .unwrap();
+        assert_eq!(c.allowed_hosts(), vec![("f.example".to_string(), 443)]);
+        assert!(Config::build(None, None, None, None, Some("c"), None).is_err());
+        assert!(Config::build(None, Some("https://127.0.0.1:8740"), None, None, None, None).is_err());
+    }
+
+    #[test]
+    fn every_handler_names_a_documented_operation() {
+        for id in handlers().keys() {
+            let op = api_doc::operation(id).unwrap_or_else(|| panic!("{id} is not in the document"));
+            assert!(op.phase <= api_doc::SERVER_PHASE, "{id} is registered before its phase");
+        }
+        for op in api_doc::operations() {
+            if op.phase <= api_doc::SERVER_PHASE {
+                assert!(
+                    handlers().contains_key(op.id.as_str()),
+                    "{} has landed but has no handler",
+                    op.id
+                );
+            }
+        }
+    }
+}

@@ -1,0 +1,8 @@
+# A Linux runner with no Linux image.
+base: full
+expect:
+  - {severity: error, rule: runner-platform}
+patch:
+  - file: "runners/mac.yaml"
+    replace: "os: macos"
+    with: "os: linux"

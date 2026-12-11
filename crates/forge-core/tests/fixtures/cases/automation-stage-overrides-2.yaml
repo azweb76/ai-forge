@@ -1,0 +1,8 @@
+# A stage target sets requiredRepos.
+base: full
+expect:
+  - {severity: error, rule: automation-stage-overrides}
+patch:
+  - file: "automations/issue-labeled/automation.md"
+    replace: "stage: spec\n"
+    with: "stage: spec\nrequiredRepos:\n  - owner: acme\n    name: api\n    codeForge: github\n"

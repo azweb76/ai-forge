@@ -1,0 +1,8 @@
+# A stage names no worker directory.
+base: full
+expect:
+  - {severity: error, rule: stage-worker}
+patch:
+  - file: "factory.yaml"
+    replace: "          worker: auditor\n"
+    with: "          worker: nobody\n"

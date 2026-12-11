@@ -1,0 +1,12 @@
+# A nested stage reuses a root stage name.
+base: full
+expect:
+  - {severity: error, rule: stage-name-unique}
+patch:
+  - file: "factory.yaml"
+    replace: "        implement:\n"
+    with: "        intake:\n"
+  - file: "factory.yaml"
+    replace: "stage: implement\n"
+    with: "stage: intake\n"
+    all: true

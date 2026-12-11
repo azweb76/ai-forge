@@ -1,0 +1,8 @@
+# A short commit SHA.
+base: full
+expect:
+  - {severity: error, rule: starting-repo-ref}
+patch:
+  - file: "benchmarks/impl-bench/tasks/add-endpoint.yaml"
+    replace: "@0123456789abcdef0123456789abcdef01234567"
+    with: "@0123456"

@@ -1,0 +1,8 @@
+# The foreman staffs a stage inside a nested scope.
+base: full
+expect:
+  - {severity: error, rule: foreman-nested}
+patch:
+  - file: "factory.yaml"
+    replace: "          worker: implementer\n"
+    with: "          worker: foreman\n"

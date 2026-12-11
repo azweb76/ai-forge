@@ -1,0 +1,7 @@
+# A tree without factory.yaml.
+base: full
+expect:
+  - {severity: error, rule: factory-file}
+patch:
+  - file: "factory.yaml"
+    delete: true

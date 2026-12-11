@@ -1,0 +1,8 @@
+title: Fix the pagination bug
+prompt: Page two repeats page one.
+successCriteria: Page two starts after page one.
+startingRepoRefs:
+  - codeForge: gitlab
+    owner: acme/platform
+    repo: web
+    ref: 89abcdef0123456789abcdef0123456789abcdef

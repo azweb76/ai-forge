@@ -1,0 +1,8 @@
+# A prompt file outside the factory root.
+base: full
+expect:
+  - {severity: error, rule: prompt-file}
+patch:
+  - file: "factory.yaml"
+    replace: "file: stages/spec.md"
+    with: "file: ../outside.md"

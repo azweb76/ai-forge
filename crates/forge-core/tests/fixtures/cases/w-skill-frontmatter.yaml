@@ -1,0 +1,11 @@
+# A skill without a description.
+base: full
+expect:
+  - {severity: warning, rule: skill-frontmatter}
+patch:
+  - file: "skills/review/SKILL.md"
+    write: |
+      ---
+      name: review
+      ---
+      Read the diff.

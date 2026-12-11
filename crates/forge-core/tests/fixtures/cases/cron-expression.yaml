@@ -1,0 +1,8 @@
+# Four cron fields.
+base: full
+expect:
+  - {severity: error, rule: cron-expression}
+patch:
+  - file: "automations/nightly/automation.md"
+    replace: "cron: \"0 6 * * 1-5\""
+    with: "cron: \"0 6 * *\""

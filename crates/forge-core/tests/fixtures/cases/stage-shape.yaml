@@ -1,0 +1,8 @@
+# A stage with neither prompt nor a nested scope.
+base: full
+expect:
+  - {severity: error, rule: stage-shape}
+patch:
+  - file: "factory.yaml"
+    replace: "      prompt: Summarize the outcome for the requester.\n"
+    with: ""

@@ -1,0 +1,8 @@
+# deliveryIdHeader is not a header name.
+base: full
+expect:
+  - {severity: error, rule: webhook-delivery-id-header}
+patch:
+  - file: "webhooks/sentry.yaml"
+    replace: "Request-ID"
+    with: "Request ID"

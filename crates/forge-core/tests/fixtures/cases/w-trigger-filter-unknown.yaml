@@ -1,0 +1,8 @@
+# A filter key Forge does not know for GitHub.
+base: full
+expect:
+  - {severity: warning, rule: trigger-filter-unknown}
+patch:
+  - file: "automations/issue-labeled/automation.md"
+    replace: "      repos: [acme/api]\n"
+    with: "      repos: [acme/api]\n      label_names: [x]\n"

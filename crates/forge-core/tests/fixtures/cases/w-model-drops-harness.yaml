@@ -1,0 +1,8 @@
+# A worker model below a workerDefaults harness.
+base: full
+expect:
+  - {severity: warning, rule: model-drops-harness}
+patch:
+  - file: "workers/implementer/worker.md"
+    replace: "harness:\n  model: big-model\n"
+    with: "model: big-model\n"

@@ -1,0 +1,7 @@
+# A tree with no workers.
+base: minimal
+expect:
+  - {severity: error, rule: worker-count}
+patch:
+  - file: "workers/foreman"
+    delete: true

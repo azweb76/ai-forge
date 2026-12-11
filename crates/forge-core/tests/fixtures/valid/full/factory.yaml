@@ -1,0 +1,90 @@
+schemaVersion: "0.1"
+name: Forge fixture
+description: Uses every resource kind the spec defines.
+codeForges: [github, gitlab]
+repositories:
+  - owner: acme
+    name: api
+    codeForge: github
+  - owner: acme
+    name: api
+    codeForge: gitlab
+    deferred: true
+  - owner: acme/platform
+    name: web
+    codeForge: gitlab
+secrets: [GITHUB_TOKEN, ANTHROPIC_API_KEY, SENTRY_SECRET, REGISTRY_TOKEN, LINEAR_TOKEN]
+networkPolicy:
+  allowedHosts: [api.github.com]
+integrations:
+  - type: linear
+workerDefaults:
+  harness:
+    type: claude-code
+    model: default-model
+    auth:
+      source: secret
+      secretName: ANTHROPIC_API_KEY
+  runner: linux
+  secrets: [GITHUB_TOKEN]
+  mcpServers:
+    linear:
+      url: https://mcp.linear.app/sse
+      headers:
+        Authorization: "Bearer ${secret:LINEAR_TOKEN}"
+scorerDefaults:
+  model: judge-model
+blueprint:
+  worker: foreman
+  start:
+    to: intake
+  stages:
+    intake:
+      worker: foreman
+      prompt: Read the request and decide whether it is a feature.
+      to:
+        - stage: build
+          when: the request is a feature
+        - stage: end
+          when: the request is not a feature
+    build:
+      worker: lead
+      outputs: A pull request ready for review.
+      start:
+        to: spec
+      stages:
+        spec:
+          worker: lead
+          prompt:
+            file: stages/spec.md
+          gates:
+            freeze:
+              prompt: Approve the spec or ask for changes.
+              outputs: approve or revise
+            billing:
+              when: the change touches billing
+              prompt: Confirm the billing change.
+              outputs: yes or no
+          to:
+            - stage: implement
+              when: freeze is approve
+            - stage: spec
+              when: freeze is revise
+        implement:
+          worker: implementer
+          prompt:
+            file: stages/implement.md
+          to: audit
+        audit:
+          worker: auditor
+          prompt: Audit the change against the spec.
+          to:
+            - stage: implement
+              when: the audit fails
+            - stage: end
+              when: the audit passes
+      to: handoff
+    handoff:
+      worker: foreman
+      prompt: Summarize the outcome for the requester.
+      to: end

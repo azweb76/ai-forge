@@ -1,0 +1,8 @@
+# An automation sets model and harness.
+base: full
+expect:
+  - {severity: error, rule: model-xor-harness}
+patch:
+  - file: "automations/sentry-alert/automation.md"
+    replace: "worker: implementer\n"
+    with: "worker: implementer\nmodel: m\nharness:\n  type: codex\n"

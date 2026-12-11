@@ -1,0 +1,8 @@
+# A stage target sets model.
+base: full
+expect:
+  - {severity: error, rule: automation-stage-overrides}
+patch:
+  - file: "automations/issue-labeled/automation.md"
+    replace: "stage: spec\n"
+    with: "stage: spec\nmodel: m\n"

@@ -1,0 +1,8 @@
+# mcpServers at the root.
+base: full
+expect:
+  - {severity: warning, rule: root-mcp-servers}
+patch:
+  - file: "factory.yaml"
+    replace: "networkPolicy:\n"
+    with: "mcpServers:\n  docs:\n    url: https://docs.example.com/mcp\nnetworkPolicy:\n"

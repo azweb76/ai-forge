@@ -27,3 +27,47 @@ design/phases/01-read.md    through 08-providers.md
 ```
 
 Phase 1 accepts the whole factory tree and enforces every cross-file invariant. Later phases turn each resource on. A call to an `operationId` whose phase has not landed returns 501 and echoes that id.
+
+## Running phase 1
+
+Phase 1 is built: `forge serve` validates and inspects a factory tree through the API, and every later operation answers 501.
+
+You need Rust 1.88 or newer. Node 22 and pnpm 10 are only for the OpenAPI checks.
+
+```sh
+cargo build --release
+FORGE_FACTORY=path/to/factory ./target/release/forge serve
+```
+
+On first start, `forge serve` creates `forge.sqlite` and prints an operator token once. Export it in another shell:
+
+```sh
+export FORGE_TOKEN=forge_op_...
+./target/release/forge validate          # exit 1 when the tree has errors
+./target/release/forge inspect           # every resource and the phase that runs it
+./target/release/forge validate --json   # the raw ValidationReport
+```
+
+Swagger UI is at <http://127.0.0.1:8740/docs> and the document is at `/openapi.json`. To replace a lost token, restart with `forge serve --rotate-operator-token`.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `FORGE_FACTORY` | `.` | The factory tree to read. |
+| `FORGE_LISTEN` | `127.0.0.1:8740` | Address to bind. A non-loopback address requires TLS and `FORGE_API`. |
+| `FORGE_API` | `http://` plus `FORGE_LISTEN` | The URL clients use. The server answers only this `Host`, plus the loopback names when it is unset. |
+| `FORGE_DB` | `./forge.sqlite` | The runtime database. One `forge serve` holds it at a time. |
+| `FORGE_TLS_CERT`, `FORGE_TLS_KEY` | unset | PEM files. Set both to serve HTTPS. |
+| `FORGE_TOKEN` | unset | The operator token, for the CLI. |
+| `FORGE_LOG` | unset | Log filter, such as `info`. |
+
+### Checks
+
+```sh
+cargo test --workspace     # unit, API, fixture, loader, TLS and CLI tests
+pnpm install
+pnpm run lint:openapi      # Redocly lint of openapi/forge.openapi.yaml
+pnpm run check:ts-client   # openapi-typescript plus tsc on the document
+pnpm run check:swagger-ui  # vendored Swagger UI matches swagger-ui-dist
+```
+
+Validator fixtures are in `crates/forge-core/tests/fixtures`: two valid trees, and one case per rule in `cases/`, each a patch on a valid tree and the diagnostics it expects.

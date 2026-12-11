@@ -1,0 +1,10 @@
+# worker.md with no opening fence.
+base: full
+expect:
+  - {severity: error, rule: frontmatter-fence}
+patch:
+  - file: "workers/auditor/worker.md"
+    write: |
+      workerRole: review
+      ---
+      You audit changes.

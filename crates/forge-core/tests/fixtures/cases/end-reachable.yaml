@@ -1,0 +1,11 @@
+# No path from start reaches end.
+base: full
+expect:
+  - {severity: error, rule: end-reachable}
+patch:
+  - file: "factory.yaml"
+    replace: "        - stage: end\n          when: the request is not a feature\n"
+    with: "        - stage: handoff\n          when: the request is not a feature\n"
+  - file: "factory.yaml"
+    replace: "      prompt: Summarize the outcome for the requester.\n      to: end\n"
+    with: "      prompt: Summarize the outcome for the requester.\n      to: intake\n"

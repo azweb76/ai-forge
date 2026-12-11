@@ -1,0 +1,8 @@
+# A label value repeats.
+base: full
+expect:
+  - {severity: error, rule: scorer-labels}
+patch:
+  - file: "scorers/quality/scorer.md"
+    replace: "  - value: poor\n"
+    with: "  - value: good\n"

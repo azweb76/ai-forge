@@ -1,0 +1,8 @@
+# A scorer names a runner with no file.
+base: full
+expect:
+  - {severity: error, rule: runner-ref}
+patch:
+  - file: "scorers/task/scorer.md"
+    replace: "runner: linux"
+    with: "runner: gpu"

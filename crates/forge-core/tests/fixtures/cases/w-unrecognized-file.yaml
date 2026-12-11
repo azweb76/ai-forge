@@ -1,0 +1,8 @@
+# A file the spec does not define.
+base: full
+expect:
+  - {severity: warning, rule: unrecognized-file}
+patch:
+  - file: "runners/notes.txt"
+    write: |
+      Not a runner.

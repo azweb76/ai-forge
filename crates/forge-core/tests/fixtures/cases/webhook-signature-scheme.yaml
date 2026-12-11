@@ -1,0 +1,8 @@
+# authMode signature without signatureScheme.
+base: full
+expect:
+  - {severity: error, rule: webhook-signature-scheme}
+patch:
+  - file: "webhooks/sentry.yaml"
+    replace: "signatureScheme: sentry\n"
+    with: ""

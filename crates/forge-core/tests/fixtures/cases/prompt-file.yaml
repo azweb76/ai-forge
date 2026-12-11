@@ -1,0 +1,8 @@
+# A prompt file that does not exist.
+base: full
+expect:
+  - {severity: error, rule: prompt-file}
+patch:
+  - file: "factory.yaml"
+    replace: "file: stages/spec.md"
+    with: "file: stages/missing.md"

@@ -1,0 +1,6 @@
+title: Add a health endpoint
+prompt: Add GET /health returning 200.
+successCriteria: The endpoint exists and has a test.
+tags: [api]
+startingRepoRefs:
+  - "github.com:acme/api@0123456789abcdef0123456789abcdef01234567"

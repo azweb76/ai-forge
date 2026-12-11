@@ -1,0 +1,8 @@
+# A suite targets a worker and a stage.
+base: full
+expect:
+  - {severity: error, rule: suite-target}
+patch:
+  - file: "benchmarks/impl-bench/suite.yaml"
+    replace: "worker: implementer\n"
+    with: "worker: implementer\nstage: audit\n"
