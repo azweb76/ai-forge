@@ -1,9 +1,13 @@
 pub mod api_doc;
+pub mod api_factory;
 pub mod api_runs;
 pub mod blueprint;
+pub mod console;
 pub mod cron;
 pub mod db;
 pub mod diagnostics;
+pub mod factory_write;
+pub mod git;
 pub mod inspect;
 pub mod loader;
 pub mod packet;

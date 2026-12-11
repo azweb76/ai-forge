@@ -67,6 +67,7 @@ impl Forge {
             Options {
                 lease_seconds: 60,
                 secrets: secrets(),
+                ..Options::default()
             },
         );
         let argv: Vec<String> = ARGV.iter().map(|s| s.to_string()).collect();

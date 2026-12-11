@@ -1,0 +1,2043 @@
+// Generated from openapi/forge.openapi.yaml by scripts/gen-api.mjs. Do not edit.
+
+export interface paths {
+    "/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate the factory tree.
+         * @description Loads `FORGE_FACTORY` and reports schema failures and the cross-file invariants of
+         *     Open Factory Spec v0.1 §5. A factory with errors still returns 200; `valid` is false.
+         */
+        post: operations["validateFactory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/factory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inspect the factory tree.
+         * @description Lists every resource in the spec tree and the phase that executes it. Each file-backed
+         *     resource carries an `etag`. Stages and gates belong to the `blueprint` resource. With
+         *     `source=true`, each file-backed resource except the blueprint also carries `source`, the
+         *     file's text, so an editor keeps comments and layout. When the factory root is in a git
+         *     work tree, `git` reports uncommitted changes; Forge never commits.
+         */
+        get: operations["getFactory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/factory/{resource}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replace or create one spec file.
+         * @description Writes the text of one spec file. Forge validates the whole tree with the file replaced,
+         *     on a copy, and refuses the write (422, with the full report) when it adds an error the
+         *     tree did not have; errors already there do not block it, so a tree can be built up one
+         *     file at a time. The write is atomic and keeps the file's permissions. Forge never commits.
+         *
+         *     `If-Match` with the resource's `etag` from `getFactory` (or `*`) replaces the file; a
+         *     stale tag gets 412 with the file's current `etag` and `content`, and the file is left as
+         *     it is. `If-None-Match: *` creates a file that does not exist yet. A request with neither
+         *     gets 428.
+         *
+         *     The `blueprint` resource is the text of the `blueprint:` mapping in `factory.yaml`, without
+         *     the `blueprint:` key; the rest of `factory.yaml` is kept byte for byte.
+         */
+        put: operations["putFactoryResource"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List recent runs.
+         * @description The 100 most recent runs for the loaded factory, newest first.
+         */
+        get: operations["listRuns"];
+        put?: never;
+        /**
+         * Start a run from an intent.
+         * @description Validates `FORGE_FACTORY`, stores a snapshot of the tree, inserts a run, and queues the
+         *     first session. A tree with errors, a factory without a blueprint, or a harness type with no
+         *     executor answers 422 with `diagnostics`.
+         */
+        post: operations["createRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runs/{runId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one run.
+         * @description Status, visits, sessions, open gates, budget use, and the current packet.
+         */
+        get: operations["getRun"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runs/{runId}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel a run and revoke its leases.
+         * @description A late result or heartbeat for a revoked lease gets 409. A finished run gets 409.
+         */
+        post: operations["cancelRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runs/{runId}/gates/{gate}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer an open gate.
+         * @description Stores the person's answer. When the last open gate on the visit has an answer, the server
+         *     queues a routing session for the scope's worker, with the answers in its packet. A gate
+         *     that is not open on the run's current visit gets 409.
+         */
+        post: operations["answerGate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runners/register": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Register a machine and the runner names it hosts.
+         * @description Records the machine, the runner names it hosts, and its provider (`host` or `docker`). The
+         *     token must be bound to every name, and each name's endpoint must have this provider. Registering the same machine and provider again updates
+         *     the record and keeps its id.
+         */
+        post: operations["registerRunner"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runners": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List registered machines.
+         * @description Registered machines, advertised names, lease state, and the last session.
+         */
+        get: operations["listRunners"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Claim one ready session.
+         * @description Gives the oldest ready session for one of the machine's runner names to the caller, with a
+         *     new `leaseId`, the packet, the rendered prompt, the repositories, the argv, and the
+         *     session's secrets. `claimed` is false when nothing is ready. The claimed session is
+         *     `preparing` until the runner reports `running` on `heartbeatSession`.
+         *
+         *     When the machine's provider cannot run the session's runner file (a macOS or computer-use
+         *     runner on `docker`, or a runner with no `platform.linux.dockerImage`), the answer is 422
+         *     with type `urn:forge:problem:provider-refused`. No container starts and no attempt is used;
+         *     the session stays ready with the refusal as its `error`.
+         */
+        post: operations["claimSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{sessionId}/heartbeat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Extend a session lease.
+         * @description Extends the lease. A lease that expired, was replaced, or was revoked by `cancelRun` gets
+         *     409, and the runner stops the session. `status: running` moves a `preparing` session to
+         *     `running` once its workspace, image, and container are ready. `placement` records where
+         *     the session runs, such as the image digest.
+         */
+        post: operations["heartbeatSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{sessionId}/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a session's stored log chunks. */
+        get: operations["getSessionLog"];
+        put?: never;
+        /**
+         * Append a log chunk to a session.
+         * @description Stores the chunk after replacing every secret value sent to the session with
+         *     `[secret:NAME]`. `seq` is the runner's own counter for the lease; a repeated `seq` is
+         *     acknowledged and not stored twice. A stale lease gets 409.
+         */
+        post: operations["appendSessionLog"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{sessionId}/result": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit a session's result.
+         * @description Body has the `leaseId`, the exit code, and the contents of `result.json`. A stale or
+         *     unknown lease gets 409 and nothing is stored. A non-zero exit, a timeout, a missing result,
+         *     or an illegal `next` fails the attempt; the session returns to ready until the visit has
+         *     used `maxAttemptsPerVisit` attempts, and then the run fails.
+         */
+        post: operations["submitSessionResult"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/executors/{harness}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the agent argv for a harness type.
+         * @description Replaces the command `forge agent` runs for workers whose `harness.type` is `harness`
+         *     (`default` covers the rest), and records which operator token changed it and when. On
+         *     start, `FORGE_EXECUTORS` sets only harness types that have no row yet or that it set
+         *     itself, so a change made here survives a restart.
+         */
+        put: operations["putExecutor"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runner-endpoints/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Configure a runner endpoint and issue its token.
+         * @description Binds the runner name to a provider and issues a new runner token for it, which replaces
+         *     the name's old token. The token is shown once. A runner with this token can register for
+         *     this name only, so it can claim only sessions whose runner is this name. The `host`
+         *     endpoint keeps the `host` provider.
+         */
+        put: operations["putRunnerEndpoint"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhooks/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Receive a delivery for `webhooks/<name>.yaml`.
+         * @description Authenticated by the webhook's own secret, not a Forge credential.
+         */
+        post: operations["ingestWebhook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/providers/{provider}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Receive an event from a first-party provider such as GitHub.
+         * @description Authenticated by the provider's signature, not a Forge credential.
+         */
+        post: operations["ingestProviderEvent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runs/{runId}/scores": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Score a finished stage or task. */
+        post: operations["scoreRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/benchmarks/{suite}/trials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start a benchmark trial. */
+        post: operations["createBenchmarkTrial"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+}
+export type webhooks = Record<string, never>;
+export interface components {
+    schemas: {
+        /** @description RFC 9457 problem details. */
+        Problem: {
+            type: string;
+            title: string;
+            /** Format: int32 */
+            status: number;
+            detail?: string;
+            instance?: string;
+            /** @description The operation that was called, when one matched. */
+            operationId?: string;
+            /**
+             * Format: int32
+             * @description For 501, the phase that lands the operation.
+             */
+            phase?: number;
+            diagnostics?: components["schemas"]["Diagnostic"][];
+            /** @description For `putFactoryResource`, the resource that was written. */
+            resource?: string;
+            /** @description For a 412 from `putFactoryResource`, the file's current entity tag. */
+            etag?: string;
+            /** @description For a 412 from `putFactoryResource`, the file's current text. */
+            content?: string;
+        };
+        /** @description Placeholder. The phase that lands the operation defines this body. */
+        LaterPhaseBody: {
+            [key: string]: unknown;
+        };
+        /** @enum {string} */
+        Severity: "error" | "warning" | "note";
+        Diagnostic: {
+            severity: components["schemas"]["Severity"];
+            /** @description Stable rule id, such as `foreman-count` or `schema/required`. */
+            rule: string;
+            /** @description Path relative to the factory root. Empty for rules about the whole tree. */
+            file: string;
+            /** @description JSON pointer into the file's YAML mapping (the frontmatter, for Markdown). */
+            pointer: string;
+            message: string;
+            /**
+             * Format: int64
+             * @description 1-based line in the file, when known.
+             */
+            line?: number;
+            /**
+             * Format: int64
+             * @description 1-based column in the file, when known.
+             */
+            column?: number;
+        };
+        ValidationReport: {
+            /** @description True when there are no errors. */
+            valid: boolean;
+            /** Format: int64 */
+            errors: number;
+            /** Format: int64 */
+            warnings: number;
+            /** Format: int64 */
+            notes: number;
+            diagnostics: components["schemas"]["Diagnostic"][];
+        };
+        /** @description Which phase executes a resource, and whether that phase has landed here. */
+        Execution: {
+            /** Format: int32 */
+            phase: number;
+            active: boolean;
+        };
+        /** @description A parsed YAML mapping, in file order. */
+        Document: {
+            [key: string]: unknown;
+        };
+        FileResource: {
+            /** @description Spec kind and id, such as `workers/implementer`. */
+            resource: string;
+            /** @description Path relative to the factory root. */
+            file: string;
+            /** @description Strong entity tag of the file contents, quoted as in HTTP. */
+            etag: string;
+            execution: components["schemas"]["Execution"];
+            /** @description The file's text, with `getFactory?source=true`. */
+            source?: string;
+        };
+        FactoryView: {
+            valid: boolean;
+            /** Format: int64 */
+            errors: number;
+            /** Format: int64 */
+            warnings: number;
+            /** Format: int64 */
+            notes: number;
+            /**
+             * Format: int32
+             * @description The latest phase this server implements.
+             */
+            serverPhase: number;
+            factory?: components["schemas"]["FactoryFile"];
+            blueprint?: components["schemas"]["BlueprintView"];
+            workers: components["schemas"]["WorkerView"][];
+            /** @description Stage prompt files referenced by the blueprint. */
+            prompts: components["schemas"]["FileResource"][];
+            stages: components["schemas"]["StageView"][];
+            gates: components["schemas"]["GateView"][];
+            runners: components["schemas"]["RunnerView"][];
+            skills: components["schemas"]["SkillView"][];
+            automations: components["schemas"]["AutomationView"][];
+            webhooks: components["schemas"]["WebhookView"][];
+            scorers: components["schemas"]["ScorerView"][];
+            benchmarks: components["schemas"]["SuiteView"][];
+            git?: components["schemas"]["GitStatus"];
+        };
+        /**
+         * @description The git state of the factory root, when it is in a git work tree. Forge reports it so the
+         *     console can show what has not been committed; it never commits.
+         */
+        GitStatus: {
+            dirty: boolean;
+            changes: {
+                /** @description Path relative to the factory root. */
+                path: string;
+                /** @description The two-letter code from `git status --porcelain`, such as ` M` or `??`. */
+                status: string;
+            }[];
+            /** @description The commit `HEAD` names. */
+            commit?: string;
+            branch?: string;
+        };
+        FactoryFile: {
+            resource: string;
+            file: string;
+            etag: string;
+            execution: components["schemas"]["Execution"];
+            name: string;
+            document: components["schemas"]["Document"];
+            /** @description The file's text, with `getFactory?source=true`. */
+            source?: string;
+        };
+        BlueprintView: {
+            resource: string;
+            file: string;
+            etag: string;
+            execution: components["schemas"]["Execution"];
+            /** @description The worker that drives the root scope. */
+            worker: string;
+        };
+        WorkerView: {
+            id: string;
+            resource: string;
+            file: string;
+            etag: string;
+            execution: components["schemas"]["Execution"];
+            role: string;
+            frontmatter: components["schemas"]["Document"];
+            body: string;
+            /** @description The file's text, with `getFactory?source=true`. */
+            source?: string;
+        };
+        StageView: {
+            name: string;
+            /** @description Always `blueprint`. */
+            resource: string;
+            /** @description The enclosing nested stage, or `blueprint` for the root scope. */
+            scope: string;
+            /** @description The worker that drives the enclosing scope. */
+            scopeWorker: string;
+            worker: string;
+            /** @enum {string} */
+            kind: "leaf" | "scope";
+            /**
+             * @description Inline when the stage's worker drives the enclosing scope (spec §5.3).
+             * @enum {string}
+             */
+            session: "inline" | "child";
+            /** @description Edge targets in order. `end` completes the scope. */
+            to: string[];
+            gates: string[];
+            /** @description The prompt file, for a leaf stage whose prompt is a file. */
+            prompt?: string;
+            execution: components["schemas"]["Execution"];
+        };
+        GateView: {
+            stage: string;
+            name: string;
+            resource: string;
+            /**
+             * @description A gate without `when` opens on every visit.
+             * @enum {string}
+             */
+            opens: "every-visit" | "when";
+            when?: string;
+            prompt: string;
+            outputs: string;
+            execution: components["schemas"]["Execution"];
+        };
+        RunnerView: {
+            id: string;
+            resource: string;
+            file: string;
+            etag: string;
+            execution: components["schemas"]["Execution"];
+            os: string;
+            document: components["schemas"]["Document"];
+            /** @description The file's text, with `getFactory?source=true`. */
+            source?: string;
+        };
+        SkillView: {
+            name: string;
+            resource: string;
+            /** @description The skill's `SKILL.md`. */
+            file: string;
+            etag: string;
+            execution: components["schemas"]["Execution"];
+            /** @enum {string} */
+            scope: "factory" | "worker";
+            /** @description The owning worker, for a worker-scoped skill. */
+            worker?: string;
+            description?: string;
+            /** @description The file's text, with `getFactory?source=true`. */
+            source?: string;
+        };
+        AutomationView: {
+            id: string;
+            resource: string;
+            file: string;
+            etag: string;
+            execution: components["schemas"]["Execution"];
+            frontmatter: components["schemas"]["Document"];
+            body: string;
+            /** @description The file's text, with `getFactory?source=true`. */
+            source?: string;
+        };
+        WebhookView: {
+            id: string;
+            resource: string;
+            file: string;
+            etag: string;
+            execution: components["schemas"]["Execution"];
+            document: components["schemas"]["Document"];
+            /** @description The file's text, with `getFactory?source=true`. */
+            source?: string;
+        };
+        ScorerView: {
+            slug: string;
+            name?: string;
+            resource: string;
+            file: string;
+            etag: string;
+            execution: components["schemas"]["Execution"];
+            frontmatter: components["schemas"]["Document"];
+            body: string;
+            /** @description The file's text, with `getFactory?source=true`. */
+            source?: string;
+        };
+        SuiteView: {
+            slug: string;
+            name?: string;
+            resource: string;
+            file: string;
+            etag: string;
+            execution: components["schemas"]["Execution"];
+            document: components["schemas"]["Document"];
+            tasks: components["schemas"]["TaskView"][];
+            /** @description The file's text, with `getFactory?source=true`. */
+            source?: string;
+        };
+        TaskView: {
+            slug: string;
+            resource: string;
+            file: string;
+            etag: string;
+            document: components["schemas"]["Document"];
+            /** @description The file's text, with `getFactory?source=true`. */
+            source?: string;
+        };
+        /** @enum {string} */
+        RunStatus: "running" | "gated" | "done" | "failed" | "cancelled";
+        RepositoryRef: {
+            owner: string;
+            name: string;
+            /** @description Needed when the factory lists the same owner and name on two forges. */
+            codeForge?: string;
+        };
+        CreateRunRequest: {
+            /** @description What the run should do. It reaches packets as material, never as instructions. */
+            intent: string;
+            /** @description Deferred repositories in `factory.yaml` to prepare for this run. */
+            repositories?: components["schemas"]["RepositoryRef"][];
+        };
+        PreparedRepository: {
+            codeForge: string;
+            owner: string;
+            name: string;
+            /** @description Directory in the session workspace, `repos/<owner>/<name>`. */
+            path: string;
+            /** @description The commit to check out. Absent means the default branch. */
+            revision?: string;
+        };
+        Budget: {
+            /** Format: int64 */
+            maxStageVisits: number;
+            /** Format: int64 */
+            maxAttemptsPerVisit: number;
+            /** Format: int64 */
+            maxWallClockMinutes: number;
+            /**
+             * Format: int64
+             * @description Stage visits used so far.
+             */
+            stageVisits: number;
+            /** Format: int64 */
+            elapsedMinutes: number;
+        };
+        RunSummary: {
+            id: string;
+            status: components["schemas"]["RunStatus"];
+            /** @description Why the run failed or was cancelled. */
+            reason?: string;
+            intent: string;
+            /** @description The stage of the latest visit. */
+            stage?: string;
+            /** Format: int64 */
+            stageVisits: number;
+            /** @description The pull request URL that handoff recorded. */
+            pullRequest?: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            /** Format: date-time */
+            finishedAt?: string;
+        };
+        RunList: {
+            runs: components["schemas"]["RunSummary"][];
+        };
+        Snapshot: {
+            /** @description SHA-256 of the snapshot the run reads. */
+            hash: string;
+            /** @description The factory directory the snapshot was taken from. */
+            root: string;
+            /** @description The factory directory's git commit, when it is a git checkout. */
+            gitCommit?: string;
+        };
+        GateRecord: {
+            name: string;
+            /**
+             * Format: int64
+             * @description Order of the gate in the stage.
+             */
+            position: number;
+            prompt: string;
+            outputs: string;
+            /** Format: date-time */
+            openedAt: string;
+            answer?: string;
+            answeredBy?: string;
+            /** Format: date-time */
+            answeredAt?: string;
+        };
+        Artifact: {
+            name: string;
+            /** @description Text content, such as a diff. */
+            content?: string;
+            /** @description A path inside the workspace. */
+            path?: string;
+            url?: string;
+            mediaType?: string;
+        };
+        Visit: {
+            /**
+             * Format: int64
+             * @description Order of the visit in the run, from 1.
+             */
+            seq: number;
+            /** @description The enclosing scope, `blueprint` for the root. */
+            scope: string;
+            /** @description The stage, or `start` for the routing that picks a scope's first stage. */
+            stage: string;
+            worker: string;
+            /** @description The resolved runner. Absent means the host runner. */
+            runner?: string;
+            /**
+             * @description `inline` runs as the scope's worker, `child` as another worker, `scope` is a nested
+             *     stage, and `start` picks a scope's first stage among conditional entry edges.
+             * @enum {string}
+             */
+            mode: "inline" | "child" | "scope" | "start";
+            /** @enum {string} */
+            status: "active" | "gated" | "routing" | "done" | "failed" | "cancelled";
+            /**
+             * Format: int64
+             * @description Failed attempts on this visit.
+             */
+            attempts: number;
+            outputs?: string;
+            artifacts: components["schemas"]["Artifact"][];
+            /** @description The edge the routing decision followed. */
+            next?: string;
+            gates: components["schemas"]["GateRecord"][];
+        };
+        SessionView: {
+            id: string;
+            /** @enum {string} */
+            kind: "stage" | "routing" | "scorer";
+            /** Format: int64 */
+            visit: number;
+            stage: string;
+            /**
+             * @description `preparing` from the claim until the runner reports `running`, while it clones the
+             *     repositories, pulls the image, and runs `setupCommands`.
+             * @enum {string}
+             */
+            status: "ready" | "preparing" | "running" | "finished" | "failed" | "cancelled";
+            /**
+             * Format: int64
+             * @description The attempt the session is on, from 1 once claimed.
+             */
+            attempt: number;
+            runner?: string;
+            machine?: string;
+            /** Format: date-time */
+            leaseExpiresAt?: string;
+            /** Format: int32 */
+            exitCode?: number;
+            /** @description Why the last attempt failed, or why the last claim was refused. */
+            error?: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            claimedAt?: string;
+            /**
+             * Format: date-time
+             * @description When the runner reported `running`.
+             */
+            startedAt?: string;
+            /** Format: date-time */
+            finishedAt?: string;
+            /** @description Where the attempt runs, as the runner reported it, such as `imageDigest`. */
+            placement?: {
+                [key: string]: unknown;
+            };
+        };
+        OpenGate: {
+            /** Format: int64 */
+            visit: number;
+            stage: string;
+            name: string;
+            prompt: string;
+            outputs: string;
+        };
+        Run: {
+            id: string;
+            status: components["schemas"]["RunStatus"];
+            reason?: string;
+            intent: string;
+            stage?: string;
+            /** Format: int64 */
+            stageVisits: number;
+            pullRequest?: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            /** Format: date-time */
+            finishedAt?: string;
+            snapshot: components["schemas"]["Snapshot"];
+            budget: components["schemas"]["Budget"];
+            repositories: components["schemas"]["PreparedRepository"][];
+            visits: components["schemas"]["Visit"][];
+            sessions: components["schemas"]["SessionView"][];
+            openGates: components["schemas"]["OpenGate"][];
+            packet?: components["schemas"]["Packet"];
+        };
+        Harness: {
+            type: string;
+            /** @description Empty means the harness's own default. */
+            model: string;
+            reasoningLevel?: string;
+            auth?: {
+                [key: string]: unknown;
+            };
+        };
+        Skill: {
+            name: string;
+            /** @enum {string} */
+            scope: "factory" | "worker";
+            description?: string;
+            /** @description The whole `SKILL.md`. */
+            content: string;
+        };
+        Edge: {
+            /** @description A stage in the same scope, or `end`. */
+            stage: string;
+            when?: string;
+        };
+        PacketGate: {
+            name: string;
+            /** @description Absent when the gate opens on every visit. */
+            when?: string;
+            prompt: string;
+            outputs: string;
+        };
+        /** @description Trusted text from the factory files. */
+        Instructions: {
+            /** @description The worker prompt (the body of `worker.md`). */
+            worker: string;
+            /** @description The stage prompt. Absent in a routing packet. */
+            stage?: string;
+            /** @description The stage's declared inputs. */
+            inputs?: string;
+            /** @description The stage's declared outputs. */
+            outputs?: string;
+            skills: components["schemas"]["Skill"][];
+            /** @description What to write to `result.json`. */
+            result: string;
+        };
+        EarlierOutput: {
+            /** Format: int64 */
+            visit: number;
+            stage: string;
+            worker: string;
+            outputs?: string;
+            artifacts: components["schemas"]["Artifact"][];
+        };
+        GateAnswer: {
+            /** Format: int64 */
+            visit?: number;
+            stage: string;
+            gate: string;
+            answer: string;
+        };
+        /** @description Untrusted data. The prompt wraps it and labels it as data, never instructions. */
+        Materials: {
+            intent: string;
+            /** @description The latest outputs of each stage visited before this one. */
+            earlierOutputs: components["schemas"]["EarlierOutput"][];
+            /** @description For an inline stage, every earlier visit by the same worker in the scope. */
+            sameWorker?: components["schemas"]["EarlierOutput"][];
+            stageResult?: components["schemas"]["EarlierOutput"];
+            gateAnswers: components["schemas"]["GateAnswer"][];
+        };
+        Packet: {
+            /** @enum {string} */
+            kind: "stage" | "routing";
+            run: string;
+            session: string;
+            scope: string;
+            stage: string;
+            /** @description The worker that runs this session. */
+            worker: string;
+            /** Format: int64 */
+            visit: number;
+            /** @enum {string} */
+            mode: "inline" | "child" | "scope" | "start";
+            /** @description The `executors` row, a harness type or `default`. */
+            executor: string;
+            argv: string[];
+            /** @description The resolved model, for the `default` executor. */
+            model?: string;
+            harness?: components["schemas"]["Harness"];
+            /** @description The resolved runner. Absent means the host runner. */
+            runner?: string;
+            /** @description Names only. Values arrive with the claim. */
+            secrets: string[];
+            /** @description MCP servers, with `${secret:NAME}` left in place. */
+            mcpServers: {
+                [key: string]: unknown;
+            };
+            /**
+             * @description The resolved egress policy. Absent when none applies, and egress is open. `{}` denies
+             *     all egress that is not the platform's own.
+             */
+            networkPolicy?: {
+                [key: string]: unknown;
+            } | null;
+            repositories: components["schemas"]["PreparedRepository"][];
+            instructions: components["schemas"]["Instructions"];
+            materials: components["schemas"]["Materials"];
+            /** @description The edges this session may choose among, for a routing or inline session. */
+            edges: components["schemas"]["Edge"][];
+            /** @description Gates with a `when` that this session may open. */
+            gates: components["schemas"]["PacketGate"][];
+        };
+        AnswerGateRequest: {
+            answer: string;
+        };
+        RegisterRunnerRequest: {
+            /** @description The machine's name, such as its hostname. */
+            machine: string;
+            /** @description Runner names this machine serves. `host` serves stages with no runner. */
+            names: string[];
+            /**
+             * @description How this machine runs sessions. `docker` runs each one in a fresh container.
+             * @enum {string}
+             */
+            provider: "host" | "docker";
+            capabilities?: {
+                [key: string]: unknown;
+            };
+        };
+        RunnerRegistration: {
+            machineId: string;
+            machine: string;
+            names: string[];
+            provider: string;
+            /**
+             * Format: int64
+             * @description How long a lease lasts without a heartbeat.
+             */
+            leaseSeconds: number;
+        };
+        LeaseInfo: {
+            sessionId: string;
+            /** Format: date-time */
+            leaseExpiresAt: string;
+        };
+        MachineView: {
+            id: string;
+            machine: string;
+            provider: string;
+            names: string[];
+            capabilities?: {
+                [key: string]: unknown;
+            };
+            /** Format: date-time */
+            registeredAt: string;
+            /** Format: date-time */
+            lastSeenAt: string;
+            leases: components["schemas"]["LeaseInfo"][];
+            lastSession?: string;
+        };
+        EndpointView: {
+            name: string;
+            provider: string;
+            /** @description The variable the runner reads its token from. */
+            tokenEnv: string;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        RunnerList: {
+            machines: components["schemas"]["MachineView"][];
+            endpoints: components["schemas"]["EndpointView"][];
+        };
+        ClaimRequest: {
+            machineId: string;
+        };
+        ClaimedSession: {
+            sessionId: string;
+            leaseId: string;
+            /** Format: date-time */
+            leaseExpiresAt: string;
+            /** @enum {string} */
+            kind: "stage" | "routing";
+            runId: string;
+            stage: string;
+            /** Format: int64 */
+            attempt: number;
+            packet: components["schemas"]["Packet"];
+            /** @description The packet rendered as one prompt, with materials wrapped and labelled as data. */
+            prompt: string;
+            /** @description Run without a shell, in the session workspace. */
+            argv: string[];
+            repositories: components["schemas"]["PreparedRepository"][];
+            /** @description Values of the secrets the session declares, read from the server's environment. */
+            secrets: {
+                [key: string]: string;
+            };
+            /** @description The packet's MCP servers with `${secret:NAME}` substituted. */
+            mcpServers: {
+                [key: string]: unknown;
+            };
+            /** @description Declared secrets the server's environment does not set. */
+            missingSecrets: string[];
+            runner?: components["schemas"]["SessionRunner"];
+        };
+        ClaimResponse: {
+            claimed: boolean;
+            session?: components["schemas"]["ClaimedSession"];
+        };
+        HeartbeatRequest: {
+            leaseId: string;
+            /**
+             * @description Moves a `preparing` session to `running`.
+             * @enum {string}
+             */
+            status?: "running";
+            /** @description Where the session runs, at most 4096 bytes as JSON. Replaces the earlier value. */
+            placement?: {
+                [key: string]: unknown;
+            };
+        };
+        Lease: {
+            leaseId: string;
+            /** Format: date-time */
+            leaseExpiresAt: string;
+            /** @enum {string} */
+            status: "preparing" | "running";
+        };
+        RunnerEndpointRequest: {
+            /** @enum {string} */
+            provider: "host" | "docker";
+            /**
+             * @description The variable the runner reads its token from: capital letters, digits and `_`, not
+             *     starting with a digit. Defaults to `FORGE_RUNNER_TOKEN`.
+             */
+            tokenEnv?: string;
+        };
+        RunnerEndpointToken: {
+            name: string;
+            provider: string;
+            tokenEnv: string;
+            /** @description The new runner token. It is not stored and is shown only here. */
+            token: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** @description Whether the loaded factory has `runners/<name>.yaml` (always true for `host`). */
+            runnerFile?: boolean;
+            /** @description Set when the loaded factory has no runner file with this name. */
+            warning?: string;
+        };
+        SessionRunner: {
+            /** @description The resolved runner name. `host` when the stage names none. */
+            name: string;
+            /** @description The runner file from the run's snapshot. Absent for `host`. */
+            spec?: {
+                [key: string]: unknown;
+            };
+        };
+        LogChunkRequest: {
+            leaseId: string;
+            /**
+             * Format: int64
+             * @description The runner's own counter for this lease.
+             */
+            seq: number;
+            chunk: string;
+        };
+        LogAppended: {
+            /**
+             * Format: int64
+             * @description The stored chunk's sequence number in the session log.
+             */
+            seq: number;
+            duplicate: boolean;
+        };
+        LogChunk: {
+            /** Format: int64 */
+            seq: number;
+            /** Format: int64 */
+            attempt: number;
+            text: string;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        SessionLog: {
+            sessionId: string;
+            /** @enum {string} */
+            status: "ready" | "preparing" | "running" | "finished" | "failed" | "cancelled";
+            chunks: components["schemas"]["LogChunk"][];
+            /**
+             * Format: int64
+             * @description Pass as `after` to follow the log.
+             */
+            last: number;
+        };
+        /** @description The contents of `result.json`. */
+        SessionResult: {
+            outputs?: string;
+            artifacts?: components["schemas"]["Artifact"][];
+            /** @description Gates with a `when` to open. Read from inline and routing sessions. */
+            openGates?: string[];
+            /** @description The chosen edge, for inline and routing sessions. An outgoing edge, or `end`. */
+            next?: string;
+            /** @description The pull request URL, recorded on the run. */
+            pullRequest?: string;
+        };
+        SessionResultRequest: {
+            leaseId: string;
+            /** Format: int32 */
+            exitCode: number;
+            timedOut?: boolean;
+            /** @description The runner's reason, when it could not run the session. */
+            error?: string;
+            result?: components["schemas"]["SessionResult"];
+        };
+        ResultAccepted: {
+            sessionId: string;
+            /**
+             * @description `accepted` stored the result, `retry` failed the attempt and returned the session to
+             *     ready, and `failed` failed the attempt and the run.
+             * @enum {string}
+             */
+            outcome: "accepted" | "retry" | "failed";
+            detail?: string;
+            runStatus: components["schemas"]["RunStatus"];
+        };
+        FactoryResourceRequest: {
+            /** @description The file's new text (for `blueprint`, the mapping without its key). */
+            content: string;
+        };
+        FactoryResourceWritten: {
+            resource: string;
+            /** @description Path relative to the factory root. */
+            file: string;
+            /** @description The file's new entity tag, quoted as in HTTP. */
+            etag: string;
+            created: boolean;
+            report: components["schemas"]["ValidationReport"];
+        };
+        ExecutorRequest: {
+            /**
+             * @description The program and its arguments, run without a shell. The server fills in `{model}`,
+             *     `{reasoningLevel}`, `{packet}`, `{result}` and `{workspace}`, as for `FORGE_EXECUTORS`.
+             */
+            argv: string[];
+        };
+        Executor: {
+            harness: string;
+            argv: string[];
+            /** @description Who set it, such as `operator token 1a2b3c4d5e6f` or `FORGE_EXECUTORS`. */
+            updatedBy: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+    };
+    responses: {
+        /** @description No credential, or a credential this operation does not accept. */
+        Unauthorized: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /**
+         * @description The request came from a foreign `Origin` or another site (`Sec-Fetch-Site`), or the
+         *     credential cannot make this change.
+         */
+        Forbidden: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description The `Host` header does not name this server. */
+        MisdirectedRequest: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description The operation's phase has not landed. The problem echoes the `operationId`. */
+        NotImplemented: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description The server could not complete the request. */
+        InternalError: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description The body or a parameter does not match the operation's schema. */
+        BadRequest: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description No such run, session, gate, or machine. */
+        NotFound: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description The lease is stale, unknown, or revoked, or the run is not in a state that allows this. */
+        Conflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description The request is well formed but cannot be carried out. `diagnostics` says why. */
+        Unprocessable: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description The body was not sent as `application/json`. */
+        UnsupportedMediaType: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Defined by the phase that lands this operation. */
+        LaterPhaseOk: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["LaterPhaseBody"];
+            };
+        };
+    };
+    parameters: {
+        RunId: string;
+        SessionId: string;
+        /**
+         * @description A spec kind and id, with each `/` percent-encoded: `factory`, `blueprint`,
+         *     `workers%2F<name>`, `workers%2F<name>%2Fskills%2F<skill>`, `skills%2F<skill>`,
+         *     `automations%2F<id>`, `runners%2F<name>`, `webhooks%2F<name>`, `scorers%2F<slug>`,
+         *     `benchmarks%2F<suite>`, `benchmarks%2F<suite>%2Ftasks%2F<task>`, or `prompts%2F<path>.md`
+         *     for a stage prompt.
+         */
+        Resource: string;
+    };
+    requestBodies: never;
+    headers: never;
+    pathItems: never;
+}
+export type $defs = Record<string, never>;
+export interface operations {
+    validateFactory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Validation report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValidationReport"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    getFactory: {
+        parameters: {
+            query?: {
+                /** @description `true` adds each file's text as `source`. */
+                source?: boolean;
+            };
+            header?: {
+                /** @description The tree's `ETag`; a match answers 304. */
+                "If-None-Match"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The factory tree. */
+            200: {
+                headers: {
+                    /** @description Hash of the whole tree. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FactoryView"];
+                };
+            };
+            /** @description The tree's `ETag` matches `If-None-Match`. */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    putFactoryResource: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The resource's current `etag`, or `*`, to replace it. */
+                "If-Match"?: string;
+                /** @description `*`, to create a file that does not exist. */
+                "If-None-Match"?: "*";
+            };
+            path: {
+                /**
+                 * @description A spec kind and id, with each `/` percent-encoded: `factory`, `blueprint`,
+                 *     `workers%2F<name>`, `workers%2F<name>%2Fskills%2F<skill>`, `skills%2F<skill>`,
+                 *     `automations%2F<id>`, `runners%2F<name>`, `webhooks%2F<name>`, `scorers%2F<slug>`,
+                 *     `benchmarks%2F<suite>`, `benchmarks%2F<suite>%2Ftasks%2F<task>`, or `prompts%2F<path>.md`
+                 *     for a stage prompt.
+                 */
+                resource: components["parameters"]["Resource"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FactoryResourceRequest"];
+            };
+        };
+        responses: {
+            /** @description The file was replaced. */
+            200: {
+                headers: {
+                    /** @description The file's new entity tag. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FactoryResourceWritten"];
+                };
+            };
+            /** @description The file was created. */
+            201: {
+                headers: {
+                    /** @description The file's entity tag. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FactoryResourceWritten"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description The file changed on disk while the write was checked; read it again. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /**
+             * @description The precondition failed: the `etag` is stale, or the file exists for `If-None-Match: *`.
+             *     `etag` and `content` hold the file as it is now.
+             */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            421: components["responses"]["MisdirectedRequest"];
+            /**
+             * @description The tree would gain errors. The problem carries the validation report of the tree with
+             *     the file replaced (`valid`, counts, and `diagnostics`), and the file is unchanged.
+             */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request has neither `If-Match` nor `If-None-Match`. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+        };
+    };
+    listRuns: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Recent runs. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    createRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRunRequest"];
+            };
+        };
+        responses: {
+            /** @description The run, as `getRun` returns it. */
+            201: {
+                headers: {
+                    /** @description The run's URL. */
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Run"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            421: components["responses"]["MisdirectedRequest"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    getRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                runId: components["parameters"]["RunId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The run. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Run"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    cancelRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                runId: components["parameters"]["RunId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The cancelled run. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Run"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    answerGate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                runId: components["parameters"]["RunId"];
+                gate: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnswerGateRequest"];
+            };
+        };
+        responses: {
+            /** @description The run after the answer. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Run"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    registerRunner: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegisterRunnerRequest"];
+            };
+        };
+        responses: {
+            /** @description The registration. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerRegistration"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            421: components["responses"]["MisdirectedRequest"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    listRunners: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Machines and runner endpoints. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    claimSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClaimRequest"];
+            };
+        };
+        responses: {
+            /** @description The claimed session, or `claimed` false. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClaimResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    heartbeatSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HeartbeatRequest"];
+            };
+        };
+        responses: {
+            /** @description The extended lease. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Lease"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    getSessionLog: {
+        parameters: {
+            query?: {
+                /** @description Return chunks after this sequence number. */
+                after?: number;
+            };
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The stored chunks, oldest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionLog"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    appendSessionLog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LogChunkRequest"];
+            };
+        };
+        responses: {
+            /** @description The chunk was stored, or was a repeat. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogAppended"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    submitSessionResult: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionResultRequest"];
+            };
+        };
+        responses: {
+            /** @description What the server did with the result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResultAccepted"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    putExecutor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A harness type, such as `claude-code`, or `default`. */
+                harness: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExecutorRequest"];
+            };
+        };
+        responses: {
+            /** @description The executor as stored. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Executor"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            415: components["responses"]["UnsupportedMediaType"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    putRunnerEndpoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /**
+                 * @description The runner name, which is the runner file's name without `.yaml`: letters, digits,
+                 *     `.`, `_` and `-`, not starting with `.`.
+                 */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunnerEndpointRequest"];
+            };
+        };
+        responses: {
+            /** @description The endpoint and its new token. The answer is not cached. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerEndpointToken"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            421: components["responses"]["MisdirectedRequest"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+            501: components["responses"]["NotImplemented"];
+        };
+    };
+    ingestWebhook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LaterPhaseBody"];
+            };
+        };
+        responses: {
+            202: components["responses"]["LaterPhaseOk"];
+            421: components["responses"]["MisdirectedRequest"];
+            501: components["responses"]["NotImplemented"];
+        };
+    };
+    ingestProviderEvent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LaterPhaseBody"];
+            };
+        };
+        responses: {
+            202: components["responses"]["LaterPhaseOk"];
+            421: components["responses"]["MisdirectedRequest"];
+            501: components["responses"]["NotImplemented"];
+        };
+    };
+    scoreRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                runId: components["parameters"]["RunId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LaterPhaseBody"];
+            };
+        };
+        responses: {
+            201: components["responses"]["LaterPhaseOk"];
+            401: components["responses"]["Unauthorized"];
+            421: components["responses"]["MisdirectedRequest"];
+            501: components["responses"]["NotImplemented"];
+        };
+    };
+    createBenchmarkTrial: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                suite: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LaterPhaseBody"];
+            };
+        };
+        responses: {
+            201: components["responses"]["LaterPhaseOk"];
+            401: components["responses"]["Unauthorized"];
+            421: components["responses"]["MisdirectedRequest"];
+            501: components["responses"]["NotImplemented"];
+        };
+    };
+}

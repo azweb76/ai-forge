@@ -31,9 +31,9 @@ Phase 1 accepts the whole factory tree and enforces every cross-file invariant. 
 
 ## Running it
 
-Phases 1 to 3 are built. `forge serve` validates and inspects a factory tree, opens runs, walks their blueprints, and stores every result. `forge agent` is a runner: it claims each session for its runner names, runs the executor on this machine (`--provider host`) or in a fresh container (`--provider docker`), and submits the result. `forge-runner` is the same runner as a binary of its own. Operations from phase 4 on answer 501.
+Phases 1 to 4 are built. `forge serve` validates and inspects a factory tree, opens runs, walks their blueprints, and stores every result. `forge agent` is a runner: it claims each session for its runner names, runs the executor on this machine (`--provider host`) or in a fresh container (`--provider docker`), and submits the result. `forge-runner` is the same runner as a binary of its own. The console at `/console/` shows runs, gates, logs and runners, and edits the factory tree. Operations from phase 5 on answer 501.
 
-You need Rust 1.88 or newer, Node 22 and pnpm 12, and Docker for the docker provider. `make` builds the `forge` and `forge-runner` binaries and installs the Node tools, and `make check` runs everything CI runs.
+You need Rust 1.88 or newer, Node 22 and pnpm 12, and Docker for the docker provider. `make` builds the console and the `forge` and `forge-runner` binaries, with the console embedded in `forge`, and `make check` runs everything CI runs except the browser test, which is `make e2e`.
 
 ```sh
 make
@@ -49,13 +49,13 @@ export FORGE_TOKEN=forge_op_...
 ./target/release/forge validate --json   # the raw ValidationReport
 ```
 
-Swagger UI is at <http://127.0.0.1:8740/docs> and the document is at `/openapi.json`. To replace a lost token, restart with `forge serve --rotate-operator-token` or `--rotate-host-runner-token`.
+The console is at <http://127.0.0.1:8740/console/>; sign in with the operator token. It keeps the token in the page's memory only, so a reload asks again. Swagger UI is at `/docs` and the document is at `/openapi.json`. To replace a lost token, restart with `forge serve --rotate-operator-token` or `--rotate-host-runner-token`.
 
 ### A run on the host runner
 
 A stage whose worker resolves no `runner` runs on the `host` runner. `examples/spec-driven` sends its stages to `linux` (see the next section); to try it on the host, delete `runner: linux` from its `workerDefaults`.
 
-`createRun` needs an executor row for each harness type the factory uses. Until the console's `putExecutor` lands in phase 4, `forge serve` reads them from `FORGE_EXECUTORS`, a JSON object of harness type to argv. The server fills in `{model}`, `{reasoningLevel}`, `{packet}`, `{result}` and `{workspace}`, and the runner execs the argv without a shell. The child reads the prompt on stdin and writes its result to `{result}`.
+`createRun` needs an executor row for each harness type the factory uses. Set them on the console's Setup page (`putExecutor`), or seed them with `FORGE_EXECUTORS`, a JSON object of harness type to argv; on start, `forge serve` writes a row from it only when the row is missing or was last set by `FORGE_EXECUTORS`, so an operator's edit stays. The server fills in `{model}`, `{reasoningLevel}`, `{packet}`, `{result}` and `{workspace}`, and the runner execs the argv without a shell. The child reads the prompt on stdin and writes its result to `{result}`.
 
 ```sh
 export FORGE_EXECUTORS='{"claude-code": ["claude", "-p", "--model", "{model}"]}'
@@ -112,7 +112,9 @@ A registry credential for a private image is `user:password` in the runner's env
 | `FORGE_API` | `http://` plus `FORGE_LISTEN` | The URL clients use. The server answers only this `Host`, plus the loopback names when it is unset. |
 | `FORGE_DB` | `./forge.sqlite` | The runtime database. One `forge serve` holds it at a time. |
 | `FORGE_TLS_CERT`, `FORGE_TLS_KEY` | unset | PEM files. Set both to serve HTTPS. |
-| `FORGE_EXECUTORS` | unset | Server: harness type to argv, as JSON. |
+| `FORGE_EXECUTORS` | unset | Server: harness type to argv, as JSON. Seeds executor rows an operator has not set. |
+| `FORGE_CONSOLE_DIR` | unset | Server: serve the console from this directory (a `next build` export) instead of the embedded one. |
+| `FORGE_CONSOLE_EMBED` | unset | Build time: the console export to embed in `forge`. Without it, `/console/` answers 503 with how to build it. |
 | `FORGE_LEASE_SECONDS` | `60` | Server: how long a claim lasts without a heartbeat. |
 | `FORGE_TOKEN` | unset | The operator token, for the CLI. |
 | `FORGE_RUNNER_TOKEN` | unset | Runner: the token for its runner names, from `forge serve` (host) or `forge runner token`. |

@@ -3,7 +3,7 @@
 //! The connection takes SQLite's exclusive lock at startup and keeps it, so a second
 //! `forge serve` on the same file is refused instead of interleaving writes.
 
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::path::Path;
 
 /// Each migration runs once, in order, inside one transaction.
@@ -282,13 +282,30 @@ impl Db {
 
     /// Sets the argv for a harness type, or `default`.
     pub fn put_executor(&self, harness: &str, argv: &[String], updated_by: &str) -> Result<(), DbError> {
+        self.put_executor_at(harness, argv, updated_by, now_ms())
+    }
+
+    /// Sets the argv for a harness type, recording who changed it and when (Unix milliseconds).
+    pub fn put_executor_at(&self, harness: &str, argv: &[String], updated_by: &str, at: i64) -> Result<(), DbError> {
         self.conn.execute(
             "INSERT INTO executors (harness, argv, updated_by, updated_at) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (harness) DO UPDATE SET argv = excluded.argv, updated_by = excluded.updated_by,
                  updated_at = excluded.updated_at",
-            params![harness, serde_json::to_string(argv).unwrap(), updated_by, now_ms()],
+            params![harness, serde_json::to_string(argv).unwrap(), updated_by, at],
         )?;
         Ok(())
+    }
+
+    /// Who last set a harness type's argv, when it has a row.
+    pub fn executor_updated_by(&self, harness: &str) -> Result<Option<String>, DbError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT updated_by FROM executors WHERE harness = ?1",
+                params![harness],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     /// Every executor row, by harness type.

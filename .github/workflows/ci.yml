@@ -40,3 +40,30 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: make node openapi ts-client swagger-ui
+
+  console:
+    name: Console
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: make console-check console
+      - run: cargo build -p forge-cli --locked
+      - name: Install Chromium
+        run: pnpm --filter @forge/console exec playwright install --with-deps chromium
+      - name: Drive the console in a browser
+        run: pnpm --filter @forge/console run test:e2e
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            apps/console/playwright-report/
+            apps/console/test-results/
+          retention-days: 7

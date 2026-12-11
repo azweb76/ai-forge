@@ -13,7 +13,12 @@ info:
 
     Every route requires a bearer credential except `GET /openapi.json`, `GET /docs`, and
     `ingestWebhook`. Requests whose `Host` is not the configured host get 421. State-changing
-    requests that carry an `Origin` header must come from the configured origin.
+    requests that carry an `Origin` header must come from the configured origin, and those a
+    browser marks `Sec-Fetch-Site: cross-site` or `same-site` get 403. A request body must be
+    sent as `application/json`; any other `Content-Type` gets 415, so a plain HTML form on another
+    site cannot reach an operation.
+
+    The console is served from this origin at `/console/`; `/` redirects there.
   license:
     name: MIT
     identifier: MIT
@@ -62,7 +67,24 @@ paths:
       summary: Inspect the factory tree.
       description: |
         Lists every resource in the spec tree and the phase that executes it. Each file-backed
-        resource carries an `etag`. Stages and gates belong to the `blueprint` resource.
+        resource carries an `etag`. Stages and gates belong to the `blueprint` resource. With
+        `source=true`, each file-backed resource except the blueprint also carries `source`, the
+        file's text, so an editor keeps comments and layout. When the factory root is in a git
+        work tree, `git` reports uncommitted changes; Forge never commits.
+      parameters:
+        - name: source
+          in: query
+          required: false
+          description: "`true` adds each file's text as `source`."
+          schema:
+            type: boolean
+            default: false
+        - name: If-None-Match
+          in: header
+          required: false
+          description: The tree's `ETag`; a match answers 304.
+          schema:
+            type: string
       responses:
         "200":
           description: The factory tree.
@@ -75,6 +97,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/FactoryView"
+        "304":
+          description: The tree's `ETag` matches `If-None-Match`.
         "401": { $ref: "#/components/responses/Unauthorized" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "500": { $ref: "#/components/responses/InternalError" }
@@ -83,34 +107,98 @@ paths:
       operationId: putFactoryResource
       x-forge-phase: 4
       tags: [factory]
-      summary: Replace one spec file.
+      summary: Replace or create one spec file.
       description: |
-        Validates the tree with one file changed, then writes it atomically. `resource` names a
-        spec kind and id, such as `workers%2Fimplementer` or `blueprint`; a `/` inside it is
-        percent-encoded.
+        Writes the text of one spec file. Forge validates the whole tree with the file replaced,
+        on a copy, and refuses the write (422, with the full report) when it adds an error the
+        tree did not have; errors already there do not block it, so a tree can be built up one
+        file at a time. The write is atomic and keeps the file's permissions. Forge never commits.
+
+        `If-Match` with the resource's `etag` from `getFactory` (or `*`) replaces the file; a
+        stale tag gets 412 with the file's current `etag` and `content`, and the file is left as
+        it is. `If-None-Match: *` creates a file that does not exist yet. A request with neither
+        gets 428.
+
+        The `blueprint` resource is the text of the `blueprint:` mapping in `factory.yaml`, without
+        the `blueprint:` key; the rest of `factory.yaml` is kept byte for byte.
       parameters:
         - $ref: "#/components/parameters/Resource"
         - name: If-Match
           in: header
-          required: true
+          required: false
+          description: The resource's current `etag`, or `*`, to replace it.
           schema:
             type: string
+        - name: If-None-Match
+          in: header
+          required: false
+          description: "`*`, to create a file that does not exist."
+          schema:
+            type: string
+            enum: ["*"]
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/LaterPhaseBody"
+              $ref: "#/components/schemas/FactoryResourceRequest"
       responses:
         "200":
-          description: The resource was written.
+          description: The file was replaced.
+          headers:
+            ETag:
+              description: The file's new entity tag.
+              schema:
+                type: string
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/LaterPhaseBody"
+                $ref: "#/components/schemas/FactoryResourceWritten"
+        "201":
+          description: The file was created.
+          headers:
+            ETag:
+              description: The file's entity tag.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FactoryResourceWritten"
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: The file changed on disk while the write was checked; read it again.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "412":
+          description: |
+            The precondition failed: the `etag` is stale, or the file exists for `If-None-Match: *`.
+            `etag` and `content` hold the file as it is now.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
+        "422":
+          description: |
+            The tree would gain errors. The problem carries the validation report of the tree with
+            the file replaced (`valid`, counts, and `diagnostics`), and the file is unchanged.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "428":
+          description: The request has neither `If-Match` nor `If-None-Match`.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500": { $ref: "#/components/responses/InternalError" }
   /runs:
     get:
       operationId: listRuns
@@ -470,23 +558,39 @@ paths:
       x-forge-phase: 4
       tags: [runners]
       summary: Set the agent argv for a harness type.
+      description: |
+        Replaces the command `forge agent` runs for workers whose `harness.type` is `harness`
+        (`default` covers the rest), and records which operator token changed it and when. On
+        start, `FORGE_EXECUTORS` sets only harness types that have no row yet or that it set
+        itself, so a change made here survives a restart.
       parameters:
         - name: harness
           in: path
           required: true
+          description: A harness type, such as `claude-code`, or `default`.
           schema:
             type: string
+            minLength: 1
+            maxLength: 128
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/LaterPhaseBody"
+              $ref: "#/components/schemas/ExecutorRequest"
       responses:
-        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "200":
+          description: The executor as stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Executor"
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /runner-endpoints/{name}:
     put:
       operationId: putRunnerEndpoint
@@ -653,9 +757,15 @@ components:
       name: resource
       in: path
       required: true
-      description: A spec kind and id, such as `blueprint` or `workers%2Fimplementer`.
+      description: |
+        A spec kind and id, with each `/` percent-encoded: `factory`, `blueprint`,
+        `workers%2F<name>`, `workers%2F<name>%2Fskills%2F<skill>`, `skills%2F<skill>`,
+        `automations%2F<id>`, `runners%2F<name>`, `webhooks%2F<name>`, `scorers%2F<slug>`,
+        `benchmarks%2F<suite>`, `benchmarks%2F<suite>%2Ftasks%2F<task>`, or `prompts%2F<path>.md`
+        for a stage prompt.
       schema:
         type: string
+        minLength: 1
   responses:
     Unauthorized:
       description: No credential, or a credential this operation does not accept.
@@ -664,7 +774,9 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
     Forbidden:
-      description: The request came from a foreign `Origin`.
+      description: |
+        The request came from a foreign `Origin` or another site (`Sec-Fetch-Site`), or the
+        credential cannot make this change.
       content:
         application/problem+json:
           schema:
@@ -711,6 +823,12 @@ components:
         application/problem+json:
           schema:
             $ref: "#/components/schemas/Problem"
+    UnsupportedMediaType:
+      description: The body was not sent as `application/json`.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
     LaterPhaseOk:
       description: Defined by the phase that lands this operation.
       content:
@@ -745,6 +863,15 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Diagnostic"
+        resource:
+          type: string
+          description: For `putFactoryResource`, the resource that was written.
+        etag:
+          type: string
+          description: For a 412 from `putFactoryResource`, the file's current entity tag.
+        content:
+          type: string
+          description: For a 412 from `putFactoryResource`, the file's current text.
     LaterPhaseBody:
       type: object
       description: Placeholder. The phase that lands the operation defines this body.
@@ -828,6 +955,9 @@ components:
           description: Strong entity tag of the file contents, quoted as in HTTP.
         execution:
           $ref: "#/components/schemas/Execution"
+        source:
+          type: string
+          description: The file's text, with `getFactory?source=true`.
     FactoryView:
       type: object
       required:
@@ -907,6 +1037,34 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/SuiteView"
+        git:
+          $ref: "#/components/schemas/GitStatus"
+    GitStatus:
+      type: object
+      description: |
+        The git state of the factory root, when it is in a git work tree. Forge reports it so the
+        console can show what has not been committed; it never commits.
+      required: [dirty, changes]
+      properties:
+        dirty:
+          type: boolean
+        changes:
+          type: array
+          items:
+            type: object
+            required: [path, status]
+            properties:
+              path:
+                type: string
+                description: Path relative to the factory root.
+              status:
+                type: string
+                description: The two-letter code from `git status --porcelain`, such as ` M` or `??`.
+        commit:
+          type: string
+          description: The commit `HEAD` names.
+        branch:
+          type: string
     FactoryFile:
       type: object
       required: [resource, file, etag, execution, name, document]
@@ -923,6 +1081,9 @@ components:
           type: string
         document:
           $ref: "#/components/schemas/Document"
+        source:
+          type: string
+          description: The file's text, with `getFactory?source=true`.
     BlueprintView:
       type: object
       required: [resource, file, etag, execution, worker]
@@ -958,6 +1119,9 @@ components:
           $ref: "#/components/schemas/Document"
         body:
           type: string
+        source:
+          type: string
+          description: The file's text, with `getFactory?source=true`.
     StageView:
       type: object
       required: [name, resource, scope, scopeWorker, worker, kind, session, to, gates, execution]
@@ -1036,6 +1200,9 @@ components:
           type: string
         document:
           $ref: "#/components/schemas/Document"
+        source:
+          type: string
+          description: The file's text, with `getFactory?source=true`.
     SkillView:
       type: object
       required: [name, resource, file, etag, execution, scope]
@@ -1059,6 +1226,9 @@ components:
           description: The owning worker, for a worker-scoped skill.
         description:
           type: string
+        source:
+          type: string
+          description: The file's text, with `getFactory?source=true`.
     AutomationView:
       type: object
       required: [id, resource, file, etag, execution, frontmatter, body]
@@ -1077,6 +1247,9 @@ components:
           $ref: "#/components/schemas/Document"
         body:
           type: string
+        source:
+          type: string
+          description: The file's text, with `getFactory?source=true`.
     WebhookView:
       type: object
       required: [id, resource, file, etag, execution, document]
@@ -1093,6 +1266,9 @@ components:
           $ref: "#/components/schemas/Execution"
         document:
           $ref: "#/components/schemas/Document"
+        source:
+          type: string
+          description: The file's text, with `getFactory?source=true`.
     ScorerView:
       type: object
       required: [slug, resource, file, etag, execution, frontmatter, body]
@@ -1113,6 +1289,9 @@ components:
           $ref: "#/components/schemas/Document"
         body:
           type: string
+        source:
+          type: string
+          description: The file's text, with `getFactory?source=true`.
     SuiteView:
       type: object
       required: [slug, resource, file, etag, execution, document, tasks]
@@ -1135,6 +1314,9 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/TaskView"
+        source:
+          type: string
+          description: The file's text, with `getFactory?source=true`.
     TaskView:
       type: object
       required: [slug, resource, file, etag, document]
@@ -1149,6 +1331,9 @@ components:
           type: string
         document:
           $ref: "#/components/schemas/Document"
+        source:
+          type: string
+          description: The file's text, with `getFactory?source=true`.
     RunStatus:
       type: string
       enum: [running, gated, done, failed, cancelled]
@@ -2088,3 +2273,58 @@ components:
           type: string
         runStatus:
           $ref: "#/components/schemas/RunStatus"
+    FactoryResourceRequest:
+      type: object
+      additionalProperties: false
+      required: [content]
+      properties:
+        content:
+          type: string
+          description: The file's new text (for `blueprint`, the mapping without its key).
+    FactoryResourceWritten:
+      type: object
+      required: [resource, file, etag, created, report]
+      properties:
+        resource:
+          type: string
+        file:
+          type: string
+          description: Path relative to the factory root.
+        etag:
+          type: string
+          description: The file's new entity tag, quoted as in HTTP.
+        created:
+          type: boolean
+        report:
+          $ref: "#/components/schemas/ValidationReport"
+    ExecutorRequest:
+      type: object
+      additionalProperties: false
+      required: [argv]
+      properties:
+        argv:
+          type: array
+          minItems: 1
+          maxItems: 64
+          description: |
+            The program and its arguments, run without a shell. The server fills in `{model}`,
+            `{reasoningLevel}`, `{packet}`, `{result}` and `{workspace}`, as for `FORGE_EXECUTORS`.
+          items:
+            type: string
+            maxLength: 4096
+    Executor:
+      type: object
+      required: [harness, argv, updatedBy, updatedAt]
+      properties:
+        harness:
+          type: string
+        argv:
+          type: array
+          items:
+            type: string
+        updatedBy:
+          type: string
+          description: Who set it, such as `operator token 1a2b3c4d5e6f` or `FORGE_EXECUTORS`.
+        updatedAt:
+          type: string
+          format: date-time
