@@ -631,17 +631,13 @@ dependencies = [
  "chrono",
  "clap",
  "forge-core",
- "forge-openapi",
+ "forge-runner",
  "futures-util",
- "openapiv3",
- "prettyplease",
- "progenitor",
- "progenitor-client",
+ "rcgen",
  "reqwest",
  "rustls",
  "serde",
  "serde_json",
- "syn 2.0.119",
  "tempfile",
  "tokio",
  "tracing-subscriber",
@@ -682,6 +678,28 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "yaml-rust2",
+]
+
+[[package]]
+name = "forge-runner"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "clap",
+ "forge-openapi",
+ "futures-util",
+ "openapiv3",
+ "prettyplease",
+ "progenitor",
+ "progenitor-client",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+ "tokio",
 ]
 
 [[package]]

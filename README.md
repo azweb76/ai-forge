@@ -31,9 +31,9 @@ Phase 1 accepts the whole factory tree and enforces every cross-file invariant. 
 
 ## Running it
 
-Phases 1 and 2 are built. `forge serve` validates and inspects a factory tree, opens runs, walks their blueprints, and stores every result. `forge agent` is a host runner: it claims each session, runs its executor on this machine, and submits the result. Operations from phase 3 on answer 501.
+Phases 1 to 3 are built. `forge serve` validates and inspects a factory tree, opens runs, walks their blueprints, and stores every result. `forge agent` is a runner: it claims each session for its runner names, runs the executor on this machine (`--provider host`) or in a fresh container (`--provider docker`), and submits the result. `forge-runner` is the same runner as a binary of its own. Operations from phase 4 on answer 501.
 
-You need Rust 1.88 or newer, Node 22 and pnpm 12. `make` builds the `forge` binary and installs the Node tools, and `make check` runs everything CI runs.
+You need Rust 1.88 or newer, Node 22 and pnpm 12, and Docker for the docker provider. `make` builds the `forge` and `forge-runner` binaries and installs the Node tools, and `make check` runs everything CI runs.
 
 ```sh
 make
@@ -52,6 +52,8 @@ export FORGE_TOKEN=forge_op_...
 Swagger UI is at <http://127.0.0.1:8740/docs> and the document is at `/openapi.json`. To replace a lost token, restart with `forge serve --rotate-operator-token` or `--rotate-host-runner-token`.
 
 ### A run on the host runner
+
+A stage whose worker resolves no `runner` runs on the `host` runner. `examples/spec-driven` sends its stages to `linux` (see the next section); to try it on the host, delete `runner: linux` from its `workerDefaults`.
 
 `createRun` needs an executor row for each harness type the factory uses. Until the console's `putExecutor` lands in phase 4, `forge serve` reads them from `FORGE_EXECUTORS`, a JSON object of harness type to argv. The server fills in `{model}`, `{reasoningLevel}`, `{packet}`, `{result}` and `{workspace}`, and the runner execs the argv without a shell. The child reads the prompt on stdin and writes its result to `{result}`.
 
@@ -80,6 +82,29 @@ In a third, start and steer the run:
 ./target/release/forge run cancel RUN_ID
 ```
 
+### Runs in containers
+
+A runner file such as `examples/spec-driven/runners/linux.yaml` names an image, a size and setup commands. A docker runner on any machine serves that runner name with a token bound to it:
+
+```sh
+./target/release/forge runner token linux          # prints a new token for `linux`, once
+```
+
+On the runner's machine, with Docker running:
+
+```sh
+export FORGE_API=https://forge.example:8740 FORGE_RUNNER_TOKEN=forge_rn_...
+export FORGE_CA_CERT=forge-ca.pem                  # when the server's certificate is from your own CA
+export FORGE_RUNNER_ALLOWED_EXECUTABLES=claude
+./target/release/forge agent --provider docker --name linux --machine build-1
+```
+
+Each session gets a new container from `platform.linux.dockerImage`, with `instanceShape` as its CPU and memory limits. The runner clones the repositories on its own machine and mounts the workspace at `/workspace`, puts the secrets on a tmpfs at `/forge/secrets`, runs `setupCommands` as one `bash -e` script as root, then runs the agent as the runner's own user. The session is `preparing` until the agent starts and `running` after; `forge run show` lists the image digest it ran on. The container is removed when the session ends.
+
+The container never reaches the Forge API. A worker with `networkPolicy: {}` gets no network at all. Any other session joins the internal Docker network `forge-egress`, whose only way out is the runner's egress proxy (`HTTP_PROXY` and `HTTPS_PROXY`), which applies `allowedHosts` and `deniedHosts` exactly as written and always refuses the API, loopback and link-local addresses. The runner refuses to start when the API answers on that network's gateway, so run `forge serve` on one address rather than `0.0.0.0` on a machine that also runs docker runners.
+
+A registry credential for a private image is `user:password` in the runner's environment, in the variable that `registryCredentialSecretName` names. It never reaches the server. A runner file for macOS or computer use passes validation, but a docker runner's claim for it is refused, and the session waits for a provider that can run it.
+
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `FORGE_FACTORY` | `.` | The factory tree to read. |
@@ -90,9 +115,11 @@ In a third, start and steer the run:
 | `FORGE_EXECUTORS` | unset | Server: harness type to argv, as JSON. |
 | `FORGE_LEASE_SECONDS` | `60` | Server: how long a claim lasts without a heartbeat. |
 | `FORGE_TOKEN` | unset | The operator token, for the CLI. |
-| `FORGE_RUNNER_TOKEN` | unset | The host runner token, for `forge agent`. |
-| `FORGE_RUNNER_ALLOWED_EXECUTABLES` | unset | Agent: comma-separated programs it may run. Required. |
-| `FORGE_AGENT_REPO_URL` | `https://{host}/{owner}/{name}.git` | Agent: where to clone each repository from. |
+| `FORGE_RUNNER_TOKEN` | unset | Runner: the token for its runner names, from `forge serve` (host) or `forge runner token`. |
+| `FORGE_CA_CERT` | unset | CLI and runner: a PEM CA for a server certificate from your own CA. |
+| `FORGE_RUNNER_ALLOWED_EXECUTABLES` | unset | Runner: comma-separated programs it may run. Required. |
+| `FORGE_AGENT_REPO_URL` | `https://{host}/{owner}/{name}.git` | Runner: where to clone each repository from. |
+| `FORGE_DOCKER` | `docker` | Docker runner: the Docker CLI. |
 | `FORGE_LOG` | unset | Log filter, such as `info`. |
 
 Secrets reach the child as files in `$FORGE_SECRETS_DIR`, never as environment variables, and the server replaces their values with `[secret:NAME]` in stored logs and results.
@@ -101,7 +128,7 @@ Secrets reach the child as files in `$FORGE_SECRETS_DIR`, never as environment v
 
 ```sh
 make check        # all of the below
-make test         # unit, API, run engine, fixture, loader, TLS, CLI and agent tests
+make test         # unit, API, run engine, fixture, loader, TLS, CLI, agent and docker runner tests
 make lint         # rustfmt, clippy, and the Redocly lint of openapi/forge.openapi.yaml
 make ts-client    # openapi-typescript plus tsc on the document
 make swagger-ui   # vendored Swagger UI matches swagger-ui-dist
@@ -109,5 +136,7 @@ make deps-age     # every crate in Cargo.lock is at least 12 hours old
 ```
 
 New dependencies must be at least 12 hours old. pnpm enforces this with `minimumReleaseAge: 720` in `pnpm-workspace.yaml`, on every install, lockfile included. Cargo has no stable setting for it yet, so `make deps-age` checks each locked crate's publish time in the crates.io index, and CI runs it. After `cargo update`, pin anything too new with `cargo update -p <crate> --precise <older version>`.
+
+The docker runner's end-to-end test (`crates/forge-cli/tests/docker.rs`) passes with a note when Docker is not running. CI sets `FORGE_REQUIRE_DOCKER=1` so that it fails instead.
 
 Validator fixtures are in `crates/forge-core/tests/fixtures`: two valid trees, and one case per rule in `cases/`, each a patch on a valid tree and the diagnostics it expects.

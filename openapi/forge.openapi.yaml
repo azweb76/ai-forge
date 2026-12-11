@@ -255,8 +255,8 @@ paths:
       tags: [runners]
       summary: Register a machine and the runner names it hosts.
       description: |
-        Records the machine, the runner names it hosts, and its provider (`host` in phase 2). The
-        token must be bound to every name. Registering the same machine and provider again updates
+        Records the machine, the runner names it hosts, and its provider (`host` or `docker`). The
+        token must be bound to every name, and each name's endpoint must have this provider. Registering the same machine and provider again updates
         the record and keeps its id.
       security:
         - runnerToken: []
@@ -305,7 +305,13 @@ paths:
       description: |
         Gives the oldest ready session for one of the machine's runner names to the caller, with a
         new `leaseId`, the packet, the rendered prompt, the repositories, the argv, and the
-        session's secrets. `claimed` is false when nothing is ready.
+        session's secrets. `claimed` is false when nothing is ready. The claimed session is
+        `preparing` until the runner reports `running` on `heartbeatSession`.
+
+        When the machine's provider cannot run the session's runner file (a macOS or computer-use
+        runner on `docker`, or a runner with no `platform.linux.dockerImage`), the answer is 422
+        with type `urn:forge:problem:provider-refused`. No container starts and no attempt is used;
+        the session stays ready with the refusal as its `error`.
       security:
         - runnerToken: []
       requestBody:
@@ -326,6 +332,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
         "500": { $ref: "#/components/responses/InternalError" }
   /sessions/{sessionId}/heartbeat:
     post:
@@ -335,7 +342,9 @@ paths:
       summary: Extend a session lease.
       description: |
         Extends the lease. A lease that expired, was replaced, or was revoked by `cancelRun` gets
-        409, and the runner stops the session.
+        409, and the runner stops the session. `status: running` moves a `preparing` session to
+        `running` once its workspace, image, and container are ready. `placement` records where
+        the session runs, such as the image digest.
       security:
         - runnerToken: []
       parameters:
@@ -345,7 +354,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/LeaseRequest"
+              $ref: "#/components/schemas/HeartbeatRequest"
       responses:
         "200":
           description: The extended lease.
@@ -484,22 +493,41 @@ paths:
       x-forge-phase: 3
       tags: [runners]
       summary: Configure a runner endpoint and issue its token.
+      description: |
+        Binds the runner name to a provider and issues a new runner token for it, which replaces
+        the name's old token. The token is shown once. A runner with this token can register for
+        this name only, so it can claim only sessions whose runner is this name. The `host`
+        endpoint keeps the `host` provider.
       parameters:
         - name: name
           in: path
           required: true
+          description: |
+            The runner name, which is the runner file's name without `.yaml`: letters, digits,
+            `.`, `_` and `-`, not starting with `.`.
           schema:
             type: string
+            minLength: 1
+            maxLength: 128
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/LaterPhaseBody"
+              $ref: "#/components/schemas/RunnerEndpointRequest"
       responses:
-        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "200":
+          description: The endpoint and its new token. The answer is not cached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunnerEndpointToken"
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "500": { $ref: "#/components/responses/InternalError" }
         "501": { $ref: "#/components/responses/NotImplemented" }
   /webhooks/{name}:
     post:
@@ -1343,7 +1371,10 @@ components:
           type: string
         status:
           type: string
-          enum: [ready, running, finished, failed, cancelled]
+          enum: [ready, preparing, running, finished, failed, cancelled]
+          description: |
+            `preparing` from the claim until the runner reports `running`, while it clones the
+            repositories, pulls the image, and runs `setupCommands`.
         attempt:
           type: integer
           format: int64
@@ -1360,13 +1391,24 @@ components:
           format: int32
         error:
           type: string
-          description: Why the last attempt failed.
+          description: Why the last attempt failed, or why the last claim was refused.
         createdAt:
           type: string
           format: date-time
+        claimedAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: string
+          format: date-time
+          description: When the runner reported `running`.
         finishedAt:
           type: string
           format: date-time
+        placement:
+          type: object
+          additionalProperties: true
+          description: Where the attempt runs, as the runner reported it, such as `imageDigest`.
     OpenGate:
       type: object
       required: [visit, stage, name, prompt, outputs]
@@ -1637,8 +1679,11 @@ components:
           additionalProperties: true
           description: MCP servers, with `${secret:NAME}` left in place.
         networkPolicy:
-          type: object
+          type: [object, "null"]
           additionalProperties: true
+          description: |
+            The resolved egress policy. Absent when none applies, and egress is open. `{}` denies
+            all egress that is not the platform's own.
         repositories:
           type: array
           items:
@@ -1685,8 +1730,8 @@ components:
             minLength: 1
         provider:
           type: string
-          enum: [host]
-          description: Phase 3 adds container providers.
+          enum: [host, docker]
+          description: How this machine runs sessions. `docker` runs each one in a fresh container.
         capabilities:
           type: object
           additionalProperties: true
@@ -1843,6 +1888,8 @@ components:
           description: Declared secrets the server's environment does not set.
           items:
             type: string
+        runner:
+          $ref: "#/components/schemas/SessionRunner"
     ClaimResponse:
       type: object
       required: [claimed]
@@ -1851,7 +1898,7 @@ components:
           type: boolean
         session:
           $ref: "#/components/schemas/ClaimedSession"
-    LeaseRequest:
+    HeartbeatRequest:
       type: object
       required: [leaseId]
       additionalProperties: false
@@ -1859,15 +1906,74 @@ components:
         leaseId:
           type: string
           minLength: 1
+        status:
+          type: string
+          enum: [running]
+          description: Moves a `preparing` session to `running`.
+        placement:
+          type: object
+          additionalProperties: true
+          description: Where the session runs, at most 4096 bytes as JSON. Replaces the earlier value.
     Lease:
       type: object
-      required: [leaseId, leaseExpiresAt]
+      required: [leaseId, leaseExpiresAt, status]
       properties:
         leaseId:
           type: string
         leaseExpiresAt:
           type: string
           format: date-time
+        status:
+          type: string
+          enum: [preparing, running]
+    RunnerEndpointRequest:
+      type: object
+      required: [provider]
+      additionalProperties: false
+      properties:
+        provider:
+          type: string
+          enum: [host, docker]
+        tokenEnv:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: |
+            The variable the runner reads its token from: capital letters, digits and `_`, not
+            starting with a digit. Defaults to `FORGE_RUNNER_TOKEN`.
+    RunnerEndpointToken:
+      type: object
+      required: [name, provider, tokenEnv, token, createdAt]
+      properties:
+        name:
+          type: string
+        provider:
+          type: string
+        tokenEnv:
+          type: string
+        token:
+          type: string
+          description: The new runner token. It is not stored and is shown only here.
+        createdAt:
+          type: string
+          format: date-time
+        runnerFile:
+          type: boolean
+          description: Whether the loaded factory has `runners/<name>.yaml` (always true for `host`).
+        warning:
+          type: string
+          description: Set when the loaded factory has no runner file with this name.
+    SessionRunner:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: The resolved runner name. `host` when the stage names none.
+        spec:
+          type: object
+          additionalProperties: true
+          description: The runner file from the run's snapshot. Absent for `host`.
     LogChunkRequest:
       type: object
       required: [leaseId, seq, chunk]
@@ -1917,7 +2023,7 @@ components:
           type: string
         status:
           type: string
-          enum: [ready, running, finished, failed, cancelled]
+          enum: [ready, preparing, running, finished, failed, cancelled]
         chunks:
           type: array
           items:

@@ -23,6 +23,9 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: make fmt-check clippy test
+        env:
+          # The docker runner's end-to-end test runs here, not skipped.
+          FORGE_REQUIRE_DOCKER: "1"
       - name: Locked crates are at least 12 hours old
         run: make deps-age
 

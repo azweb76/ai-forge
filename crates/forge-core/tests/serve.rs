@@ -27,7 +27,7 @@ fn a_second_open_of_the_database_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("forge.sqlite");
     let db = Db::open(&path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 2);
+    assert_eq!(db.schema_version().unwrap(), 3);
     let tables = db.tables().unwrap();
     for t in [
         "operator_tokens",
@@ -51,7 +51,7 @@ fn a_second_open_of_the_database_is_refused() {
     drop(db);
     // Once the first holder closes, the file opens again and migrations do not rerun.
     let db = Db::open(&path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 2);
+    assert_eq!(db.schema_version().unwrap(), 3);
 }
 
 #[test]

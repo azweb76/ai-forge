@@ -2,7 +2,7 @@
 //!
 //! `createRun` takes a snapshot once; a later edit to the factory files does not change a run in
 //! progress. A snapshot holds only what runs need: `factory.yaml`, each worker's frontmatter and
-//! prompt, the stage prompt files, and every skill's `SKILL.md`.
+//! prompt, the stage prompt files, every skill's `SKILL.md`, and every runner file.
 
 use crate::blueprint::{Blueprint, Prompt};
 use crate::loader::{self, SkillScope};
@@ -38,6 +38,10 @@ pub struct Snapshot {
     /// Stage prompt files by path.
     pub prompts: BTreeMap<String, String>,
     pub skills: Vec<Skill>,
+    /// `runners/<name>.yaml` by name, so a session is placed by the runner file its run started
+    /// with.
+    #[serde(default)]
+    pub runners: BTreeMap<String, Value>,
 }
 
 impl Snapshot {
@@ -85,11 +89,17 @@ impl Snapshot {
                 content,
             });
         }
+        let mut runners = BTreeMap::new();
+        for r in &tree.runners {
+            let doc = r.data.as_ref().ok_or_else(|| format!("{} did not parse", r.file))?;
+            runners.insert(r.id.clone(), doc.value.clone());
+        }
         Ok(Snapshot {
             factory,
             workers,
             prompts,
             skills,
+            runners,
         })
     }
 

@@ -1102,9 +1102,14 @@ fn queue_session(tx: &Transaction, env: &Env, ctx: &mut Ctx, visit: &VisitRow, k
         Err(e) => return Err(e),
     };
     let runner = packet.get("runner").and_then(Value::as_str).map(str::to_string);
+    // The runner file the run started with, so placement does not follow later edits.
+    let spec = runner
+        .as_deref()
+        .and_then(|r| ctx.snap.runners.get(r))
+        .map(Value::to_string);
     tx.execute(
-        "INSERT INTO sessions (id, run_id, visit_id, kind, runner, status, packet, secrets, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?7, ?8)",
+        "INSERT INTO sessions (id, run_id, visit_id, kind, runner, status, packet, secrets, created_at, runner_spec)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?7, ?8, ?9)",
         params![
             id,
             ctx.run.id,
@@ -1113,7 +1118,8 @@ fn queue_session(tx: &Transaction, env: &Env, ctx: &mut Ctx, visit: &VisitRow, k
             runner,
             packet.to_string(),
             json!(secrets).to_string(),
-            env.now
+            env.now,
+            spec
         ],
     )?;
     touch(tx, &ctx.run.id, env.now)
@@ -1164,7 +1170,7 @@ fn load_session(tx: &Transaction, id: &str) -> R<SessionRow> {
 /// The session's lease must be the live one. Anything else is a 409, and nothing is stored.
 fn live_session(tx: &Transaction, id: &str, lease: &str) -> R<SessionRow> {
     let s = load_session(tx, id)?;
-    let live = s.status == "running"
+    let live = matches!(s.status.as_str(), "preparing" | "running")
         && s.lease_id.as_deref().is_some_and(|l| {
             // Compare without an early exit.
             l.len() == lease.len() && l.bytes().zip(lease.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0
@@ -1233,7 +1239,8 @@ pub fn truncate(s: &str, max: usize) -> String {
 pub fn tick(tx: &Transaction, env: &Env) -> R<()> {
     let expired: Vec<String> = {
         let mut st = tx.prepare(
-            "SELECT id FROM sessions WHERE status = 'running' AND lease_expires_at < ?1 ORDER BY created_at",
+            "SELECT id FROM sessions WHERE status IN ('preparing', 'running') AND lease_expires_at < ?1
+             ORDER BY created_at",
         )?;
         st.query_map([env.now], |r| r.get(0))?.collect::<Result<_, _>>()?
     };
@@ -1274,28 +1281,101 @@ pub struct Claim {
     pub secrets: BTreeMap<String, String>,
     pub missing_secrets: Vec<String>,
     pub mcp_servers: Value,
+    /// The resolved runner name; `host` for a session with no runner.
+    pub runner: String,
+    /// `runners/<name>.yaml` from the run's snapshot, when the session has a runner.
+    pub runner_spec: Option<Value>,
 }
 
-/// Gives the oldest ready session for one of `names` to `machine`. The name `host` also serves
-/// sessions whose resolved runner is unset.
-pub fn claim(tx: &Transaction, env: &Env, names: &[String], machine: &str) -> R<Option<Claim>> {
+/// What `claimSession` found.
+pub enum ClaimOutcome {
+    /// Nothing is ready for these runner names.
+    Empty,
+    Claimed(Box<Claim>),
+    /// The oldest ready session needs a platform this provider does not run. The session stays
+    /// ready, with the reason in its `error`, and no attempt is used.
+    Refused {
+        session_id: String,
+        runner: String,
+        detail: String,
+    },
+}
+
+/// Why `provider` cannot run a session whose runner file is `spec`, if it cannot. Phase 3
+/// executes Linux only: a runner file for macOS or Windows, or one that asks for
+/// `capabilities.computerUse`, still validates, and every provider refuses its sessions.
+pub fn provider_refuses(provider: &str, runner: &str, spec: Option<&Value>) -> Option<String> {
+    let Some(spec) = spec else {
+        return (provider != "host")
+            .then(|| format!("the session has no runner file for `{runner}`, and a `{provider}` runner needs one"));
+    };
+    let platform = spec.get("platform");
+    let os = platform.and_then(|p| p.get("os")).and_then(Value::as_str).unwrap_or(
+        if platform.and_then(|p| p.get("mac")).is_some() {
+            "macos"
+        } else {
+            "linux"
+        },
+    );
+    if os != "linux" {
+        return Some(format!(
+            "runners/{runner}.yaml asks for {os}; this server executes linux runners only, so the `{provider}` runner refuses the session"
+        ));
+    }
+    if spec
+        .pointer("/capabilities/computerUse")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return Some(format!(
+            "runners/{runner}.yaml asks for capabilities.computerUse, which no `{provider}` runner provides"
+        ));
+    }
+    if provider == "docker"
+        && spec
+            .pointer("/platform/linux/dockerImage")
+            .and_then(Value::as_str)
+            .is_none_or(|i| i.trim().is_empty())
+    {
+        return Some(format!("runners/{runner}.yaml names no platform.linux.dockerImage"));
+    }
+    None
+}
+
+/// Gives the oldest ready session for one of `names` to `machine`, whose provider is
+/// `provider`. The name `host` also serves sessions whose resolved runner is unset. The session
+/// starts in `preparing`; the runner moves it to `running` with `heartbeatSession`.
+pub fn claim(tx: &Transaction, env: &Env, names: &[String], machine: &str, provider: &str) -> R<ClaimOutcome> {
     let host = names.iter().any(|n| n == crate::runs::HOST_RUNNER);
-    let id: Option<String> = tx
+    let row: Option<(String, Option<String>, Option<String>)> = tx
         .query_row(
-            "SELECT s.id FROM sessions s JOIN runs r ON r.id = s.run_id
+            "SELECT s.id, s.runner, s.runner_spec FROM sessions s JOIN runs r ON r.id = s.run_id
              WHERE s.status = 'ready' AND r.status = 'running'
                AND (s.runner IN (SELECT value FROM json_each(?1)) OR (s.runner IS NULL AND ?2))
              ORDER BY s.created_at, s.rowid LIMIT 1",
             params![json!(names).to_string(), host],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    let Some(id) = id else { return Ok(None) };
+    let Some((id, runner, spec)) = row else {
+        return Ok(ClaimOutcome::Empty);
+    };
+    let runner = runner.unwrap_or_else(|| HOST_RUNNER.to_string());
+    let spec: Option<Value> = spec.and_then(|s| serde_json::from_str(&s).ok());
+    if let Some(detail) = provider_refuses(provider, &runner, spec.as_ref()) {
+        tx.execute("UPDATE sessions SET error = ?2 WHERE id = ?1", params![id, detail])?;
+        return Ok(ClaimOutcome::Refused {
+            session_id: id,
+            runner,
+            detail,
+        });
+    }
     let lease = new_lease();
     let expires = env.now + env.lease_ms;
     tx.execute(
-        "UPDATE sessions SET status = 'running', attempt = attempt + 1, lease_id = ?2, lease_expires_at = ?3,
-                             machine_id = ?4, claimed_at = ?5, exit_code = NULL, result = NULL
+        "UPDATE sessions SET status = 'preparing', attempt = attempt + 1, lease_id = ?2, lease_expires_at = ?3,
+                             machine_id = ?4, claimed_at = ?5, started_at = NULL, placement = NULL,
+                             exit_code = NULL, result = NULL
          WHERE id = ?1",
         params![id, lease, expires, machine, env.now],
     )?;
@@ -1318,7 +1398,7 @@ pub fn claim(tx: &Transaction, env: &Env, names: &[String], machine: &str) -> R<
     // `${secret:NAME}` in MCP headers and env, for declared secrets only.
     let mut mcp = s.packet.get("mcpServers").cloned().unwrap_or(json!({}));
     substitute_secrets(&mut mcp, &secrets);
-    Ok(Some(Claim {
+    Ok(ClaimOutcome::Claimed(Box::new(Claim {
         session_id: s.id.clone(),
         lease_id: lease,
         lease_expires_at: expires,
@@ -1330,7 +1410,9 @@ pub fn claim(tx: &Transaction, env: &Env, names: &[String], machine: &str) -> R<
         secrets,
         missing_secrets: missing,
         mcp_servers: mcp,
-    }))
+        runner,
+        runner_spec: spec,
+    })))
 }
 
 fn substitute_secrets(v: &mut Value, secrets: &BTreeMap<String, String>) {
@@ -1348,8 +1430,47 @@ fn substitute_secrets(v: &mut Value, secrets: &BTreeMap<String, String>) {
     }
 }
 
-pub fn heartbeat(tx: &Transaction, env: &Env, session: &str, lease: &str) -> R<i64> {
-    let s = live_session(tx, session, lease)?;
+/// What a heartbeat reports besides the lease.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Heartbeat {
+    pub lease_id: String,
+    /// `running` once the workspace and container are ready and the agent starts.
+    #[serde(default)]
+    pub status: Option<String>,
+    /// Where the session runs, such as the image digest. Replaces the stored placement.
+    #[serde(default)]
+    pub placement: Option<Map<String, Value>>,
+}
+
+/// Extends the lease, and records a move to `running` and the placement when the runner sends
+/// them. Returns the new expiry and the session's status.
+pub fn heartbeat(tx: &Transaction, env: &Env, session: &str, hb: &Heartbeat) -> R<(i64, String)> {
+    let s = live_session(tx, session, &hb.lease_id)?;
+    let mut status = s.status.clone();
+    match hb.status.as_deref() {
+        None => {}
+        Some("running") => {
+            if status == "preparing" {
+                tx.execute(
+                    "UPDATE sessions SET status = 'running', started_at = ?2 WHERE id = ?1",
+                    params![s.id, env.now],
+                )?;
+                status = "running".into();
+            }
+        }
+        Some(other) => {
+            return Err(EngineError::BadRequest(format!(
+                "status `{other}` is not one a runner reports; send `running`"
+            )));
+        }
+    }
+    if let Some(p) = &hb.placement {
+        tx.execute(
+            "UPDATE sessions SET placement = ?2 WHERE id = ?1",
+            params![s.id, Value::Object(p.clone()).to_string()],
+        )?;
+    }
     let expires = env.now + env.lease_ms;
     tx.execute(
         "UPDATE sessions SET lease_expires_at = ?2 WHERE id = ?1",
@@ -1361,7 +1482,7 @@ pub fn heartbeat(tx: &Transaction, env: &Env, session: &str, lease: &str) -> R<i
             params![m, env.now],
         )?;
     }
-    Ok(expires)
+    Ok((expires, status))
 }
 
 /// Stores a redacted log chunk. Returns the stored sequence number and whether it was a repeat.
@@ -1821,7 +1942,7 @@ pub fn run_view(conn: &rusqlite::Connection, run: &str, now: i64) -> R<Value> {
     {
         let mut st = conn.prepare(
             "SELECT s.id, s.kind, s.visit_id, s.status, s.attempt, s.runner, m.machine, s.lease_expires_at, s.exit_code,
-                    s.error, s.created_at, s.finished_at, s.packet
+                    s.error, s.created_at, s.finished_at, s.packet, s.claimed_at, s.started_at, s.placement
              FROM sessions s LEFT JOIN runner_machines m ON m.id = s.machine_id
              WHERE s.run_id = ?1 ORDER BY s.created_at, s.rowid",
         )?;
@@ -1840,12 +1961,32 @@ pub fn run_view(conn: &rusqlite::Connection, run: &str, now: i64) -> R<Value> {
                 r.get::<_, i64>(10)?,
                 r.get::<_, Option<i64>>(11)?,
                 r.get::<_, String>(12)?,
+                r.get::<_, Option<i64>>(13)?,
+                r.get::<_, Option<i64>>(14)?,
+                r.get::<_, Option<String>>(15)?,
             ))
         })?;
         for row in rows {
-            let (id, kind, visit, status, attempt, runner, machine, lease, exit, error, created, finished, p) = row?;
+            let (
+                id,
+                kind,
+                visit,
+                status,
+                attempt,
+                runner,
+                machine,
+                lease,
+                exit,
+                error,
+                created,
+                finished,
+                p,
+                claimed,
+                started,
+                placement,
+            ) = row?;
             let (seq, stage) = seq_of.get(&visit).cloned().unwrap_or((0, String::new()));
-            if matches!(status.as_str(), "ready" | "running") {
+            if matches!(status.as_str(), "ready" | "preparing" | "running") {
                 packet = serde_json::from_str(&p).ok();
             }
             let mut s = Map::new();
@@ -1861,7 +2002,14 @@ pub fn run_view(conn: &rusqlite::Connection, run: &str, now: i64) -> R<Value> {
             put(&mut s, "exitCode", exit);
             put(&mut s, "error", error);
             s.insert("createdAt".into(), Value::String(time(created)));
+            put(&mut s, "claimedAt", opt_time(claimed));
+            put(&mut s, "startedAt", opt_time(started));
             put(&mut s, "finishedAt", opt_time(finished));
+            put(
+                &mut s,
+                "placement",
+                placement.and_then(|p| serde_json::from_str::<Value>(&p).ok()),
+            );
             sessions.push(Value::Object(s));
         }
     }

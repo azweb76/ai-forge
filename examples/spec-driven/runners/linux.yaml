@@ -1,0 +1,12 @@
+description: >-
+  A Debian container with Node, git and the Claude Code CLI. Each stage gets a fresh container;
+  the repositories are cloned on the runner's machine and mounted at /workspace.
+platform:
+  os: linux
+  linux:
+    dockerImage: node:22-bookworm
+instanceShape:
+  vcpus: 2
+  memoryGb: 4
+setupCommands:
+  - npm install --global --no-fund --no-audit @anthropic-ai/claude-code

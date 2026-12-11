@@ -185,6 +185,10 @@ fn an_agent_runs_the_example_to_a_pull_request() {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/spec-driven"),
         &factory,
     );
+    // This test runs everything on the `host` runner; tests/docker.rs runs `linux`.
+    let f = factory.join("factory.yaml");
+    let text = std::fs::read_to_string(&f).unwrap();
+    std::fs::write(&f, text.replace("\n  runner: linux\n", "\n")).unwrap();
     let script: PathBuf = root.join("fake-agent.sh");
     std::fs::write(&script, SCRIPT).unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();

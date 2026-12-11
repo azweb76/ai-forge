@@ -270,7 +270,7 @@ async fn later_phase_operations_answer_501_with_their_operation_id() {
         let expected = if op.needs_credential() { 401 } else { 501 };
         assert_eq!(resp.status(), expected, "{} without a token", op.id);
     }
-    assert!(later >= 7, "expected the later phases' operations in the document");
+    assert!(later >= 6, "expected the later phases' operations in the document");
 }
 
 #[tokio::test]

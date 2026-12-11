@@ -1,4 +1,4 @@
-# Build and check everything. `make` builds the forge binary and installs the Node tools;
+# Build and check everything. `make` builds the forge and forge-runner binaries and installs the Node tools;
 # `make check` runs what CI runs.
 
 CARGO ?= cargo
@@ -10,7 +10,7 @@ CARGO_PROFILE := $(if $(filter release,$(PROFILE)),--release,)
 
 all: build
 
-## build: the forge binary (target/$(PROFILE)/forge) and the Node tools.
+## build: the forge and forge-runner binaries (target/$(PROFILE)/) and the Node tools.
 build: node
 	$(CARGO) build --workspace --locked $(CARGO_PROFILE)
 
