@@ -655,6 +655,19 @@ pub fn resolve_inside(root: &Path, rel: &str) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
+/// Reads a UTF-8 file inside the root, refusing symlinks, with line endings normalised to LF.
+pub fn read_inside(root: &Path, rel: &str) -> Result<String, String> {
+    let rel = resolve_inside(root, rel)?;
+    let path = root.join(&rel);
+    let meta = fs::symlink_metadata(&path).map_err(|e| format!("{rel}: {e}"))?;
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(format!("{rel} is larger than {MAX_FILE_BYTES} bytes"));
+    }
+    let bytes = fs::read(&path).map_err(|e| format!("{rel}: {e}"))?;
+    let text = String::from_utf8(bytes).map_err(|_| format!("{rel} is not UTF-8"))?;
+    Ok(normalize(&text))
+}
+
 /// Reads a file inside the root for its entity tag.
 pub fn file_etag(root: &Path, rel: &str) -> Option<String> {
     fs::read(root.join(rel)).ok().map(|b| etag(&b))

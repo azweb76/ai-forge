@@ -198,6 +198,47 @@ impl<'a> Ctx<'a> {
         self.suites();
         self.secrets_and_mcp();
         self.skills();
+        self.budget();
+    }
+
+    // ---- x-forge.budget (phase 2) -----------------------------------------------------------
+
+    /// `x-forge.budget` holds positive whole numbers for the three limits the run engine knows.
+    fn budget(&mut self) {
+        let f = self.f;
+        let Some(b) = f.value.pointer("/x-forge/budget") else {
+            return;
+        };
+        let Some(map) = b.as_object() else {
+            self.err(
+                "x-forge-budget",
+                FACTORY,
+                Some(f),
+                "/x-forge/budget",
+                "x-forge.budget must be a mapping",
+            );
+            return;
+        };
+        for (k, v) in map {
+            let ptr = format!("/x-forge/budget/{k}");
+            if !["maxStageVisits", "maxAttemptsPerVisit", "maxWallClockMinutes"].contains(&k.as_str()) {
+                self.warn(
+                    "x-forge-budget",
+                    FACTORY,
+                    Some(f),
+                    &ptr,
+                    format!("x-forge.budget.{k} is not a budget the server knows; it is ignored"),
+                );
+            } else if !v.as_i64().is_some_and(|n| n > 0) {
+                self.err(
+                    "x-forge-budget",
+                    FACTORY,
+                    Some(f),
+                    &ptr,
+                    format!("x-forge.budget.{k} must be a positive whole number"),
+                );
+            }
+        }
     }
 
     fn schema_checks(&mut self) {

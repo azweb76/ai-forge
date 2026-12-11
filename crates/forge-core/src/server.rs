@@ -5,7 +5,7 @@
 
 use crate::api_doc::{self, Operation};
 use crate::db::Db;
-use crate::{inspect, schemas, tokens, validate};
+use crate::{api_runs, inspect, runs, schemas, tokens, validate};
 use anyhow::{Context, bail};
 use axum::Router;
 use axum::body::Body;
@@ -20,7 +20,8 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:8740";
 
@@ -214,6 +215,37 @@ impl Config {
 
 // ---- state --------------------------------------------------------------------------------
 
+/// Reads a secret value by name. `forge serve` reads the process environment.
+pub type SecretSource = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+pub struct Options {
+    /// How long a lease lasts without a heartbeat (`FORGE_LEASE_SECONDS`).
+    pub lease_seconds: i64,
+    pub secrets: SecretSource,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options {
+            lease_seconds: 60,
+            secrets: Arc::new(|name: &str| std::env::var(name).ok().filter(|v| !v.is_empty())),
+        }
+    }
+}
+
+/// Who called. `dispatch` puts it in the request's extensions.
+#[derive(Debug, Clone)]
+pub enum Caller {
+    Operator {
+        hash: String,
+    },
+    /// A runner token, with the endpoints it is bound to as `(name, provider)`.
+    Runner {
+        hash: String,
+        endpoints: Vec<(String, String)>,
+    },
+}
+
 pub struct AppState {
     pub config: Config,
     /// Hashes of active operator tokens. `forge serve` is the only writer of the token table,
@@ -223,26 +255,84 @@ pub struct AppState {
     origins: Vec<String>,
     /// `/openapi.json` with `servers` pointing at `FORGE_API`.
     openapi_json: String,
+    /// The only connection. Every engine call runs in one transaction under this lock.
+    db: Mutex<Db>,
+    lease_ms: i64,
+    secrets: SecretSource,
+    /// Added to the wall clock, so tests can expire leases and budgets.
+    clock_offset_ms: AtomicI64,
 }
 
 impl AppState {
-    pub fn new(config: Config, operator_token_hashes: Vec<String>) -> Arc<AppState> {
+    pub fn new(config: Config, db: Db) -> anyhow::Result<Arc<AppState>> {
+        AppState::with_options(config, db, Options::default())
+    }
+
+    pub fn with_options(config: Config, db: Db, opts: Options) -> anyhow::Result<Arc<AppState>> {
         let mut doc = api_doc::document().clone();
         doc["servers"] = json!([{ "url": config.api, "description": "This server (FORGE_API)." }]);
-        Arc::new(AppState {
+        let operator_tokens = db.active_operator_tokens()?;
+        Ok(Arc::new(AppState {
             hosts: config.allowed_hosts(),
             origins: config.allowed_origins(),
             config,
-            operator_tokens: RwLock::new(operator_token_hashes),
+            operator_tokens: RwLock::new(operator_tokens),
             openapi_json: serde_json::to_string(&doc).unwrap(),
-        })
+            db: Mutex::new(db),
+            lease_ms: opts.lease_seconds.max(1) * 1000,
+            secrets: opts.secrets,
+            clock_offset_ms: AtomicI64::new(0),
+        }))
     }
 
-    fn operator_token_ok(&self, token: &str) -> bool {
+    fn operator_token_ok(&self, token: &str) -> Option<String> {
         let h = tokens::hash(token);
         let list = self.operator_tokens.read().unwrap();
         // Check every entry so timing does not reveal which one matched.
-        list.iter().fold(false, |acc, k| tokens::hashes_equal(k, &h) | acc)
+        list.iter()
+            .fold(false, |acc, k| tokens::hashes_equal(k, &h) | acc)
+            .then_some(h)
+    }
+
+    pub fn db(&self) -> MutexGuard<'_, Db> {
+        self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Unix milliseconds, with the test offset.
+    pub fn now(&self) -> i64 {
+        crate::db::now_ms() + self.clock_offset_ms.load(Ordering::Relaxed)
+    }
+
+    /// Moves this server's clock forward, for tests.
+    pub fn advance_clock(&self, ms: i64) {
+        self.clock_offset_ms.fetch_add(ms, Ordering::Relaxed);
+    }
+
+    pub fn lease_ms(&self) -> i64 {
+        self.lease_ms
+    }
+
+    pub fn env(&self) -> runs::Env<'_> {
+        runs::Env {
+            now: self.now(),
+            lease_ms: self.lease_ms,
+            secret: self.secrets.as_ref(),
+        }
+    }
+
+    /// How runs record the loaded factory.
+    pub fn factory_root(&self) -> String {
+        self.config.factory.to_string_lossy().into_owned()
+    }
+
+    /// Expires leases and wall-clock budgets now.
+    pub fn tick(&self) -> anyhow::Result<()> {
+        let env = self.env();
+        let mut db = self.db();
+        let tx = db.conn().transaction()?;
+        runs::tick(&tx, &env).map_err(|e| anyhow::anyhow!("{e}"))?;
+        tx.commit()?;
+        Ok(())
     }
 }
 
@@ -283,6 +373,20 @@ pub fn handlers() -> BTreeMap<&'static str, Handler> {
     let mut m: BTreeMap<&'static str, Handler> = BTreeMap::new();
     m.insert("validateFactory", |s, r| Box::pin(validate_factory(s, r)));
     m.insert("getFactory", |s, r| Box::pin(get_factory(s, r)));
+    m.insert("listRuns", |s, r| Box::pin(api_runs::list_runs(s, r)));
+    m.insert("createRun", |s, r| Box::pin(api_runs::create_run(s, r)));
+    m.insert("getRun", |s, r| Box::pin(api_runs::get_run(s, r)));
+    m.insert("cancelRun", |s, r| Box::pin(api_runs::cancel_run(s, r)));
+    m.insert("answerGate", |s, r| Box::pin(api_runs::answer_gate(s, r)));
+    m.insert("registerRunner", |s, r| Box::pin(api_runs::register_runner(s, r)));
+    m.insert("listRunners", |s, r| Box::pin(api_runs::list_runners(s, r)));
+    m.insert("claimSession", |s, r| Box::pin(api_runs::claim_session(s, r)));
+    m.insert("heartbeatSession", |s, r| Box::pin(api_runs::heartbeat_session(s, r)));
+    m.insert("appendSessionLog", |s, r| Box::pin(api_runs::append_session_log(s, r)));
+    m.insert("getSessionLog", |s, r| Box::pin(api_runs::get_session_log(s, r)));
+    m.insert("submitSessionResult", |s, r| {
+        Box::pin(api_runs::submit_session_result(s, r))
+    });
     m
 }
 
@@ -329,17 +433,29 @@ async fn get_factory(state: Arc<AppState>, req: Request) -> Response {
 }
 
 /// Authenticates, then runs the handler for `op` or answers 501.
-async fn dispatch(state: Arc<AppState>, op: &'static Operation, req: Request) -> Response {
+async fn dispatch(state: Arc<AppState>, op: &'static Operation, mut req: Request) -> Response {
     let handler = handlers().get(op.id.as_str()).copied();
     if op.needs_credential() {
-        let token = bearer(req.headers());
-        // Only operator tokens exist before phase 2, so an operation that has not landed answers
-        // 501 to an operator, whatever credential it will take when it lands.
+        let Some(token) = bearer(req.headers()).map(str::to_string) else {
+            return unauthorized(op, "this operation requires a bearer token");
+        };
+        // An operation that has not landed answers 501 to an operator, whatever credential it
+        // will take when it lands.
         let operator_route = op.accepts("operatorToken") || handler.is_none();
-        match token {
-            None => return unauthorized(op, "this operation requires a bearer token"),
-            Some(t) if operator_route && state.operator_token_ok(t) => {}
-            Some(_) => return unauthorized(op, "the bearer token is not valid for this operation"),
+        let caller = if let Some(hash) = operator_route.then(|| state.operator_token_ok(&token)).flatten() {
+            Some(Caller::Operator { hash })
+        } else if op.accepts("runnerToken") && handler.is_some() {
+            let hash = tokens::hash(&token);
+            let endpoints = state.db().runner_names_for(&hash).unwrap_or_default();
+            (!endpoints.is_empty()).then_some(Caller::Runner { hash, endpoints })
+        } else {
+            None
+        };
+        match caller {
+            Some(c) => {
+                req.extensions_mut().insert(c);
+            }
+            None => return unauthorized(op, "the bearer token is not valid for this operation"),
         }
     }
     match handler {
@@ -513,9 +629,22 @@ pub fn app(state: Arc<AppState>) -> Router {
 
 pub struct ServeOptions {
     pub rotate_operator_token: bool,
+    pub rotate_host_runner_token: bool,
 }
 
-/// Opens the database, issues an operator token on first start, and serves until Ctrl-C.
+/// Parses `FORGE_EXECUTORS`: a JSON object from harness type (or `default`) to an argv list.
+pub fn parse_executors(text: &str) -> anyhow::Result<Vec<(String, Vec<String>)>> {
+    let map: BTreeMap<String, Vec<String>> =
+        serde_json::from_str(text).context("FORGE_EXECUTORS must be a JSON object of harness type to argv list")?;
+    for (k, argv) in &map {
+        if argv.is_empty() || argv[0].trim().is_empty() {
+            bail!("FORGE_EXECUTORS.{k} needs a program as its first element");
+        }
+    }
+    Ok(map.into_iter().collect())
+}
+
+/// Opens the database, issues tokens on first start, and serves until Ctrl-C.
 pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
     schemas::init();
     let factory = config.factory.clone();
@@ -535,14 +664,58 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
             tokens::OPERATOR_ENV
         );
     }
-    let state = AppState::new(config.clone(), db.active_operator_tokens()?);
+    if opts.rotate_host_runner_token || !db.has_runner_endpoint(runs::HOST_RUNNER)? {
+        let token = tokens::new_runner_token();
+        db.put_runner_endpoint(runs::HOST_RUNNER, "host", &tokens::hash(&token), tokens::RUNNER_ENV)?;
+        eprintln!(
+            "forge serve: new token for the `host` runner (shown once; export it as {} for forge agent):\n{token}",
+            tokens::RUNNER_ENV
+        );
+    }
+    if let Some(text) = std::env::var("FORGE_EXECUTORS").ok().filter(|v| !v.trim().is_empty()) {
+        for (harness, argv) in parse_executors(&text)? {
+            db.put_executor(&harness, &argv, "FORGE_EXECUTORS")?;
+        }
+    }
+    let executors = db.executors()?;
+    if executors.is_empty() {
+        eprintln!("forge serve: no executors are set; createRun answers 422 until FORGE_EXECUTORS names one");
+    }
+    let mut options = Options::default();
+    if let Some(v) = std::env::var("FORGE_LEASE_SECONDS")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+    {
+        options.lease_seconds = v
+            .trim()
+            .parse()
+            .ok()
+            .filter(|n: &i64| *n > 0)
+            .context("FORGE_LEASE_SECONDS must be a positive whole number")?;
+    }
+    let state = AppState::with_options(config.clone(), db, options)?;
+    // A weak reference, so the database (and its lock) closes when the server stops.
+    let ticker = Arc::downgrade(&state);
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(std::time::Duration::from_secs(1));
+        loop {
+            every.tick().await;
+            let Some(s) = ticker.upgrade() else { break };
+            match tokio::task::spawn_blocking(move || s.tick()).await {
+                Ok(Err(e)) => tracing::error!("tick: {e}"),
+                Err(e) => tracing::error!("tick task: {e}"),
+                Ok(Ok(())) => {}
+            }
+        }
+    });
     let app = app(state);
     eprintln!(
-        "forge serve: {} (listening on {}), factory {}, database {}",
+        "forge serve: {} (listening on {}), factory {}, database {}, executors [{}]",
         config.api,
         config.listen,
         factory.display(),
-        config.db.display()
+        config.db.display(),
+        executors.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", ")
     );
 
     let handle = axum_server::Handle::new();
@@ -568,8 +741,6 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
         }
         None => axum_server::bind(config.listen).handle(handle).serve(svc).await?,
     }
-    // Keep the database (and its lock) until the server stops.
-    drop(db);
     Ok(())
 }
 

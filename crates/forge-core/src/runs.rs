@@ -1,0 +1,1896 @@
+//! The run engine: walks a blueprint from an intent and records every step in SQLite.
+//!
+//! Every function here runs inside one SQLite transaction that the caller commits, so a run never
+//! moves half way. The server holds the only connection.
+//!
+//! A run moves like this. Entering a scope follows its `start` edge, or, when `start` lists
+//! conditional edges, queues a routing session on the scope's worker to pick one. Entering a leaf
+//! stage queues a stage session: `inline` when the stage's worker drives the scope, `child`
+//! otherwise. Entering a nested stage enters its scope. When a stage's result is stored, gates
+//! without `when` open. While a gate is open the run is `gated` and no edge is followed. When no
+//! gate is open, an inline stage follows the `next` it returned; a child stage gets a routing
+//! session on the scope's worker, which may open gates with `when` (on the first routing of the
+//! visit) and picks `next`. `next` must be an outgoing edge of the stage, or `end`. Reaching `end`
+//! completes the scope; completing the root scope completes the run.
+
+use crate::blueprint::{Blueprint, Edge, Stage};
+use crate::diagnostics::{Diagnostic, Severity};
+use crate::packet;
+use crate::resolve::{self, Resolved};
+use crate::snapshot::Snapshot;
+use crate::validate::{self, Checked};
+use base64::Engine;
+use rand::Rng;
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, HashMap};
+
+/// The runner endpoint that `forge agent` uses. It also serves sessions with no runner.
+pub const HOST_RUNNER: &str = "host";
+pub const DEFAULT_MAX_STAGE_VISITS: i64 = 25;
+pub const DEFAULT_MAX_ATTEMPTS_PER_VISIT: i64 = 3;
+pub const DEFAULT_MAX_WALL_CLOCK_MINUTES: i64 = 240;
+
+/// What the engine needs from the server for one call.
+pub struct Env<'a> {
+    /// Unix milliseconds.
+    pub now: i64,
+    pub lease_ms: i64,
+    /// Reads a secret value from the server's environment.
+    pub secret: &'a (dyn Fn(&str) -> Option<String> + Send + Sync),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    Conflict(String),
+    #[error("{0}")]
+    Forbidden(String),
+    #[error("{0}")]
+    Unprocessable(String, Vec<Diagnostic>),
+    #[error("{0}")]
+    BadRequest(String),
+    #[error("database: {0}")]
+    Db(#[from] rusqlite::Error),
+}
+
+type R<T> = Result<T, EngineError>;
+
+// ---- requests and results ------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RepositoryRef {
+    pub owner: String,
+    pub name: String,
+    #[serde(default)]
+    pub code_forge: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateRun {
+    pub intent: String,
+    #[serde(default)]
+    pub repositories: Vec<RepositoryRef>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Artifact {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<String>,
+}
+
+/// The contents of `result.json`. Unknown keys are ignored, because agents add them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionResult {
+    #[serde(default)]
+    pub outputs: Option<String>,
+    #[serde(default)]
+    pub artifacts: Vec<Artifact>,
+    #[serde(default)]
+    pub open_gates: Vec<String>,
+    #[serde(default)]
+    pub next: Option<String>,
+    #[serde(default)]
+    pub pull_request: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SubmitResult {
+    pub lease_id: String,
+    pub exit_code: i32,
+    #[serde(default)]
+    pub timed_out: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub result: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Accepted {
+    pub session_id: String,
+    /// `accepted`, `retry` or `failed`.
+    pub outcome: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub run_status: String,
+}
+
+// ---- small helpers -------------------------------------------------------------------------
+
+pub fn new_id(prefix: &str) -> String {
+    let mut b = [0u8; 10];
+    rand::rng().fill_bytes(&mut b);
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{prefix}_{hex}")
+}
+
+fn new_lease() -> String {
+    let mut b = [0u8; 24];
+    rand::rng().fill_bytes(&mut b);
+    format!("lease_{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b))
+}
+
+pub fn time(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .unwrap_or_default()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn edge_json(e: &Edge) -> Value {
+    let mut m = Map::new();
+    m.insert("stage".into(), Value::String(e.target.clone()));
+    if let Some(w) = &e.when {
+        m.insert("when".into(), Value::String(w.clone()));
+    }
+    Value::Object(m)
+}
+
+/// Replaces every non-empty secret value with `[secret:NAME]`, longest value first.
+pub struct Redactor {
+    pairs: Vec<(String, String)>,
+}
+
+impl Redactor {
+    pub fn new(names: &[String], secret: &(dyn Fn(&str) -> Option<String> + Send + Sync)) -> Redactor {
+        let mut pairs: Vec<(String, String)> = names
+            .iter()
+            .filter_map(|n| secret(n).filter(|v| !v.is_empty()).map(|v| (v, n.clone())))
+            .collect();
+        pairs.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
+        Redactor { pairs }
+    }
+
+    pub fn text(&self, s: &str) -> String {
+        let mut out = s.to_string();
+        for (value, name) in &self.pairs {
+            if out.contains(value.as_str()) {
+                out = out.replace(value.as_str(), &format!("[secret:{name}]"));
+            }
+        }
+        out
+    }
+
+    pub fn value(&self, v: &mut Value) {
+        match v {
+            Value::String(s) => *s = self.text(s),
+            Value::Array(a) => a.iter_mut().for_each(|x| self.value(x)),
+            Value::Object(o) => o.values_mut().for_each(|x| self.value(x)),
+            _ => {}
+        }
+    }
+}
+
+// ---- loading -------------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct RunRow {
+    id: String,
+    intent: String,
+    status: String,
+    repositories: Value,
+    stage_visits: i64,
+    max_stage_visits: i64,
+    max_attempts: i64,
+}
+
+struct Ctx {
+    run: RunRow,
+    snap: Snapshot,
+    bp: Blueprint,
+    executors: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Debug, Clone)]
+struct VisitRow {
+    id: i64,
+    seq: i64,
+    scope: usize,
+    stage: String,
+    worker: String,
+    mode: String,
+    #[allow(dead_code)]
+    status: String,
+    outputs: Option<String>,
+    artifacts: Value,
+    routings: i64,
+    attempts: i64,
+}
+
+const VISIT_COLS: &str = "id, seq, scope, stage, worker, mode, status, outputs, artifacts, routings, attempts";
+
+fn visit_row(r: &rusqlite::Row) -> rusqlite::Result<VisitRow> {
+    let artifacts: String = r.get(8)?;
+    Ok(VisitRow {
+        id: r.get(0)?,
+        seq: r.get(1)?,
+        scope: r.get::<_, i64>(2)? as usize,
+        stage: r.get(3)?,
+        worker: r.get(4)?,
+        mode: r.get(5)?,
+        status: r.get(6)?,
+        outputs: r.get(7)?,
+        artifacts: serde_json::from_str(&artifacts).unwrap_or(json!([])),
+        routings: r.get(9)?,
+        attempts: r.get(10)?,
+    })
+}
+
+fn load_visit(tx: &Transaction, id: i64) -> R<VisitRow> {
+    Ok(tx.query_row(
+        &format!("SELECT {VISIT_COLS} FROM stage_visits WHERE id = ?1"),
+        [id],
+        visit_row,
+    )?)
+}
+
+fn load_executors(tx: &Transaction) -> R<BTreeMap<String, Vec<String>>> {
+    let mut st = tx.prepare("SELECT harness, argv FROM executors")?;
+    let rows = st
+        .query_map([], |r| {
+            let argv: String = r.get(1)?;
+            Ok((r.get::<_, String>(0)?, serde_json::from_str(&argv).unwrap_or_default()))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
+}
+
+fn load_ctx(tx: &Transaction, run_id: &str) -> R<Ctx> {
+    let (run, tree): (RunRow, String) = tx
+        .query_row(
+            "SELECT r.id, r.intent, r.status, r.repositories, r.stage_visits, r.max_stage_visits,
+                    r.max_attempts_per_visit, s.tree
+             FROM runs r JOIN factory_snapshots s ON s.id = r.snapshot_id WHERE r.id = ?1",
+            [run_id],
+            |r| {
+                let repos: String = r.get(3)?;
+                Ok((
+                    RunRow {
+                        id: r.get(0)?,
+                        intent: r.get(1)?,
+                        status: r.get(2)?,
+                        repositories: serde_json::from_str(&repos).unwrap_or(json!([])),
+                        stage_visits: r.get(4)?,
+                        max_stage_visits: r.get(5)?,
+                        max_attempts: r.get(6)?,
+                    },
+                    r.get(7)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or_else(|| EngineError::NotFound(format!("no run {run_id}")))?;
+    let snap: Snapshot = serde_json::from_str(&tree)
+        .map_err(|e| EngineError::Conflict(format!("the run's snapshot does not load: {e}")))?;
+    let bp = snap
+        .blueprint()
+        .ok_or_else(|| EngineError::Conflict("the run's snapshot has no blueprint".into()))?;
+    Ok(Ctx {
+        run,
+        snap,
+        bp,
+        executors: load_executors(tx)?,
+    })
+}
+
+impl Ctx {
+    fn stage(&self, name: &str) -> R<&Stage> {
+        self.bp
+            .stage(name)
+            .ok_or_else(|| EngineError::Conflict(format!("stage `{name}` is not in the run's blueprint")))
+    }
+
+    fn stage_node(&self, stage: &Stage) -> Value {
+        self.snap
+            .factory
+            .pointer(&stage.pointer)
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
+    fn resolve(&self, worker: &str) -> Result<Resolved, String> {
+        let front = self
+            .snap
+            .workers
+            .get(worker)
+            .map(|w| w.front.clone())
+            .ok_or_else(|| format!("worker `{worker}` is not in the run's snapshot"))?;
+        resolve::resolve(&self.snap.factory, worker, &front)
+    }
+
+    /// The edges a visit's decision chooses among.
+    fn edges(&self, visit: &VisitRow) -> R<Vec<Edge>> {
+        if visit.mode == "start" {
+            return Ok(self.bp.scopes[visit.scope].start.clone());
+        }
+        Ok(self.stage(&visit.stage)?.to.clone())
+    }
+}
+
+// ---- create --------------------------------------------------------------------------------
+
+fn diagnostic(rule: &str, file: &str, pointer: &str, message: String) -> Diagnostic {
+    Diagnostic {
+        severity: Severity::Error,
+        rule: rule.to_string(),
+        file: file.to_string(),
+        pointer: pointer.to_string(),
+        message,
+        line: None,
+        column: None,
+    }
+}
+
+fn budget(factory: &Value) -> Result<(i64, i64, i64), Vec<Diagnostic>> {
+    let b = factory.pointer("/x-forge/budget");
+    let mut bad = Vec::new();
+    let mut get = |key: &str, default: i64| -> i64 {
+        match b.and_then(|b| b.get(key)) {
+            None | Some(Value::Null) => default,
+            Some(v) => match v.as_i64().filter(|n| *n > 0) {
+                Some(n) => n,
+                None => {
+                    bad.push(diagnostic(
+                        "x-forge-budget",
+                        "factory.yaml",
+                        &format!("/x-forge/budget/{key}"),
+                        format!("x-forge.budget.{key} must be a positive integer"),
+                    ));
+                    default
+                }
+            },
+        }
+    };
+    let out = (
+        get("maxStageVisits", DEFAULT_MAX_STAGE_VISITS),
+        get("maxAttemptsPerVisit", DEFAULT_MAX_ATTEMPTS_PER_VISIT),
+        get("maxWallClockMinutes", DEFAULT_MAX_WALL_CLOCK_MINUTES),
+    );
+    if bad.is_empty() { Ok(out) } else { Err(bad) }
+}
+
+/// The repositories a run prepares: those not `deferred`, each worker's `requiredRepos`, and the
+/// deferred ones the request names. Unique by forge, owner and name.
+fn repositories(
+    factory: &Value,
+    required: &[Value],
+    requested: &[RepositoryRef],
+) -> Result<Vec<Value>, Vec<Diagnostic>> {
+    let default_forge = factory
+        .get("codeForges")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(Value::as_str)
+        .unwrap_or("github")
+        .to_string();
+    let listed: Vec<(String, String, String, bool)> = factory
+        .get("repositories")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            Some((
+                r.get("codeForge")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&default_forge)
+                    .to_string(),
+                r.get("owner")?.as_str()?.to_string(),
+                r.get("name")?.as_str()?.to_string(),
+                r.get("deferred").and_then(Value::as_bool).unwrap_or(false),
+            ))
+        })
+        .collect();
+    let mut out: Vec<(String, String, String)> = Vec::new();
+    let mut add = |k: (String, String, String)| {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    };
+    for (f, o, n, deferred) in &listed {
+        if !deferred {
+            add((f.clone(), o.clone(), n.clone()));
+        }
+    }
+    let mut bad = Vec::new();
+    let mut find = |owner: &str, name: &str, forge: Option<&str>, what: &str| {
+        let hits: Vec<_> = listed
+            .iter()
+            .filter(|(f, o, n, _)| o == owner && n == name && forge.is_none_or(|x| x == f))
+            .collect();
+        match hits.as_slice() {
+            [one] => Some((one.0.clone(), one.1.clone(), one.2.clone())),
+            [] => {
+                bad.push(diagnostic(
+                    "run-repository",
+                    "factory.yaml",
+                    "/repositories",
+                    format!("{what} {owner}/{name} is not in factory.yaml repositories"),
+                ));
+                None
+            }
+            _ => {
+                bad.push(diagnostic(
+                    "run-repository",
+                    "factory.yaml",
+                    "/repositories",
+                    format!("{what} {owner}/{name} is on more than one forge; name its codeForge"),
+                ));
+                None
+            }
+        }
+    };
+    let mut wanted = Vec::new();
+    for r in required {
+        let (Some(o), Some(n)) = (
+            r.get("owner").and_then(Value::as_str),
+            r.get("name").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        if let Some(k) = find(o, n, r.get("codeForge").and_then(Value::as_str), "required repository") {
+            wanted.push(k);
+        }
+    }
+    for r in requested {
+        if let Some(k) = find(&r.owner, &r.name, r.code_forge.as_deref(), "requested repository") {
+            wanted.push(k);
+        }
+    }
+    if !bad.is_empty() {
+        return Err(bad);
+    }
+    for k in wanted {
+        add(k);
+    }
+    Ok(out
+        .into_iter()
+        .map(|(f, o, n)| json!({ "codeForge": f, "owner": o, "name": n, "path": format!("repos/{o}/{n}") }))
+        .collect())
+}
+
+/// Validates the factory, stores the snapshot and the run, and queues the first session.
+pub fn create_run(tx: &Transaction, env: &Env, checked: &Checked, req: &CreateRun) -> R<String> {
+    if req.intent.trim().is_empty() {
+        return Err(EngineError::BadRequest("intent must not be empty".into()));
+    }
+    if !checked.report.valid {
+        let errors: Vec<Diagnostic> = checked
+            .report
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .cloned()
+            .collect();
+        return Err(EngineError::Unprocessable(
+            format!("the factory has {} error(s); run forge validate", errors.len()),
+            errors,
+        ));
+    }
+    let snap = Snapshot::take(checked).map_err(|e| {
+        EngineError::Unprocessable(
+            format!("the factory could not be read: {e}"),
+            vec![diagnostic("snapshot", "", "", e)],
+        )
+    })?;
+    let bp = snap.blueprint().ok_or_else(|| {
+        EngineError::Unprocessable(
+            "factory.yaml has no blueprint; phase 2 runs blueprints".into(),
+            vec![diagnostic(
+                "run-blueprint",
+                "factory.yaml",
+                "/blueprint",
+                "a run needs a blueprint".into(),
+            )],
+        )
+    })?;
+    let executors = load_executors(tx)?;
+    let mut diags = Vec::new();
+    let mut workers: Vec<&str> = bp.scopes.iter().map(|s| s.worker.as_str()).collect();
+    workers.extend(bp.stages.iter().map(|s| s.worker.as_str()));
+    let mut seen = Vec::new();
+    let mut required = Vec::new();
+    for w in workers {
+        if seen.contains(&w) {
+            continue;
+        }
+        seen.push(w);
+        let file = format!("workers/{w}/worker.md");
+        let front = snap.workers.get(w).map(|x| x.front.clone()).unwrap_or(Value::Null);
+        match resolve::resolve(&snap.factory, w, &front) {
+            Ok(r) => {
+                if !executors.contains_key(r.executor()) {
+                    diags.push(diagnostic(
+                        "executor-missing",
+                        &file,
+                        "",
+                        format!(
+                            "worker `{w}` runs on the `{}` executor, which has no executors row; set FORGE_EXECUTORS for forge serve",
+                            r.executor()
+                        ),
+                    ));
+                }
+                required.extend(r.required_repos.clone());
+            }
+            Err(e) => diags.push(diagnostic("worker-resolve", &file, "", e)),
+        }
+    }
+    let (max_visits, max_attempts, max_minutes) = match budget(&snap.factory) {
+        Ok(b) => b,
+        Err(d) => {
+            diags.extend(d);
+            (0, 0, 0)
+        }
+    };
+    let repos = match repositories(&snap.factory, &required, &req.repositories) {
+        Ok(r) => r,
+        Err(d) => {
+            diags.extend(d);
+            Vec::new()
+        }
+    };
+    if !diags.is_empty() {
+        return Err(EngineError::Unprocessable("the run cannot start".into(), diags));
+    }
+
+    let tree = snap.to_json();
+    let hash = Snapshot::hash(&tree);
+    let root = checked.tree.root.to_string_lossy().to_string();
+    tx.execute(
+        "INSERT OR IGNORE INTO factory_snapshots (content_hash, root, git_commit, tree, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            hash,
+            root,
+            crate::snapshot::git_commit(&checked.tree.root),
+            tree,
+            env.now
+        ],
+    )?;
+    let snapshot_id: i64 = tx.query_row(
+        "SELECT id FROM factory_snapshots WHERE content_hash = ?1",
+        [&hash],
+        |r| r.get(0),
+    )?;
+    let id = new_id("run");
+    tx.execute(
+        "INSERT INTO runs (id, snapshot_id, factory_root, intent, status, repositories, max_stage_visits,
+                           max_attempts_per_visit, max_wall_clock_minutes, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7, ?8, ?9, ?9)",
+        params![
+            id,
+            snapshot_id,
+            root,
+            req.intent,
+            Value::Array(repos).to_string(),
+            max_visits,
+            max_attempts,
+            max_minutes,
+            env.now
+        ],
+    )?;
+    let mut ctx = load_ctx(tx, &id)?;
+    enter_scope(tx, env, &mut ctx, 0)?;
+    Ok(id)
+}
+
+// ---- moving through the blueprint ----------------------------------------------------------
+
+fn touch(tx: &Transaction, run: &str, now: i64) -> R<()> {
+    tx.execute("UPDATE runs SET updated_at = ?2 WHERE id = ?1", params![run, now])?;
+    Ok(())
+}
+
+fn set_run_status(tx: &Transaction, run: &str, status: &str, now: i64) -> R<()> {
+    tx.execute(
+        "UPDATE runs SET status = ?2, updated_at = ?3 WHERE id = ?1",
+        params![run, status, now],
+    )?;
+    Ok(())
+}
+
+fn set_visit_status(tx: &Transaction, visit: i64, status: &str, now: i64) -> R<()> {
+    let done = matches!(status, "done" | "failed" | "cancelled");
+    tx.execute(
+        "UPDATE stage_visits SET status = ?2, finished_at = CASE WHEN ?3 THEN ?4 ELSE finished_at END WHERE id = ?1",
+        params![visit, status, done, now],
+    )?;
+    Ok(())
+}
+
+/// Ends the run as `done`, `failed` or `cancelled`, and revokes every lease it holds.
+fn finish_run(tx: &Transaction, run: &str, status: &str, reason: Option<&str>, now: i64) -> R<()> {
+    tx.execute(
+        "UPDATE runs SET status = ?2, reason = ?3, updated_at = ?4, finished_at = ?4 WHERE id = ?1",
+        params![run, status, reason, now],
+    )?;
+    tx.execute(
+        "UPDATE sessions SET status = 'cancelled', lease_id = NULL, lease_expires_at = NULL, finished_at = ?2
+         WHERE run_id = ?1 AND status IN ('ready', 'preparing', 'running')",
+        params![run, now],
+    )?;
+    let visit_status = if status == "done" { "done" } else { status };
+    tx.execute(
+        "UPDATE stage_visits SET status = ?2, finished_at = ?3
+         WHERE run_id = ?1 AND status IN ('active', 'gated', 'routing')",
+        params![run, visit_status, now],
+    )?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_visit(
+    tx: &Transaction,
+    ctx: &Ctx,
+    scope: usize,
+    stage: &str,
+    worker: &str,
+    runner: Option<&str>,
+    mode: &str,
+    status: &str,
+    now: i64,
+) -> R<VisitRow> {
+    let seq: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(seq), 0) + 1 FROM stage_visits WHERE run_id = ?1",
+        [&ctx.run.id],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "INSERT INTO stage_visits (run_id, seq, scope, scope_name, stage, worker, runner, mode, status, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            ctx.run.id,
+            seq,
+            scope as i64,
+            ctx.bp.scope_name(scope),
+            stage,
+            worker,
+            runner,
+            mode,
+            status,
+            now
+        ],
+    )?;
+    load_visit(tx, tx.last_insert_rowid())
+}
+
+fn enter_scope(tx: &Transaction, env: &Env, ctx: &mut Ctx, scope: usize) -> R<()> {
+    let start = ctx.bp.scopes[scope].start.clone();
+    if let [only] = start.as_slice()
+        && only.when.is_none()
+    {
+        return enter_stage(tx, env, ctx, scope, &only.target.clone());
+    }
+    // Conditional entry edges: the scope's worker picks one.
+    let worker = ctx.bp.scopes[scope].worker.clone();
+    let runner = ctx.resolve(&worker).ok().and_then(|r| r.runner);
+    let visit = insert_visit(
+        tx,
+        ctx,
+        scope,
+        "start",
+        &worker,
+        runner.as_deref(),
+        "start",
+        "routing",
+        env.now,
+    )?;
+    queue_session(tx, env, ctx, &visit, "routing")
+}
+
+fn enter_stage(tx: &Transaction, env: &Env, ctx: &mut Ctx, scope: usize, name: &str) -> R<()> {
+    if ctx.run.stage_visits >= ctx.run.max_stage_visits {
+        let reason = format!(
+            "maxStageVisits ({}) reached before stage `{name}`",
+            ctx.run.max_stage_visits
+        );
+        return finish_run(tx, &ctx.run.id, "failed", Some(&reason), env.now);
+    }
+    ctx.run.stage_visits += 1;
+    tx.execute(
+        "UPDATE runs SET stage_visits = ?2, updated_at = ?3 WHERE id = ?1",
+        params![ctx.run.id, ctx.run.stage_visits, env.now],
+    )?;
+    let stage = ctx.stage(name)?.clone();
+    if stage.scope != scope {
+        return Err(EngineError::Conflict(format!(
+            "stage `{name}` is not in scope `{}`",
+            ctx.bp.scope_name(scope)
+        )));
+    }
+    let runner = ctx.resolve(&stage.worker).ok().and_then(|r| r.runner);
+    if let Some(inner) = stage.inner {
+        insert_visit(
+            tx,
+            ctx,
+            scope,
+            name,
+            &stage.worker,
+            runner.as_deref(),
+            "scope",
+            "active",
+            env.now,
+        )?;
+        return enter_scope(tx, env, ctx, inner);
+    }
+    let mode = if stage.worker == ctx.bp.scopes[scope].worker {
+        "inline"
+    } else {
+        "child"
+    };
+    let visit = insert_visit(
+        tx,
+        ctx,
+        scope,
+        name,
+        &stage.worker,
+        runner.as_deref(),
+        mode,
+        "active",
+        env.now,
+    )?;
+    queue_session(tx, env, ctx, &visit, "stage")
+}
+
+/// Whether choosing `next` after this stage needs the scope's worker.
+fn needs_routing(stage: &Stage) -> bool {
+    let single = matches!(stage.to.as_slice(), [only] if only.when.is_none());
+    !single || stage.gates.iter().any(|g| g.when.is_some())
+}
+
+/// After a stage's result (or a nested scope's completion) is stored.
+fn after_stage_work(
+    tx: &Transaction,
+    env: &Env,
+    ctx: &mut Ctx,
+    visit: &VisitRow,
+    inline: Option<(&[String], Option<&str>)>,
+) -> R<()> {
+    let stage = ctx.stage(&visit.stage)?.clone();
+    let mut to_open: Vec<String> = stage
+        .gates
+        .iter()
+        .filter(|g| g.when.is_none())
+        .map(|g| g.name.clone())
+        .collect();
+    if let Some((open, _)) = inline {
+        to_open.extend(open.iter().cloned());
+    }
+    if !to_open.is_empty() {
+        open_gates(tx, env, ctx, visit, &to_open)?;
+        return Ok(());
+    }
+    match inline {
+        Some((_, next)) => {
+            let next = next
+                .map(str::to_string)
+                .or_else(|| stage.to.first().map(|e| e.target.clone()))
+                .unwrap_or_else(|| "end".into());
+            follow(tx, env, ctx, visit, &next)
+        }
+        None if needs_routing(&stage) => {
+            set_visit_status(tx, visit.id, "routing", env.now)?;
+            queue_session(tx, env, ctx, visit, "routing")
+        }
+        None => {
+            let next = stage.to[0].target.clone();
+            follow(tx, env, ctx, visit, &next)
+        }
+    }
+}
+
+fn open_gates(tx: &Transaction, env: &Env, ctx: &Ctx, visit: &VisitRow, names: &[String]) -> R<()> {
+    let stage = ctx.stage(&visit.stage)?;
+    for (pos, g) in stage.gates.iter().enumerate() {
+        if names.contains(&g.name) {
+            tx.execute(
+                "INSERT OR IGNORE INTO gates (visit_id, name, position, prompt, outputs, opened_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![visit.id, g.name, pos as i64, g.prompt, g.outputs, env.now],
+            )?;
+        }
+    }
+    set_visit_status(tx, visit.id, "gated", env.now)?;
+    set_run_status(tx, &ctx.run.id, "gated", env.now)
+}
+
+/// Follows `next` from a finished visit.
+fn follow(tx: &Transaction, env: &Env, ctx: &mut Ctx, visit: &VisitRow, next: &str) -> R<()> {
+    tx.execute(
+        "UPDATE stage_visits SET next = ?2 WHERE id = ?1",
+        params![visit.id, next],
+    )?;
+    set_visit_status(tx, visit.id, "done", env.now)?;
+    if next == "end" {
+        end_scope(tx, env, ctx, visit.scope)
+    } else {
+        enter_stage(tx, env, ctx, visit.scope, next)
+    }
+}
+
+/// A scope reached `end`. The root completes the run; a nested scope completes its stage, whose
+/// outputs are those of the scope's last visit.
+fn end_scope(tx: &Transaction, env: &Env, ctx: &mut Ctx, scope: usize) -> R<()> {
+    let Some(owner) = ctx.bp.scopes[scope].owner else {
+        return finish_run(tx, &ctx.run.id, "done", None, env.now);
+    };
+    let owner_name = ctx.bp.stages[owner].name.clone();
+    let visit: VisitRow = tx.query_row(
+        &format!(
+            "SELECT {VISIT_COLS} FROM stage_visits WHERE run_id = ?1 AND stage = ?2 AND mode = 'scope'
+             AND status = 'active' ORDER BY seq DESC LIMIT 1"
+        ),
+        params![ctx.run.id, owner_name],
+        visit_row,
+    )?;
+    let last: Option<(Option<String>, String)> = tx
+        .query_row(
+            "SELECT outputs, artifacts FROM stage_visits WHERE run_id = ?1 AND scope = ?2 AND seq > ?3
+             AND outputs IS NOT NULL ORDER BY seq DESC LIMIT 1",
+            params![ctx.run.id, scope as i64, visit.seq],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((outputs, artifacts)) = last {
+        tx.execute(
+            "UPDATE stage_visits SET outputs = ?2, artifacts = ?3 WHERE id = ?1",
+            params![visit.id, outputs, artifacts],
+        )?;
+    }
+    let visit = load_visit(tx, visit.id)?;
+    after_stage_work(tx, env, ctx, &visit, None)
+}
+
+// ---- packets -------------------------------------------------------------------------------
+
+fn earlier(tx: &Transaction, run: &str, sql_filter: &str, args: &[&dyn rusqlite::ToSql]) -> R<Vec<Value>> {
+    let sql = format!(
+        "SELECT seq, stage, worker, outputs, artifacts FROM stage_visits WHERE run_id = ?1 AND outputs IS NOT NULL {sql_filter} ORDER BY seq"
+    );
+    let mut st = tx.prepare(&sql)?;
+    let mut all: Vec<&dyn rusqlite::ToSql> = vec![&run];
+    all.extend_from_slice(args);
+    let rows = st
+        .query_map(all.as_slice(), |r| {
+            let artifacts: String = r.get(4)?;
+            Ok(json!({
+                "visit": r.get::<_, i64>(0)?,
+                "stage": r.get::<_, String>(1)?,
+                "worker": r.get::<_, String>(2)?,
+                "outputs": r.get::<_, String>(3)?,
+                "artifacts": serde_json::from_str::<Value>(&artifacts).unwrap_or(json!([])),
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+fn gate_answers(tx: &Transaction, run: &str, visit: Option<i64>, before_seq: i64) -> R<Vec<Value>> {
+    let mut st = tx.prepare(
+        "SELECT v.seq, v.stage, g.name, g.answer FROM gates g JOIN stage_visits v ON v.id = g.visit_id
+         WHERE v.run_id = ?1 AND g.answer IS NOT NULL AND (?2 IS NULL OR v.id = ?2) AND v.seq <= ?3
+         ORDER BY g.answered_at, g.id",
+    )?;
+    let rows = st
+        .query_map(params![run, visit, before_seq], |r| {
+            Ok(json!({
+                "visit": r.get::<_, i64>(0)?,
+                "stage": r.get::<_, String>(1)?,
+                "gate": r.get::<_, String>(2)?,
+                "answer": r.get::<_, String>(3)?,
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Builds the packet for a new session on `visit`, and the secret names it receives.
+fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, session: &str) -> R<(Value, Vec<String>)> {
+    let routing = kind == "routing";
+    let scope_worker = ctx.bp.scopes[visit.scope].worker.clone();
+    let worker = if routing {
+        scope_worker.clone()
+    } else {
+        visit.worker.clone()
+    };
+    let resolved = ctx
+        .resolve(&worker)
+        .map_err(|e| EngineError::Unprocessable(e.clone(), vec![diagnostic("worker-resolve", "", "", e)]))?;
+    let template = ctx.executors.get(resolved.executor()).ok_or_else(|| {
+        let msg = format!("no executors row for `{}`", resolved.executor());
+        EngineError::Unprocessable(msg.clone(), vec![diagnostic("executor-missing", "", "", msg)])
+    })?;
+    let argv = resolve::argv(template, &resolved);
+    let stage = if visit.mode == "start" {
+        None
+    } else {
+        Some(ctx.stage(&visit.stage)?.clone())
+    };
+    let node = stage.as_ref().map(|s| ctx.stage_node(s)).unwrap_or(Value::Null);
+    let text = |k: &str| node.get(k).and_then(Value::as_str).map(str::to_string);
+
+    let edges: Vec<Value> = if routing || visit.mode == "inline" {
+        ctx.edges(visit)?.iter().map(edge_json).collect()
+    } else {
+        Vec::new()
+    };
+    // Gates with `when` that this session may open: an inline stage's, or on the first routing.
+    let gates: Vec<Value> = match &stage {
+        Some(s) if (!routing && visit.mode == "inline") || (routing && visit.routings == 0) => s
+            .gates
+            .iter()
+            .filter(|g| g.when.is_some())
+            .map(|g| json!({ "name": g.name, "when": g.when, "prompt": g.prompt, "outputs": g.outputs }))
+            .collect(),
+        _ => Vec::new(),
+    };
+
+    let mut instructions = Map::new();
+    let body = ctx
+        .snap
+        .workers
+        .get(&worker)
+        .map(|w| w.body.clone())
+        .unwrap_or_default();
+    instructions.insert("worker".into(), Value::String(body));
+    if !routing && let Some(s) = &stage {
+        if let Some(p) = ctx.snap.stage_prompt(&node) {
+            instructions.insert("stage".into(), Value::String(p));
+        }
+        let _ = s;
+    }
+    if let Some(i) = text("inputs") {
+        instructions.insert("inputs".into(), Value::String(i));
+    }
+    if let Some(o) = text("outputs") {
+        instructions.insert("outputs".into(), Value::String(o));
+    }
+    let skills: Vec<Value> = if routing {
+        Vec::new()
+    } else {
+        ctx.snap
+            .skills_for(&worker)
+            .into_iter()
+            .map(|s| {
+                let mut m = Map::new();
+                m.insert("name".into(), Value::String(s.name.clone()));
+                m.insert("scope".into(), Value::String(s.scope.clone()));
+                if let Some(d) = &s.description {
+                    m.insert("description".into(), Value::String(d.clone()));
+                }
+                m.insert("content".into(), Value::String(s.content.clone()));
+                Value::Object(m)
+            })
+            .collect()
+    };
+    instructions.insert("skills".into(), Value::Array(skills));
+    instructions.insert(
+        "result".into(),
+        Value::String(packet::result_contract(kind, &visit.mode, &edges, &gates)),
+    );
+
+    let mut materials = Map::new();
+    materials.insert("intent".into(), Value::String(ctx.run.intent.clone()));
+    if routing {
+        materials.insert("earlierOutputs".into(), json!([]));
+        if visit.mode != "start" {
+            materials.insert(
+                "stageResult".into(),
+                json!({
+                    "visit": visit.seq,
+                    "stage": visit.stage,
+                    "worker": visit.worker,
+                    "outputs": visit.outputs.clone().unwrap_or_default(),
+                    "artifacts": visit.artifacts,
+                }),
+            );
+        }
+        materials.insert(
+            "gateAnswers".into(),
+            Value::Array(gate_answers(tx, &ctx.run.id, Some(visit.id), visit.seq)?),
+        );
+    } else {
+        // The latest outputs of each stage visited before this one. Logs and transcripts stay out.
+        let all = earlier(tx, &ctx.run.id, "AND seq < ?2", &[&visit.seq])?;
+        let mut latest: Vec<Value> = Vec::new();
+        for v in all {
+            latest.retain(|x| x["stage"] != v["stage"]);
+            latest.push(v);
+        }
+        materials.insert("earlierOutputs".into(), Value::Array(latest));
+        if visit.mode == "inline" {
+            let same = earlier(
+                tx,
+                &ctx.run.id,
+                "AND seq < ?2 AND scope = ?3 AND worker = ?4 AND mode = 'inline'",
+                &[&visit.seq, &(visit.scope as i64), &visit.worker],
+            )?;
+            materials.insert("sameWorker".into(), Value::Array(same));
+        }
+        materials.insert(
+            "gateAnswers".into(),
+            Value::Array(gate_answers(tx, &ctx.run.id, None, visit.seq)?),
+        );
+    }
+
+    let mut p = Map::new();
+    p.insert("kind".into(), Value::String(kind.into()));
+    p.insert("run".into(), Value::String(ctx.run.id.clone()));
+    p.insert("session".into(), Value::String(session.into()));
+    p.insert("scope".into(), Value::String(ctx.bp.scope_name(visit.scope).into()));
+    p.insert("stage".into(), Value::String(visit.stage.clone()));
+    p.insert("worker".into(), Value::String(worker.clone()));
+    p.insert("visit".into(), Value::from(visit.seq));
+    p.insert("mode".into(), Value::String(visit.mode.clone()));
+    p.insert("executor".into(), Value::String(resolved.executor().into()));
+    p.insert("argv".into(), json!(argv));
+    match &resolved.agent {
+        resolve::Agent::Model(m) => {
+            p.insert("model".into(), Value::String(m.clone()));
+        }
+        resolve::Agent::Harness(h) => {
+            let mut hm = Map::new();
+            hm.insert("type".into(), Value::String(h.kind.clone()));
+            hm.insert("model".into(), Value::String(h.model.clone()));
+            if let Some(r) = &h.reasoning_level {
+                hm.insert("reasoningLevel".into(), Value::String(r.clone()));
+            }
+            if let Some(a) = &h.auth {
+                hm.insert("auth".into(), a.clone());
+            }
+            p.insert("harness".into(), Value::Object(hm));
+        }
+    }
+    if let Some(r) = &resolved.runner {
+        p.insert("runner".into(), Value::String(r.clone()));
+    }
+    p.insert("secrets".into(), json!(resolved.secrets));
+    p.insert("mcpServers".into(), Value::Object(resolved.mcp_servers.clone()));
+    if let Some(np) = &resolved.network_policy {
+        p.insert("networkPolicy".into(), np.clone());
+    }
+    p.insert("repositories".into(), ctx.run.repositories.clone());
+    p.insert("instructions".into(), Value::Object(instructions));
+    p.insert("materials".into(), Value::Object(materials));
+    p.insert("edges".into(), Value::Array(edges));
+    p.insert("gates".into(), Value::Array(gates));
+    Ok((Value::Object(p), resolved.secrets.clone()))
+}
+
+fn queue_session(tx: &Transaction, env: &Env, ctx: &mut Ctx, visit: &VisitRow, kind: &str) -> R<()> {
+    let id = new_id("ses");
+    let (packet, secrets) = match build_packet(tx, ctx, visit, kind, &id) {
+        Ok(p) => p,
+        Err(EngineError::Unprocessable(msg, _)) => {
+            return finish_run(tx, &ctx.run.id, "failed", Some(&msg), env.now);
+        }
+        Err(e) => return Err(e),
+    };
+    let runner = packet.get("runner").and_then(Value::as_str).map(str::to_string);
+    tx.execute(
+        "INSERT INTO sessions (id, run_id, visit_id, kind, runner, status, packet, secrets, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?7, ?8)",
+        params![
+            id,
+            ctx.run.id,
+            visit.id,
+            kind,
+            runner,
+            packet.to_string(),
+            json!(secrets).to_string(),
+            env.now
+        ],
+    )?;
+    touch(tx, &ctx.run.id, env.now)
+}
+
+// ---- sessions ------------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct SessionRow {
+    id: String,
+    run_id: String,
+    visit_id: i64,
+    kind: String,
+    status: String,
+    attempt: i64,
+    packet: Value,
+    secrets: Vec<String>,
+    lease_id: Option<String>,
+    machine_id: Option<String>,
+}
+
+fn load_session(tx: &Transaction, id: &str) -> R<SessionRow> {
+    tx.query_row(
+        "SELECT id, run_id, visit_id, kind, status, attempt, packet, secrets, lease_id, machine_id
+         FROM sessions WHERE id = ?1",
+        [id],
+        |r| {
+            let packet: String = r.get(6)?;
+            let secrets: String = r.get(7)?;
+            Ok(SessionRow {
+                id: r.get(0)?,
+                run_id: r.get(1)?,
+                visit_id: r.get(2)?,
+                kind: r.get(3)?,
+                status: r.get(4)?,
+                attempt: r.get(5)?,
+                packet: serde_json::from_str(&packet).unwrap_or(Value::Null),
+                secrets: serde_json::from_str(&secrets).unwrap_or_default(),
+                lease_id: r.get(8)?,
+                machine_id: r.get(9)?,
+            })
+        },
+    )
+    .optional()?
+    .ok_or_else(|| EngineError::NotFound(format!("no session {id}")))
+}
+
+/// The session's lease must be the live one. Anything else is a 409, and nothing is stored.
+fn live_session(tx: &Transaction, id: &str, lease: &str) -> R<SessionRow> {
+    let s = load_session(tx, id)?;
+    let live = s.status == "running"
+        && s.lease_id.as_deref().is_some_and(|l| {
+            // Compare without an early exit.
+            l.len() == lease.len() && l.bytes().zip(lease.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0
+        });
+    if !live {
+        return Err(EngineError::Conflict(
+            "the lease is stale, unknown, or revoked; nothing was stored".into(),
+        ));
+    }
+    Ok(s)
+}
+
+/// Fails the current attempt. The session returns to ready until the visit has failed
+/// `maxAttemptsPerVisit` times; then the run fails.
+fn fail_attempt(tx: &Transaction, env: &Env, session: &SessionRow, reason: &str) -> R<Accepted> {
+    let ctx = load_ctx(tx, &session.run_id)?;
+    tx.execute(
+        "UPDATE stage_visits SET attempts = attempts + 1 WHERE id = ?1",
+        [session.visit_id],
+    )?;
+    let visit = load_visit(tx, session.visit_id)?;
+    let reason = crate::runs::truncate(reason, 2000);
+    if visit.attempts >= ctx.run.max_attempts {
+        tx.execute(
+            "UPDATE sessions SET status = 'failed', error = ?2, lease_id = NULL, lease_expires_at = NULL,
+                                 finished_at = ?3 WHERE id = ?1",
+            params![session.id, reason, env.now],
+        )?;
+        let why = format!(
+            "stage `{}` failed {} attempt(s) (maxAttemptsPerVisit); last: {reason}",
+            visit.stage, visit.attempts
+        );
+        finish_run(tx, &ctx.run.id, "failed", Some(&why), env.now)?;
+        return Ok(Accepted {
+            session_id: session.id.clone(),
+            outcome: "failed".into(),
+            detail: Some(why),
+            run_status: "failed".into(),
+        });
+    }
+    tx.execute(
+        "UPDATE sessions SET status = 'ready', error = ?2, lease_id = NULL, lease_expires_at = NULL WHERE id = ?1",
+        params![session.id, reason],
+    )?;
+    touch(tx, &ctx.run.id, env.now)?;
+    Ok(Accepted {
+        session_id: session.id.clone(),
+        outcome: "retry".into(),
+        detail: Some(reason),
+        run_status: ctx.run.status,
+    })
+}
+
+pub fn truncate(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &s[..end])
+}
+
+/// Expires leases that missed their heartbeat, and fails runs past `maxWallClockMinutes`.
+pub fn tick(tx: &Transaction, env: &Env) -> R<()> {
+    let expired: Vec<String> = {
+        let mut st = tx.prepare(
+            "SELECT id FROM sessions WHERE status = 'running' AND lease_expires_at < ?1 ORDER BY created_at",
+        )?;
+        st.query_map([env.now], |r| r.get(0))?.collect::<Result<_, _>>()?
+    };
+    for id in expired {
+        let s = load_session(tx, &id)?;
+        fail_attempt(tx, env, &s, "the lease expired without a heartbeat")?;
+    }
+    let late: Vec<(String, i64)> = {
+        let mut st = tx.prepare(
+            "SELECT id, max_wall_clock_minutes FROM runs WHERE status IN ('running', 'gated')
+             AND created_at + max_wall_clock_minutes * 60000 < ?1",
+        )?;
+        st.query_map([env.now], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    for (id, minutes) in late {
+        finish_run(
+            tx,
+            &id,
+            "failed",
+            Some(&format!("maxWallClockMinutes ({minutes}) passed")),
+            env.now,
+        )?;
+    }
+    Ok(())
+}
+
+/// A claimed session, as `claimSession` returns it.
+pub struct Claim {
+    pub session_id: String,
+    pub lease_id: String,
+    pub lease_expires_at: i64,
+    pub kind: String,
+    pub run_id: String,
+    pub stage: String,
+    pub attempt: i64,
+    pub packet: Value,
+    pub secrets: BTreeMap<String, String>,
+    pub missing_secrets: Vec<String>,
+    pub mcp_servers: Value,
+}
+
+/// Gives the oldest ready session for one of `names` to `machine`. The name `host` also serves
+/// sessions whose resolved runner is unset.
+pub fn claim(tx: &Transaction, env: &Env, names: &[String], machine: &str) -> R<Option<Claim>> {
+    let host = names.iter().any(|n| n == crate::runs::HOST_RUNNER);
+    let id: Option<String> = tx
+        .query_row(
+            "SELECT s.id FROM sessions s JOIN runs r ON r.id = s.run_id
+             WHERE s.status = 'ready' AND r.status = 'running'
+               AND (s.runner IN (SELECT value FROM json_each(?1)) OR (s.runner IS NULL AND ?2))
+             ORDER BY s.created_at, s.rowid LIMIT 1",
+            params![json!(names).to_string(), host],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(id) = id else { return Ok(None) };
+    let lease = new_lease();
+    let expires = env.now + env.lease_ms;
+    tx.execute(
+        "UPDATE sessions SET status = 'running', attempt = attempt + 1, lease_id = ?2, lease_expires_at = ?3,
+                             machine_id = ?4, claimed_at = ?5, exit_code = NULL, result = NULL
+         WHERE id = ?1",
+        params![id, lease, expires, machine, env.now],
+    )?;
+    tx.execute(
+        "UPDATE runner_machines SET last_session = ?2, last_seen_at = ?3 WHERE id = ?1",
+        params![machine, id, env.now],
+    )?;
+    let s = load_session(tx, &id)?;
+    touch(tx, &s.run_id, env.now)?;
+    let mut secrets = BTreeMap::new();
+    let mut missing = Vec::new();
+    for name in &s.secrets {
+        match (env.secret)(name) {
+            Some(v) => {
+                secrets.insert(name.clone(), v);
+            }
+            None => missing.push(name.clone()),
+        }
+    }
+    // `${secret:NAME}` in MCP headers and env, for declared secrets only.
+    let mut mcp = s.packet.get("mcpServers").cloned().unwrap_or(json!({}));
+    substitute_secrets(&mut mcp, &secrets);
+    Ok(Some(Claim {
+        session_id: s.id.clone(),
+        lease_id: lease,
+        lease_expires_at: expires,
+        kind: s.kind.clone(),
+        run_id: s.run_id.clone(),
+        stage: s.packet.get("stage").and_then(Value::as_str).unwrap_or("").into(),
+        attempt: s.attempt,
+        packet: s.packet,
+        secrets,
+        missing_secrets: missing,
+        mcp_servers: mcp,
+    }))
+}
+
+fn substitute_secrets(v: &mut Value, secrets: &BTreeMap<String, String>) {
+    match v {
+        Value::String(s) => {
+            for name in validate::secret_refs(s) {
+                if let Some(value) = secrets.get(&name) {
+                    *s = s.replace(&format!("${{secret:{name}}}"), value);
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| substitute_secrets(x, secrets)),
+        Value::Object(o) => o.values_mut().for_each(|x| substitute_secrets(x, secrets)),
+        _ => {}
+    }
+}
+
+pub fn heartbeat(tx: &Transaction, env: &Env, session: &str, lease: &str) -> R<i64> {
+    let s = live_session(tx, session, lease)?;
+    let expires = env.now + env.lease_ms;
+    tx.execute(
+        "UPDATE sessions SET lease_expires_at = ?2 WHERE id = ?1",
+        params![s.id, expires],
+    )?;
+    if let Some(m) = &s.machine_id {
+        tx.execute(
+            "UPDATE runner_machines SET last_seen_at = ?2 WHERE id = ?1",
+            params![m, env.now],
+        )?;
+    }
+    Ok(expires)
+}
+
+/// Stores a redacted log chunk. Returns the stored sequence number and whether it was a repeat.
+pub fn append_log(
+    tx: &Transaction,
+    env: &Env,
+    session: &str,
+    lease: &str,
+    runner_seq: i64,
+    chunk: &str,
+) -> R<(i64, bool)> {
+    let s = live_session(tx, session, lease)?;
+    let existing: Option<i64> = tx
+        .query_row(
+            "SELECT seq FROM session_logs WHERE session_id = ?1 AND attempt = ?2 AND runner_seq = ?3",
+            params![s.id, s.attempt, runner_seq],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(seq) = existing {
+        return Ok((seq, true));
+    }
+    let text = Redactor::new(&s.secrets, env.secret).text(chunk);
+    let seq: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(seq), 0) + 1 FROM session_logs WHERE session_id = ?1",
+        [&s.id],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "INSERT INTO session_logs (session_id, seq, attempt, runner_seq, chunk, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![s.id, seq, s.attempt, runner_seq, text, env.now],
+    )?;
+    Ok((seq, false))
+}
+
+fn valid_next(next: &str, edges: &[Edge]) -> bool {
+    next == "end" || edges.iter().any(|e| e.target == next)
+}
+
+/// Stores a session's result and moves the run.
+pub fn submit_result(tx: &Transaction, env: &Env, session: &str, req: &SubmitResult) -> R<Accepted> {
+    let s = live_session(tx, session, &req.lease_id)?;
+    let redact = Redactor::new(&s.secrets, env.secret);
+    let mut raw = req.result.clone();
+    if let Some(r) = raw.as_mut() {
+        redact.value(r);
+    }
+    tx.execute(
+        "UPDATE sessions SET exit_code = ?2, result = ?3 WHERE id = ?1",
+        params![s.id, req.exit_code, raw.as_ref().map(Value::to_string)],
+    )?;
+    let runner_error = req
+        .error
+        .as_deref()
+        .map(|e| format!(": {}", redact.text(e)))
+        .unwrap_or_default();
+    if req.timed_out {
+        return fail_attempt(tx, env, &s, &format!("the session timed out{runner_error}"));
+    }
+    if req.exit_code != 0 {
+        return fail_attempt(tx, env, &s, &format!("exit code {}{runner_error}", req.exit_code));
+    }
+    let Some(raw) = raw else {
+        return fail_attempt(tx, env, &s, &format!("the session wrote no result.json{runner_error}"));
+    };
+    let result: SessionResult = match serde_json::from_value(raw) {
+        Ok(r) => r,
+        Err(e) => return fail_attempt(tx, env, &s, &format!("result.json does not match the contract: {e}")),
+    };
+    let mut ctx = load_ctx(tx, &s.run_id)?;
+    let visit = load_visit(tx, s.visit_id)?;
+    let edges = ctx.edges(&visit)?;
+    let when_gates: Vec<String> = if visit.mode == "start" {
+        Vec::new()
+    } else {
+        ctx.stage(&visit.stage)?
+            .gates
+            .iter()
+            .filter(|g| g.when.is_some())
+            .map(|g| g.name.clone())
+            .collect()
+    };
+    let check_gates = |open: &[String]| -> Result<(), String> {
+        match open.iter().find(|g| !when_gates.contains(g)) {
+            Some(g) => Err(format!(
+                "openGates names `{g}`, which is not a gate with a `when` on stage `{}`",
+                visit.stage
+            )),
+            None => Ok(()),
+        }
+    };
+    let check_next = |next: Option<&str>, required: bool| -> Result<(), String> {
+        match next {
+            Some(n) if !valid_next(n, &edges) => Err(format!(
+                "next `{n}` is not an outgoing edge of `{}` in scope `{}`, or end",
+                visit.stage,
+                ctx.bp.scope_name(visit.scope)
+            )),
+            None if required => Err("result.json has no `next`".into()),
+            _ => Ok(()),
+        }
+    };
+    let accepted = |run_status: &str| Accepted {
+        session_id: s.id.clone(),
+        outcome: "accepted".into(),
+        detail: None,
+        run_status: run_status.into(),
+    };
+
+    if s.kind == "routing" {
+        let first = visit.routings == 0 && visit.mode != "start";
+        let open: Vec<String> = if first { result.open_gates.clone() } else { Vec::new() };
+        if let Err(e) = check_gates(&open).and_then(|_| check_next(result.next.as_deref(), open.is_empty())) {
+            return fail_attempt(tx, env, &s, &e);
+        }
+        finish_session(tx, env, &s)?;
+        tx.execute(
+            "UPDATE stage_visits SET routings = routings + 1 WHERE id = ?1",
+            [visit.id],
+        )?;
+        if !open.is_empty() {
+            open_gates(tx, env, &ctx, &visit, &open)?;
+        } else {
+            follow(tx, env, &mut ctx, &visit, result.next.as_deref().unwrap_or("end"))?;
+        }
+        return Ok(accepted(&run_status(tx, &ctx.run.id)?));
+    }
+
+    // A stage session.
+    let stage = ctx.stage(&visit.stage)?.clone();
+    let inline = visit.mode == "inline";
+    if inline {
+        let opens = !result.open_gates.is_empty() || stage.gates.iter().any(|g| g.when.is_none());
+        let single = matches!(stage.to.as_slice(), [only] if only.when.is_none());
+        if let Err(e) =
+            check_gates(&result.open_gates).and_then(|_| check_next(result.next.as_deref(), !opens && !single))
+        {
+            return fail_attempt(tx, env, &s, &e);
+        }
+    }
+    finish_session(tx, env, &s)?;
+    tx.execute(
+        "UPDATE stage_visits SET outputs = ?2, artifacts = ?3 WHERE id = ?1",
+        params![
+            visit.id,
+            result.outputs.clone().unwrap_or_default(),
+            json!(result.artifacts).to_string()
+        ],
+    )?;
+    if let Some(pr) = result
+        .pull_request
+        .as_deref()
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+    {
+        tx.execute(
+            "UPDATE runs SET pull_request = ?2 WHERE id = ?1",
+            params![ctx.run.id, pr],
+        )?;
+    }
+    let visit = load_visit(tx, visit.id)?;
+    if inline {
+        after_stage_work(
+            tx,
+            env,
+            &mut ctx,
+            &visit,
+            Some((&result.open_gates, result.next.as_deref())),
+        )?;
+    } else {
+        after_stage_work(tx, env, &mut ctx, &visit, None)?;
+    }
+    Ok(accepted(&run_status(tx, &ctx.run.id)?))
+}
+
+fn finish_session(tx: &Transaction, env: &Env, s: &SessionRow) -> R<()> {
+    tx.execute(
+        "UPDATE sessions SET status = 'finished', error = NULL, lease_id = NULL, lease_expires_at = NULL,
+                             finished_at = ?2 WHERE id = ?1",
+        params![s.id, env.now],
+    )?;
+    Ok(())
+}
+
+fn run_status(tx: &Transaction, run: &str) -> R<String> {
+    Ok(tx.query_row("SELECT status FROM runs WHERE id = ?1", [run], |r| r.get(0))?)
+}
+
+// ---- operator actions ----------------------------------------------------------------------
+
+pub fn cancel_run(tx: &Transaction, env: &Env, run: &str) -> R<()> {
+    let status = run_status(tx, run).map_err(|_| EngineError::NotFound(format!("no run {run}")))?;
+    if matches!(status.as_str(), "done" | "failed" | "cancelled") {
+        return Err(EngineError::Conflict(format!("the run is already {status}")));
+    }
+    finish_run(tx, run, "cancelled", Some("cancelled by an operator"), env.now)
+}
+
+pub fn answer_gate(tx: &Transaction, env: &Env, run: &str, gate: &str, answer: &str, who: &str) -> R<()> {
+    if answer.trim().is_empty() {
+        return Err(EngineError::BadRequest("answer must not be empty".into()));
+    }
+    let mut ctx = load_ctx(tx, run)?;
+    if ctx.run.status != "gated" {
+        return Err(EngineError::Conflict(format!(
+            "the run is {}, and has no open gate",
+            ctx.run.status
+        )));
+    }
+    let visit: VisitRow = tx
+        .query_row(
+            &format!(
+                "SELECT {VISIT_COLS} FROM stage_visits WHERE run_id = ?1 AND status = 'gated' ORDER BY seq DESC LIMIT 1"
+            ),
+            [run],
+            visit_row,
+        )
+        .optional()?
+        .ok_or_else(|| EngineError::Conflict("the run has no gated visit".into()))?;
+    let row: Option<(i64, Option<String>)> = tx
+        .query_row(
+            "SELECT id, answer FROM gates WHERE visit_id = ?1 AND name = ?2",
+            params![visit.id, gate],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match row {
+        None => {
+            return Err(EngineError::Conflict(format!(
+                "gate `{gate}` is not open on stage `{}`",
+                visit.stage
+            )));
+        }
+        Some((_, Some(_))) => {
+            return Err(EngineError::Conflict(format!("gate `{gate}` already has an answer")));
+        }
+        Some((id, None)) => {
+            tx.execute(
+                "UPDATE gates SET answer = ?2, answered_by = ?3, answered_at = ?4 WHERE id = ?1",
+                params![id, answer, who, env.now],
+            )?;
+        }
+    }
+    let open: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM gates WHERE visit_id = ?1 AND answer IS NULL",
+        [visit.id],
+        |r| r.get(0),
+    )?;
+    if open > 0 {
+        return touch(tx, run, env.now);
+    }
+    set_run_status(tx, run, "running", env.now)?;
+    ctx.run.status = "running".into();
+    let stage = ctx.stage(&visit.stage)?.clone();
+    if matches!(stage.to.as_slice(), [only] if only.when.is_none()) && !stage.gates.iter().any(|g| g.when.is_some()) {
+        let next = stage.to[0].target.clone();
+        return follow(tx, env, &mut ctx, &visit, &next);
+    }
+    set_visit_status(tx, visit.id, "routing", env.now)?;
+    queue_session(tx, env, &mut ctx, &visit, "routing")
+}
+
+// ---- views ---------------------------------------------------------------------------------
+
+fn opt_time(v: Option<i64>) -> Option<String> {
+    v.map(time)
+}
+
+fn put<T: Into<Value>>(m: &mut Map<String, Value>, k: &str, v: Option<T>) {
+    if let Some(v) = v {
+        m.insert(k.into(), v.into());
+    }
+}
+
+/// A run's summary fields, as in `RunSummary`.
+fn summary(tx: &rusqlite::Connection, run: &str) -> R<Map<String, Value>> {
+    let row = tx
+        .query_row(
+            "SELECT id, status, reason, intent, stage_visits, pull_request, created_at, updated_at, finished_at,
+                    (SELECT stage FROM stage_visits v WHERE v.run_id = runs.id AND v.mode != 'start'
+                     ORDER BY seq DESC LIMIT 1)
+             FROM runs WHERE id = ?1",
+            [run],
+            |r| {
+                let mut m = Map::new();
+                m.insert("id".into(), Value::String(r.get(0)?));
+                m.insert("status".into(), Value::String(r.get(1)?));
+                put(&mut m, "reason", r.get::<_, Option<String>>(2)?);
+                m.insert("intent".into(), Value::String(r.get(3)?));
+                put(&mut m, "stage", r.get::<_, Option<String>>(9)?);
+                m.insert("stageVisits".into(), Value::from(r.get::<_, i64>(4)?));
+                put(&mut m, "pullRequest", r.get::<_, Option<String>>(5)?);
+                m.insert("createdAt".into(), Value::String(time(r.get(6)?)));
+                m.insert("updatedAt".into(), Value::String(time(r.get(7)?)));
+                put(&mut m, "finishedAt", opt_time(r.get(8)?));
+                Ok(m)
+            },
+        )
+        .optional()?;
+    row.ok_or_else(|| EngineError::NotFound(format!("no run {run}")))
+}
+
+/// The `RunList` view: the newest runs of the factory at `root`.
+pub fn list_runs(conn: &rusqlite::Connection, root: &str, limit: i64) -> R<Value> {
+    let ids: Vec<String> = {
+        let mut st =
+            conn.prepare("SELECT id FROM runs WHERE factory_root = ?1 ORDER BY created_at DESC, rowid DESC LIMIT ?2")?;
+        st.query_map(params![root, limit], |r| r.get(0))?
+            .collect::<Result<_, _>>()?
+    };
+    let runs = ids
+        .iter()
+        .map(|id| summary(conn, id).map(Value::Object))
+        .collect::<R<Vec<_>>>()?;
+    Ok(json!({ "runs": runs }))
+}
+
+/// The `Run` view.
+#[allow(clippy::type_complexity)]
+pub fn run_view(conn: &rusqlite::Connection, run: &str, now: i64) -> R<Value> {
+    let mut m = summary(conn, run)?;
+    let (hash, root, commit, repos, maxv, maxa, maxm, created, finished, used): (
+        String,
+        String,
+        Option<String>,
+        String,
+        i64,
+        i64,
+        i64,
+        i64,
+        Option<i64>,
+        i64,
+    ) = conn.query_row(
+        "SELECT s.content_hash, s.root, s.git_commit, r.repositories, r.max_stage_visits, r.max_attempts_per_visit,
+                r.max_wall_clock_minutes, r.created_at, r.finished_at, r.stage_visits
+         FROM runs r JOIN factory_snapshots s ON s.id = r.snapshot_id WHERE r.id = ?1",
+        [run],
+        |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+            ))
+        },
+    )?;
+    let mut snap = Map::new();
+    snap.insert("hash".into(), Value::String(hash));
+    snap.insert("root".into(), Value::String(root));
+    put(&mut snap, "gitCommit", commit);
+    m.insert("snapshot".into(), Value::Object(snap));
+    let elapsed = (finished.unwrap_or(now) - created).max(0) / 60_000;
+    m.insert(
+        "budget".into(),
+        json!({
+            "maxStageVisits": maxv,
+            "maxAttemptsPerVisit": maxa,
+            "maxWallClockMinutes": maxm,
+            "stageVisits": used,
+            "elapsedMinutes": elapsed,
+        }),
+    );
+    m.insert("repositories".into(), serde_json::from_str(&repos).unwrap_or(json!([])));
+
+    // Gates by visit.
+    let mut gates: HashMap<i64, Vec<Value>> = HashMap::new();
+    {
+        let mut st = conn.prepare(
+            "SELECT g.visit_id, g.name, g.position, g.prompt, g.outputs, g.opened_at, g.answer, g.answered_by, g.answered_at
+             FROM gates g JOIN stage_visits v ON v.id = g.visit_id WHERE v.run_id = ?1 ORDER BY g.visit_id, g.position",
+        )?;
+        let rows = st.query_map([run], |r| {
+            let mut g = Map::new();
+            g.insert("name".into(), Value::String(r.get(1)?));
+            g.insert("position".into(), Value::from(r.get::<_, i64>(2)?));
+            g.insert("prompt".into(), Value::String(r.get(3)?));
+            g.insert("outputs".into(), Value::String(r.get(4)?));
+            g.insert("openedAt".into(), Value::String(time(r.get(5)?)));
+            put(&mut g, "answer", r.get::<_, Option<String>>(6)?);
+            put(&mut g, "answeredBy", r.get::<_, Option<String>>(7)?);
+            put(&mut g, "answeredAt", opt_time(r.get(8)?));
+            Ok((r.get::<_, i64>(0)?, Value::Object(g)))
+        })?;
+        for row in rows {
+            let (v, g) = row?;
+            gates.entry(v).or_default().push(g);
+        }
+    }
+    let mut seq_of: HashMap<i64, (i64, String)> = HashMap::new();
+    let mut visits = Vec::new();
+    let mut open_gates = Vec::new();
+    {
+        let mut st = conn.prepare(
+            "SELECT id, seq, scope_name, stage, worker, runner, mode, status, attempts, outputs, artifacts, next
+             FROM stage_visits WHERE run_id = ?1 ORDER BY seq",
+        )?;
+        let rows = st.query_map([run], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, i64>(8)?,
+                r.get::<_, Option<String>>(9)?,
+                r.get::<_, String>(10)?,
+                r.get::<_, Option<String>>(11)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, seq, scope, stage, worker, runner, mode, status, attempts, outputs, artifacts, next) = row?;
+            seq_of.insert(id, (seq, stage.clone()));
+            let vg = gates.remove(&id).unwrap_or_default();
+            if status == "gated" {
+                for g in &vg {
+                    if g.get("answer").is_none() {
+                        open_gates.push(json!({
+                            "visit": seq,
+                            "stage": stage,
+                            "name": g["name"],
+                            "prompt": g["prompt"],
+                            "outputs": g["outputs"],
+                        }));
+                    }
+                }
+            }
+            let mut v = Map::new();
+            v.insert("seq".into(), Value::from(seq));
+            v.insert("scope".into(), Value::String(scope));
+            v.insert("stage".into(), Value::String(stage));
+            v.insert("worker".into(), Value::String(worker));
+            put(&mut v, "runner", runner);
+            v.insert("mode".into(), Value::String(mode));
+            v.insert("status".into(), Value::String(status));
+            v.insert("attempts".into(), Value::from(attempts));
+            put(&mut v, "outputs", outputs);
+            v.insert(
+                "artifacts".into(),
+                serde_json::from_str(&artifacts).unwrap_or(json!([])),
+            );
+            put(&mut v, "next", next);
+            v.insert("gates".into(), Value::Array(vg));
+            visits.push(Value::Object(v));
+        }
+    }
+    let mut sessions = Vec::new();
+    let mut packet: Option<Value> = None;
+    {
+        let mut st = conn.prepare(
+            "SELECT s.id, s.kind, s.visit_id, s.status, s.attempt, s.runner, m.machine, s.lease_expires_at, s.exit_code,
+                    s.error, s.created_at, s.finished_at, s.packet
+             FROM sessions s LEFT JOIN runner_machines m ON m.id = s.machine_id
+             WHERE s.run_id = ?1 ORDER BY s.created_at, s.rowid",
+        )?;
+        let rows = st.query_map([run], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<i64>>(7)?,
+                r.get::<_, Option<i32>>(8)?,
+                r.get::<_, Option<String>>(9)?,
+                r.get::<_, i64>(10)?,
+                r.get::<_, Option<i64>>(11)?,
+                r.get::<_, String>(12)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, kind, visit, status, attempt, runner, machine, lease, exit, error, created, finished, p) = row?;
+            let (seq, stage) = seq_of.get(&visit).cloned().unwrap_or((0, String::new()));
+            if matches!(status.as_str(), "ready" | "running") {
+                packet = serde_json::from_str(&p).ok();
+            }
+            let mut s = Map::new();
+            s.insert("id".into(), Value::String(id));
+            s.insert("kind".into(), Value::String(kind));
+            s.insert("visit".into(), Value::from(seq));
+            s.insert("stage".into(), Value::String(stage));
+            s.insert("status".into(), Value::String(status));
+            s.insert("attempt".into(), Value::from(attempt));
+            put(&mut s, "runner", runner);
+            put(&mut s, "machine", machine);
+            put(&mut s, "leaseExpiresAt", opt_time(lease));
+            put(&mut s, "exitCode", exit);
+            put(&mut s, "error", error);
+            s.insert("createdAt".into(), Value::String(time(created)));
+            put(&mut s, "finishedAt", opt_time(finished));
+            sessions.push(Value::Object(s));
+        }
+    }
+    m.insert("visits".into(), Value::Array(visits));
+    m.insert("sessions".into(), Value::Array(sessions));
+    m.insert("openGates".into(), Value::Array(open_gates));
+    put(&mut m, "packet", packet);
+    Ok(Value::Object(m))
+}
+
+/// The `SessionLog` view.
+pub fn session_log(conn: &rusqlite::Connection, session: &str, after: i64) -> R<Value> {
+    let status: String = conn
+        .query_row("SELECT status FROM sessions WHERE id = ?1", [session], |r| r.get(0))
+        .optional()?
+        .ok_or_else(|| EngineError::NotFound(format!("no session {session}")))?;
+    let mut st = conn.prepare(
+        "SELECT seq, attempt, chunk, created_at FROM session_logs WHERE session_id = ?1 AND seq > ?2 ORDER BY seq LIMIT 1000",
+    )?;
+    let chunks: Vec<Value> = st
+        .query_map(params![session, after], |r| {
+            Ok(json!({
+                "seq": r.get::<_, i64>(0)?,
+                "attempt": r.get::<_, i64>(1)?,
+                "text": r.get::<_, String>(2)?,
+                "createdAt": time(r.get(3)?),
+            }))
+        })?
+        .collect::<Result<_, _>>()?;
+    let last = chunks.last().and_then(|c| c["seq"].as_i64()).unwrap_or(after);
+    Ok(json!({ "sessionId": session, "status": status, "chunks": chunks, "last": last }))
+}

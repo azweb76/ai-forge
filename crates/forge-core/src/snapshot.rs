@@ -1,0 +1,179 @@
+//! The copy of a factory tree that a run reads.
+//!
+//! `createRun` takes a snapshot once; a later edit to the factory files does not change a run in
+//! progress. A snapshot holds only what runs need: `factory.yaml`, each worker's frontmatter and
+//! prompt, the stage prompt files, and every skill's `SKILL.md`.
+
+use crate::blueprint::{Blueprint, Prompt};
+use crate::loader::{self, SkillScope};
+use crate::validate::Checked;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Worker {
+    pub front: Value,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Skill {
+    pub name: String,
+    /// `factory` or `worker`.
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub factory: Value,
+    pub workers: BTreeMap<String, Worker>,
+    /// Stage prompt files by path.
+    pub prompts: BTreeMap<String, String>,
+    pub skills: Vec<Skill>,
+}
+
+impl Snapshot {
+    /// Builds a snapshot from a checked tree. Fails when a file the run needs cannot be read.
+    pub fn take(checked: &Checked) -> Result<Snapshot, String> {
+        let tree = &checked.tree;
+        let factory = tree.factory_value().cloned().ok_or("factory.yaml did not parse")?;
+        let mut workers = BTreeMap::new();
+        for w in &tree.workers {
+            let md = w.data.as_ref().ok_or_else(|| format!("{} did not parse", w.file))?;
+            workers.insert(
+                w.id.clone(),
+                Worker {
+                    front: md.front.value.clone(),
+                    body: md.body.clone(),
+                },
+            );
+        }
+        let mut prompts = BTreeMap::new();
+        if let Some(bp) = &checked.blueprint {
+            for s in &bp.stages {
+                if let Some(Prompt::File { path, .. }) = &s.prompt {
+                    let text = loader::read_inside(&tree.root, path)?;
+                    prompts.insert(path.clone(), text);
+                }
+            }
+        }
+        let mut skills = Vec::new();
+        for s in &tree.skills {
+            let content = loader::read_inside(&tree.root, &s.file)?;
+            let (scope, worker) = match &s.scope {
+                SkillScope::Factory => ("factory".to_string(), None),
+                SkillScope::Worker(w) => ("worker".to_string(), Some(w.clone())),
+            };
+            skills.push(Skill {
+                name: s.name.clone(),
+                scope,
+                worker,
+                description: s
+                    .front
+                    .as_ref()
+                    .and_then(|f| f.get("description"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                content,
+            });
+        }
+        Ok(Snapshot {
+            factory,
+            workers,
+            prompts,
+            skills,
+        })
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("snapshot serialises")
+    }
+
+    /// SHA-256 of the serialised snapshot. Map order is file order, so the hash is stable.
+    pub fn hash(json: &str) -> String {
+        Sha256::digest(json.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    pub fn blueprint(&self) -> Option<Blueprint> {
+        Blueprint::read(&self.factory)
+    }
+
+    /// A worker's skills: factory skills, with a worker skill of the same name in its place.
+    pub fn skills_for(&self, worker: &str) -> Vec<&Skill> {
+        let own: Vec<&Skill> = self
+            .skills
+            .iter()
+            .filter(|s| s.scope == "worker" && s.worker.as_deref() == Some(worker))
+            .collect();
+        let mut out: Vec<&Skill> = self
+            .skills
+            .iter()
+            .filter(|s| s.scope == "factory" && !own.iter().any(|o| o.name == s.name))
+            .collect();
+        out.extend(own);
+        out
+    }
+
+    /// The text of a stage's prompt.
+    pub fn stage_prompt(&self, stage_node: &Value) -> Option<String> {
+        match stage_node.get("prompt")? {
+            Value::String(s) => Some(s.clone()),
+            Value::Object(o) => {
+                let path = o.get("file")?.as_str()?;
+                let rel = normalise(path);
+                self.prompts.get(path).or_else(|| self.prompts.get(&rel)).cloned()
+            }
+            _ => None,
+        }
+    }
+}
+
+fn normalise(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for p in path.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    parts.join("/")
+}
+
+/// The git commit of the factory directory, when it is a git checkout with no uncommitted
+/// changes under it. A dirty tree reports the commit with a `-dirty` suffix.
+pub fn git_commit(root: &Path) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "HEAD"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let commit = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    let dirty = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["status", "--porcelain", "--", "."])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .is_some_and(|o| o.status.success() && !o.stdout.is_empty());
+    Some(if dirty { format!("{commit}-dirty") } else { commit })
+}

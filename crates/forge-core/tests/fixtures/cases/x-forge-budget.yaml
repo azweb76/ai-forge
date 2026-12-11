@@ -1,0 +1,8 @@
+# x-forge.budget limits are positive whole numbers.
+base: minimal
+expect:
+  - {severity: error, rule: x-forge-budget}
+patch:
+  - file: factory.yaml
+    replace: "repositories: []\n"
+    with: "repositories: []\nx-forge:\n  budget:\n    maxStageVisits: 0\n"

@@ -1,0 +1,8 @@
+# An unknown budget key is ignored, with a warning.
+base: minimal
+expect:
+  - {severity: warning, rule: x-forge-budget}
+patch:
+  - file: factory.yaml
+    replace: "repositories: []\n"
+    with: "repositories: []\nx-forge:\n  budget:\n    maxTokens: 10\n"
