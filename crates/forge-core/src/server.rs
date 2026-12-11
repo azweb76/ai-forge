@@ -4,8 +4,9 @@
 //! handler in [`handlers`]; an operation with no handler yet answers 501 and echoes its id.
 
 use crate::api_doc::{self, Operation};
+use crate::console::{self, Console};
 use crate::db::Db;
-use crate::{api_runs, inspect, runs, schemas, tokens, validate};
+use crate::{api_factory, api_runs, git, inspect, runs, schemas, tokens, validate};
 use anyhow::{Context, bail};
 use axum::Router;
 use axum::body::Body;
@@ -222,6 +223,8 @@ pub struct Options {
     /// How long a lease lasts without a heartbeat (`FORGE_LEASE_SECONDS`).
     pub lease_seconds: i64,
     pub secrets: SecretSource,
+    /// The console served under `/console/`: the embedded export, or `FORGE_CONSOLE_DIR`.
+    pub console: Console,
 }
 
 impl Default for Options {
@@ -229,6 +232,7 @@ impl Default for Options {
         Options {
             lease_seconds: 60,
             secrets: Arc::new(|name: &str| std::env::var(name).ok().filter(|v| !v.is_empty())),
+            console: Console::embedded(),
         }
     }
 }
@@ -261,6 +265,9 @@ pub struct AppState {
     secrets: SecretSource,
     /// Added to the wall clock, so tests can expire leases and budgets.
     clock_offset_ms: AtomicI64,
+    console: Console,
+    /// Held while a spec file is validated and written, so two writes do not interleave.
+    factory_write: Mutex<()>,
 }
 
 impl AppState {
@@ -282,6 +289,8 @@ impl AppState {
             lease_ms: opts.lease_seconds.max(1) * 1000,
             secrets: opts.secrets,
             clock_offset_ms: AtomicI64::new(0),
+            console: opts.console,
+            factory_write: Mutex::new(()),
         }))
     }
 
@@ -292,6 +301,15 @@ impl AppState {
         list.iter()
             .fold(false, |acc, k| tokens::hashes_equal(k, &h) | acc)
             .then_some(h)
+    }
+
+    /// One spec-file write at a time.
+    pub fn factory_write_lock(&self) -> MutexGuard<'_, ()> {
+        self.factory_write.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn console(&self) -> &Console {
+        &self.console
     }
 
     pub fn db(&self) -> MutexGuard<'_, Db> {
@@ -395,6 +413,10 @@ pub fn handlers() -> BTreeMap<&'static str, Handler> {
     m.insert("putRunnerEndpoint", |s, r| {
         Box::pin(api_runs::put_runner_endpoint(s, r))
     });
+    m.insert("putFactoryResource", |s, r| {
+        Box::pin(api_factory::put_factory_resource(s, r))
+    });
+    m.insert("putExecutor", |s, r| Box::pin(api_factory::put_executor(s, r)));
     m
 }
 
@@ -424,7 +446,30 @@ async fn get_factory(state: Arc<AppState>, req: Request) -> Response {
         Ok(c) => c,
         Err(r) => return r,
     };
-    let (body, etag) = inspect::view(&c);
+    let (mut body, etag) = inspect::view(&c);
+    let with_source = api_runs::query(&req, "source").is_some_and(|v| v == "true" || v == "1");
+    let root = state.config_factory();
+    let filled = tokio::task::spawn_blocking(move || {
+        if with_source {
+            api_factory::add_sources(&mut body, &root);
+        }
+        if let (Some(status), Some(b)) = (git::status(&root), body.as_object_mut()) {
+            b.insert("git".into(), status);
+        }
+        body
+    })
+    .await;
+    let body = match filled {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::error!("getFactory task: {e}");
+            return problem(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "reading the factory failed",
+                json!({}),
+            );
+        }
+    };
     let matches = req
         .headers()
         .get(header::IF_NONE_MATCH)
@@ -521,6 +566,19 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
         );
     }
     let safe = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    // A browser marks a request another site started; refuse it even when it sends no Origin.
+    let fetched_cross_site = req
+        .headers()
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("cross-site") || v.eq_ignore_ascii_case("same-site"));
+    if !safe && fetched_cross_site {
+        return problem(
+            StatusCode::FORBIDDEN,
+            "the request was started by another site",
+            json!({}),
+        );
+    }
     if !safe && let Some(origin) = req.headers().get(header::ORIGIN) {
         let ok = origin
             .to_str()
@@ -616,6 +674,66 @@ async fn openapi_json(State(state): State<Arc<AppState>>) -> Response {
     r
 }
 
+// ---- console -------------------------------------------------------------------------------
+
+async fn console_redirect() -> Response {
+    let mut r = StatusCode::FOUND.into_response();
+    r.headers_mut()
+        .insert(header::LOCATION, HeaderValue::from_static("/console/"));
+    r
+}
+
+const NO_CONSOLE: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Forge console</title></head>\n<body><h1>The console is not built into this server</h1>\n<p>Run <code>make console</code> and start <code>forge serve</code> with <code>FORGE_CONSOLE_DIR=apps/console/out</code>, or build Forge with <code>make build</code>, which embeds it. The API and its documentation at <a href=\"/docs\">/docs</a> work without it.</p></body></html>\n";
+
+fn console_asset(a: &console::Asset) -> Response {
+    let mut r = Body::from(a.body.clone().into_owned()).into_response();
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(a.content_type));
+    if a.immutable {
+        h.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
+    }
+    if let Some(csp) = &a.csp
+        && let Ok(v) = HeaderValue::from_str(csp)
+    {
+        h.insert(header::CONTENT_SECURITY_POLICY, v);
+        h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+        h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    }
+    r
+}
+
+async fn console_file(State(state): State<Arc<AppState>>, req: Request) -> Response {
+    let c = state.console();
+    if c.is_empty() {
+        let mut r = (StatusCode::SERVICE_UNAVAILABLE, NO_CONSOLE).into_response();
+        let h = r.headers_mut();
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+        );
+        return r;
+    }
+    let path = req.uri().path().strip_prefix(console::BASE).unwrap_or("");
+    match c.lookup(path) {
+        Some(a) => console_asset(a),
+        None => match c.not_found() {
+            Some(a) => {
+                let mut r = console_asset(a);
+                *r.status_mut() = StatusCode::NOT_FOUND;
+                r
+            }
+            None => problem(StatusCode::NOT_FOUND, "no such file", json!({})),
+        },
+    }
+}
+
 // ---- router and serve ----------------------------------------------------------------------
 
 pub fn app(state: Arc<AppState>) -> Router {
@@ -640,6 +758,10 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/docs", get(docs_page))
         .route("/docs/", get(docs_page))
         .route("/docs/{file}", get(docs_asset))
+        .route("/", get(console_redirect))
+        .route(console::BASE, get(console_redirect))
+        .route("/console/", get(console_file))
+        .route("/console/{*path}", get(console_file))
         .fallback(|| async { problem(StatusCode::NOT_FOUND, "no such route", json!({})) })
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
@@ -648,6 +770,21 @@ pub fn app(state: Arc<AppState>) -> Router {
 pub struct ServeOptions {
     pub rotate_operator_token: bool,
     pub rotate_host_runner_token: bool,
+}
+
+const EXECUTORS_ENV: &str = "FORGE_EXECUTORS";
+
+/// Writes `FORGE_EXECUTORS` rows for harness types that have none or that it set itself, so a
+/// change made with `putExecutor` survives a restart. Returns the rows it kept, with who set them.
+pub fn seed_executors(db: &Db, executors: &[(String, Vec<String>)]) -> anyhow::Result<Vec<(String, String)>> {
+    let mut kept = Vec::new();
+    for (harness, argv) in executors {
+        match db.executor_updated_by(harness)? {
+            Some(by) if by != EXECUTORS_ENV => kept.push((harness.clone(), by)),
+            _ => db.put_executor(harness, argv, EXECUTORS_ENV)?,
+        }
+    }
+    Ok(kept)
 }
 
 /// Parses `FORGE_EXECUTORS`: a JSON object from harness type (or `default`) to an argv list.
@@ -691,8 +828,8 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
         );
     }
     if let Some(text) = std::env::var("FORGE_EXECUTORS").ok().filter(|v| !v.trim().is_empty()) {
-        for (harness, argv) in parse_executors(&text)? {
-            db.put_executor(&harness, &argv, "FORGE_EXECUTORS")?;
+        for (harness, by) in seed_executors(&db, &parse_executors(&text)?)? {
+            eprintln!("forge serve: keeping the {harness} executor set by {by}; FORGE_EXECUTORS does not replace it");
         }
     }
     let executors = db.executors()?;
@@ -700,6 +837,13 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
         eprintln!("forge serve: no executors are set; createRun answers 422 until FORGE_EXECUTORS names one");
     }
     let mut options = Options::default();
+    if let Some(dir) = std::env::var_os("FORGE_CONSOLE_DIR").filter(|v| !v.is_empty()) {
+        let dir = PathBuf::from(dir);
+        options.console = Console::from_dir(&dir).with_context(|| format!("FORGE_CONSOLE_DIR {}", dir.display()))?;
+    }
+    if options.console.is_empty() {
+        eprintln!("forge serve: this build has no console; /console/ explains how to add one");
+    }
     if let Some(v) = std::env::var("FORGE_LEASE_SECONDS")
         .ok()
         .filter(|v| !v.trim().is_empty())

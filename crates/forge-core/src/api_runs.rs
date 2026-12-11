@@ -32,12 +32,30 @@ fn forbidden(m: impl Into<String>) -> Response {
     problem(StatusCode::FORBIDDEN, m, json!({}))
 }
 
-fn json_ok(v: Value) -> Response {
+pub(crate) fn json_ok(v: Value) -> Response {
     axum::Json(v).into_response()
 }
 
 /// Reads and parses a JSON body. Unknown or missing fields are a 400.
-async fn body<T: DeserializeOwned>(req: Request) -> Result<T, Response> {
+///
+/// The body must say it is JSON in `Content-Type` (415 otherwise). A cross-site HTML form can
+/// send only `application/x-www-form-urlencoded`, `multipart/form-data` or `text/plain`, so this
+/// refuses a forged form post even from a browser that sends no `Origin`.
+pub(crate) async fn body<T: DeserializeOwned>(req: Request) -> Result<T, Response> {
+    let json = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(|v| v.trim().to_ascii_lowercase())
+        .is_some_and(|v| v == "application/json" || (v.starts_with("application/") && v.ends_with("+json")));
+    if !json {
+        return Err(problem(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "the body must be JSON, sent with Content-Type: application/json",
+            json!({}),
+        ));
+    }
     let bytes = axum::body::to_bytes(req.into_body(), MAX_BODY).await.map_err(|_| {
         problem(
             StatusCode::BAD_REQUEST,
@@ -55,7 +73,7 @@ async fn body<T: DeserializeOwned>(req: Request) -> Result<T, Response> {
 }
 
 /// The `n`th path segment, percent-decoded.
-fn segment(req: &Request, n: usize) -> String {
+pub(crate) fn segment(req: &Request, n: usize) -> String {
     let raw = req.uri().path().split('/').nth(n).unwrap_or("");
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -75,14 +93,14 @@ fn segment(req: &Request, n: usize) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn query(req: &Request, key: &str) -> Option<String> {
+pub(crate) fn query(req: &Request, key: &str) -> Option<String> {
     req.uri().query()?.split('&').find_map(|kv| {
         let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
         (k == key).then(|| v.to_string())
     })
 }
 
-fn caller(req: &Request) -> Caller {
+pub(crate) fn caller(req: &Request) -> Caller {
     req.extensions()
         .get::<Caller>()
         .cloned()

@@ -50,6 +50,7 @@ impl Forge {
             Options {
                 lease_seconds: 60,
                 secrets: Arc::new(|_: &str| Some("value".to_string())),
+                ..Options::default()
             },
         );
         let argv = vec!["claude".to_string(), "--result".to_string(), "{result}".to_string()];
