@@ -24,7 +24,7 @@ The trial uses `createRun` and the runner operationIds. The configuration overri
 
 A suite has a unique `name` and targets one of a worker, a blueprint stage, or `scopeMode: task`. A stage or task target requires a blueprint. Every slug in `tasks` has a file, and every file is listed once. Configuration names are unique. Every worker named in a configuration exists.
 
-`startingRepoRefs` pin `owner/name` to a 40-character hexadecimal SHA. The trial clones those SHAs and ignores the factory's default branch. The task `prompt` and `successCriteria` are the run intent and the recorded expected outcome.
+`startingRepoRefs` use the schema form `host:owner/repo@` plus 40 hexadecimal characters, or the structured object with `codeForge`, `owner`, `repo`, and `ref`. The trial clones those SHAs and ignores the factory's default branch. The task `prompt` and `successCriteria` are the run intent and the recorded expected outcome.
 
 The console reads `benchmark_trials` for the suite and groups them by task slug and configuration name.
 

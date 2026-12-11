@@ -6,21 +6,23 @@ Spec: §5.4 automations and §5.6 webhooks.
 
 ## What lands
 
-- A scheduler inside `forge serve` for `provider: schedule` and `event: cron_fired`.
-- `ingestWebhook` (`POST /webhooks/{name}`).
+- A scheduler inside `forge serve` for `provider: schedule` and `event: cron_fired`. When a cron is due, the scheduler calls `createRun` on `FORGE_API` with the service credential. The automation body is the prompt.
+- `ingestWebhook` (`POST /webhooks/{name}`). GitHub `issue_labeled` deliveries use this operation with `signatureScheme: github`.
 - Table `webhook_deliveries`.
 - A GitHub provider for the automation events the reference factory uses, starting with `issue_labeled`.
 - Console detail for a delivery: matched automation, filter result, and the run id when one was opened.
 
-The reference factory gains `automations/issue-labeled/automation.md` and a webhook file only when a custom sender is part of the example. GitHub events can target the foreman or a blueprint stage.
+The reference factory gains `automations/issue-labeled/automation.md` and `webhooks/github.yaml` with `authMode: signature` and `signatureScheme: github`. GitHub events can target the foreman or a blueprint stage.
+
+Phases 1 through 4 listen on `127.0.0.1` only. Phase 5 publishes an ingress address for `POST /webhooks/{name}`. That route authenticates the sender with the webhook secret. The other routes keep bearer or service-credential auth.
 
 ## API
 
 | operationId | Method and path | Effect |
 | --- | --- | --- |
-| `ingestWebhook` | `POST /webhooks/{name}` | Authenticates the delivery, stores the delivery id, and opens a run when an automation filter matches. |
+| `ingestWebhook` | `POST /webhooks/{name}` | Checks the webhook auth, stores the delivery id, and calls `createRun` when an automation filter matches. |
 
-The scheduler does not have its own operation. When a cron fires, serve calls the same run creation path as `createRun`, with the automation body as the prompt.
+The scheduler has no operation of its own. It is an HTTP client of `createRun`.
 
 ## Rules
 
@@ -36,7 +38,7 @@ Webhook `authMode` is `token`, `url-token`, or `signature`. `secretName` names t
 
 ## Done when
 
-- A GitHub `issue_labeled` fixture that matches the filter creates one run at the automation's worker or stage, and the automation prompt is on that packet.
+- A GitHub `issue_labeled` delivery posted to `ingestWebhook` for `webhooks/github.yaml`, with a valid signature and a matching filter, creates one run at the automation's worker or stage, and the automation prompt is on that packet.
 - The same delivery id posted twice creates one run and two `webhook_deliveries` attempts, with the second marked as a duplicate.
 - A cron due in UTC creates a run without an external caller.
 - A signature webhook with the wrong secret returns 401 and writes no run.

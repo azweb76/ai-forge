@@ -6,7 +6,7 @@ Spec: §5.1 `cloudProviders` and `integrations`, §5.5 for macOS, Windows, and `
 
 ## What lands
 
-- A macOS runner and a Windows runner that can `registerRunner` and `claimSession`. The session response carries `platform.os` and, for macOS, `platform.mac.version`. The runner refuses a session whose OS it did not advertise.
+- A macOS runner and a Windows runner that can `registerRunner` and `claimSession` (`POST /sessions/claim`). The session response carries `platform.os` and, for macOS, `platform.mac.version`. The runner refuses a session whose OS it did not advertise.
 - `computerUse: true` is honored by a runner that registered the capability. A runner that did not returns a provider error and leaves the stage unsubmitted.
 - `cloudProviders.gcp` and `cloudProviders.aws` are passed on the session. The runner assumes the workload identity or role for the duration of the container. The factory file holds project numbers, pool ids, and role ARNs. It does not hold keys.
 - Automation providers other than GitHub and `schedule` dispatch through `createRun` when the factory lists them under `integrations` and an automation trigger names them. Slack, Linear, and Jira are the first of these.

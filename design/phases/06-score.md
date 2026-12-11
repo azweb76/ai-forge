@@ -16,7 +16,7 @@ Spec: §5.7.
 | --- | --- | --- |
 | `scoreRun` | `POST /runs/{runId}/scores` | Selects scorers for the finished visit or the finished task, applies `samplingRate`, and stores each label. |
 
-The scorer session uses `registerRunner`, `claimSession`, and `submitSessionResult`. The scorer's model and runner come from `scorerDefaults`, then the scorer file. They do not inherit `workerDefaults.model`.
+After `submitStageResult` or `submitSessionResult` stores a visit, the server's scorer client calls `scoreRun` on `FORGE_API` with the service credential. The scorer session then uses `registerRunner`, `claimSession`, and `submitSessionResult`. The scorer's model and runner come from `scorerDefaults`, then the scorer file. They do not inherit `workerDefaults.model`.
 
 ## Rules
 

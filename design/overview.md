@@ -20,9 +20,9 @@ The backend language is Rust. The console is TypeScript, installed with pnpm, an
 
 ## Control plane
 
-`forge serve` is the only process that opens `forge.sqlite` or advances a run. It listens on `FORGE_API`, default `http://127.0.0.1:8740`. `FORGE_DB` overrides the database path. A second serve process against the same file is refused.
+`forge serve` is the only process that opens `forge.sqlite` or advances a run. It listens on `127.0.0.1:8740` through phase 4. `FORGE_API` is that base URL. `FORGE_DB` overrides the database path. `FORGE_FACTORY` is the one factory tree this process reads and writes. A second serve process against the same file is refused. A second factory is a second serve.
 
-Clients do not spawn the agent and do not write the database. `forge-runner` claims a session, runs the agent inside the sandbox, and posts `result.json`, the exit code, and the log. The server checks that `next` is a legal blueprint edge, then stores the visit.
+Clients do not open the database. The server does not spawn the agent. In phase 2, `forge agent` runs the command on the host and calls `submitStageResult`. From phase 3, `forge-runner` claims a session, runs the agent inside the sandbox, and calls `submitSessionResult`. The server checks that `next` is a legal blueprint edge, then stores the visit. The scheduler and the scorer call `createRun` and `scoreRun` on `FORGE_API` with a service credential.
 
 A runner on this machine and a runner on another machine use the same routes. Each presents a bearer token. The token's environment-variable name is a row. The secret value stays in the environment and is copied into a session response only for that claim.
 
@@ -44,10 +44,15 @@ The document lists every operation from the first serve. An operation whose phas
 | `listRuns` | `GET /runs` | 2 |
 | `createRun` | `POST /runs` | 2 |
 | `getRun` | `GET /runs/{runId}` | 2 |
+| `submitStageResult` | `POST /runs/{runId}/results` | 2 |
 | `answerGate` | `POST /runs/{runId}/gates` | 2 |
 | `registerRunner` | `POST /runners/register` | 3 |
-| `claimSession` | `GET /sessions/next` | 3 |
+| `listRunners` | `GET /runners` | 3 |
+| `claimSession` | `POST /sessions/claim` | 3 |
+| `heartbeatRunner` | `POST /sessions/{sessionId}/heartbeat` | 3 |
 | `submitSessionResult` | `POST /sessions/{sessionId}/result` | 3 |
+| `putExecutor` | `PUT /executor` | 4 |
+| `putRunnerEndpoint` | `PUT /runner-endpoints/{name}` | 4 |
 | `ingestWebhook` | `POST /webhooks/{name}` | 5 |
 | `scoreRun` | `POST /runs/{runId}/scores` | 6 |
 | `createBenchmarkTrial` | `POST /benchmarks/{suite}/trials` | 7 |
@@ -85,4 +90,4 @@ Migrations live in `crates/forge-core`. The runner still receives a packet file 
 
 `examples/spec-driven` is a valid v0.1 factory. Intake and handoff stay on the foreman. Spec, plan, implement, and audit are child sessions. A person freezes the spec at the gate. Audit can return to implement, return to spec, or continue to handoff.
 
-Phase 2 adds the blueprint and workers. Phase 3 adds `runners/linux.yaml`. Phases 5 through 7 add the automation, scorer, and benchmark files.
+Phase 2 adds the blueprint and workers and does not set `runner`. Phase 3 adds `runners/linux.yaml` and `workerDefaults.runner`. Phases 5 through 7 add the automation, webhook, scorer, and benchmark files.
