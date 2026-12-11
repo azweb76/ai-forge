@@ -22,11 +22,11 @@ The backend language is Rust. The console is TypeScript, installed with pnpm, an
 
 ## Control plane
 
-`forge serve` is the only process that opens `forge.sqlite` or advances a run. `FORGE_API` is its base URL. `FORGE_DB` overrides the database path. `FORGE_FACTORY` is the one factory tree this process reads and writes. A second serve process against the same database is refused by an exclusive lock on `forge.sqlite`. A second factory is a second serve.
+`forge serve` is the only process that opens `forge.sqlite` or advances a run. `FORGE_API` is its base URL. `FORGE_DB` overrides the database path. `FORGE_FACTORY` is the one factory tree this process reads and writes. A second serve process against the same database is refused by an exclusive lock on `forge.sqlite`. A second factory is a second serve. Runners scale out; `forge serve` does not. On Kubernetes it runs as a single replica.
 
 `FORGE_LISTEN` sets the bind address. The default is `127.0.0.1:8740`. A non-loopback address requires `FORGE_TLS_CERT` and `FORGE_TLS_KEY`, and `forge serve` refuses to start without them. Phase 3 is the first phase that needs a non-loopback address, because a runner on another machine must reach the API.
 
-Clients do not open the database. The server does not spawn the agent. Every stage runs as a session that a runner claims, from phase 2 on. In phase 2 the only runner is `forge agent`, a host runner on the same machine. Phase 3 adds container sandboxes and runners on other machines. The scheduler and the scorer call `createRun` and `scoreRun` on `FORGE_API` with a service credential.
+Clients do not open the database. The server does not spawn the agent. Every stage runs as a session that a runner claims, from phase 2 on. In phase 2 the only runner is `forge agent`, a host runner on the same machine. Phase 3 adds container sandboxes and runners on other machines. Phase 9 adds runner pods on Kubernetes, started by a controller in the cluster. The scheduler and the scorer call `createRun` and `scoreRun` on `FORGE_API` with a service credential.
 
 ## Authentication
 
@@ -35,10 +35,10 @@ Every route requires a credential except `GET /openapi.json`, `GET /docs`, and `
 | Credential | Held by | Allows |
 | --- | --- | --- |
 | Operator token | CLI, console | Every operation except runner and webhook routes. |
-| Runner token | `forge-runner`, `forge agent` | `registerRunner`, `claimSession`, `heartbeatSession`, `appendSessionLog`, `submitSessionResult`, limited to the runner names the token is bound to. |
+| Runner token | `forge-runner`, `forge agent`, `forge-k8s` | `registerRunner`, `claimSession`, `heartbeatSession`, `appendSessionLog`, `submitSessionResult`, and from phase 9 `listReadySessions` and `getRunnerEndpoint`, limited to the runner names the token is bound to. |
 | Service credential | Scheduler, scorer client inside `forge serve` | `createRun`, `scoreRun`. |
 
-Tokens are bearer tokens. The server stores a hash and the environment-variable name, never the value. `forge serve` prints a one-time operator token and a host runner token on first start. Tokens for other runner names come from `putRunnerEndpoint`.
+Tokens are bearer tokens. The server stores a hash and the environment-variable name, never the value. `forge serve` prints a one-time operator token and a host runner token on first start. Tokens for other runner names come from `putRunnerEndpoint`. A runner reads its token from an environment variable or, from phase 9, from a file named by `--token-file` or `FORGE_RUNNER_TOKEN_FILE`.
 
 The console is served from the same origin as the API. State-changing requests require the operator token in a header (not a cookie) and a matching `Origin`. Requests whose `Host` is not the configured host are refused, which blocks DNS rebinding against a loopback bind.
 
@@ -77,6 +77,8 @@ Errors use `application/problem+json` (RFC 9457) with `type`, `title`, `status`,
 | `ingestProviderEvent` | `POST /providers/{provider}/events` | 5 |
 | `scoreRun` | `POST /runs/{runId}/scores` | 6 |
 | `createBenchmarkTrial` | `POST /benchmarks/{suite}/trials` | 7 |
+| `listReadySessions` | `GET /sessions/ready` | 9 |
+| `getRunnerEndpoint` | `GET /runner-endpoints/{name}` | 9 |
 
 ## Persistence
 
@@ -88,9 +90,9 @@ SQLite is the runtime record. The Open Factory Spec stays the files in the repo.
 | `factory_snapshots` | Content hash and the parsed tree a run was created from | 2 |
 | `stage_visits` | Stage, worker, runner, packet, outputs, routing decision, attempt count | 2 |
 | `gates` | Visit, gate name, the person's answer, who answered, when | 2 |
-| `sessions` | Session id, kind (stage, routing, scorer), runner, lease id, preparing / running / finished / failed | 2 |
+| `sessions` | Session id, kind (stage, routing, scorer), runner, lease id, preparing / running / finished / failed, and from phase 9 the placement (namespace, pod, node, image digest) | 2 |
 | `session_logs` | Session id, sequence number, redacted log chunk | 2 |
-| `runner_endpoints` | Runner name, advertised capabilities, token hash, token env name | 2 |
+| `runner_endpoints` | Runner name, advertised capabilities, token hash, token env name, and from phase 9 the `kubernetes` pool settings | 2 |
 | `executors` | Agent argv per harness type, plus `default` for the `model` shorthand | 2 |
 | `webhook_deliveries` | Webhook or provider name, delivery id, duplicate flag, run id | 5 |
 | `scores` | Scorer name, label, numeric score, visit or run id | 6 |

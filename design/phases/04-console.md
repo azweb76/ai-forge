@@ -25,7 +25,7 @@ The blueprint screen edits stages, edges, and gates, and writes `blueprint` in `
 
 Forms cover workers, skills, runners, automations, webhooks, scorers, and benchmarks. Each spec save is one `putFactoryResource` call with the resource's `ETag` in `If-Match`. When the file changed since it was read, for example in an editor, the server returns 412 and the form shows the newer version. Otherwise the server validates the whole tree with the new file in place before writing it. When the result has errors, the server rejects the write, the previous file stays in place, and the diagnostics stay on the form. The write is atomic: a temporary file, then a rename.
 
-Placement uses `putRunnerEndpoint` for the token env name and the runner names a token may claim, and `putExecutor` for the argv of one harness type. Secret values are not submitted. The console shows git status for `FORGE_FACTORY` and does not commit.
+Placement uses `putRunnerEndpoint` for the token env name, the runner names a token may claim, and, once [phase 9](09-kubernetes.md) lands, the Kubernetes pool settings, and `putExecutor` for the argv of one harness type. Secret values are not submitted. The console shows git status for `FORGE_FACTORY` and does not commit.
 
 Runs already in progress keep their snapshot, so a save changes only runs created after it.
 

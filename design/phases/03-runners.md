@@ -19,7 +19,7 @@ Apart from `putRunnerEndpoint`, the operations are the ones phase 2 added. This 
 2. `claimSession` gives the session to one runner that advertised that runner name, and whose token is bound to it, and starts the lease. Two runners can race for a session, and exactly one gets the lease.
 3. On the host, the runner prepares each repository at the given revision and pulls `platform.linux.dockerImage`. It records the image digest on the session. Registry credentials use `registryCredentialSecretName` from the environment. That value is not written to the packet or to SQLite.
 4. The runner starts the container with `vcpus` and `memoryGb`, writes the session's secrets to a tmpfs mount, runs `setupCommands` as one `bash -e` script, then the agent argv. `FORGE_PACKET`, `FORGE_RESULT`, `FORGE_WORKSPACE`, `FORGE_STAGE`, `FORGE_WORKER`, `FORGE_MODEL`, and `FORGE_RUNNER` are set inside the container.
-5. While the agent runs, the runner sends log chunks with `appendSessionLog` and heartbeats with `heartbeatSession`. The container has no route to `FORGE_API`.
+5. While the agent runs, the runner sends log chunks with `appendSessionLog` and heartbeats with `heartbeatSession`. The container has no route to `FORGE_API`. Kubernetes pods, in [phase 9](09-kubernetes.md), keep the token out of the agent container instead, because network policy there covers the whole pod.
 6. The runner calls `submitSessionResult` with its `leaseId` and removes the container.
 7. A failed setup, a non-zero exit, a missed heartbeat, or a missing `result.json` fails the attempt, as in phase 2.
 
