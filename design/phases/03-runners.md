@@ -1,44 +1,37 @@
 # Phase 3 — Runners
 
-Place each stage on the runner the factory names. The runner can be this machine or another machine. Both are `forge-runner` clients of the same API.
+Place each stage on the runner the factory names, inside a container. The runner can be this machine or another machine. Both are `forge-runner` clients of the same API that `forge agent` used in phase 2.
 
 Spec: §5.5. Linux is executed. macOS, Windows, and `capabilities.computerUse` still validate, and the runner refuses those sessions.
 
 ## What lands
 
-- `crates/forge-runner`.
+- `crates/forge-runner`, with `provider: docker`.
 - `examples/spec-driven/runners/linux.yaml` with `platform.linux.dockerImage`, `instanceShape`, and `setupCommands`, and `workerDefaults.runner` set to that file. Phase 2 left `runner` unset.
-- Tables `sessions` and `runner_endpoints`.
-- OperationIds `registerRunner`, `listRunners`, `claimSession`, `heartbeatRunner`, and `submitSessionResult`.
+- TLS for a non-loopback `FORGE_LISTEN`. A remote runner needs it.
+- Runner tokens bound to runner names, created with `putRunnerEndpoint` (`PUT /runner-endpoints/{name}`) and the CLI command `forge runner token <name>`.
 
-## API
-
-| operationId | Method and path | Caller | Effect |
-| --- | --- | --- | --- |
-| `registerRunner` | `POST /runners/register` | forge-runner | Records the machine, the runner names it can host, and the token env name. |
-| `listRunners` | `GET /runners` | CLI, console | Registered machines, advertised names, lease state, and the last session. |
-| `claimSession` | `POST /sessions/claim` | forge-runner | Claims one ready session and returns a lease, the packet, repo URL and revision, argv, sandbox spec, and session secrets. |
-| `heartbeatRunner` | `POST /sessions/{sessionId}/heartbeat` | forge-runner | Extends the lease. A missed heartbeat returns the session to ready. |
-| `submitSessionResult` | `POST /sessions/{sessionId}/result` | forge-runner | Stores `result.json`, the exit code, and the log in the same visit columns as `submitStageResult`. The server checks `next`. |
-
-The runner authenticates with a bearer token. Registration stores the environment variable name. The value is read from the environment when the session is built.
+Apart from `putRunnerEndpoint`, the operations are the ones phase 2 added. This phase adds placement, containers, and remote runners.
 
 ## Session
 
-1. The server resolves `workerDefaults.runner`, then the worker override. An omitted runner or `null` inherits. A stage with no resolved runner is claimed by a runner that registered `provider: host`.
-2. `claimSession` gives the session to one runner that advertised that runner name and starts the lease.
-3. On the host, the runner clones the repo at the given revision and pulls `platform.linux.dockerImage`. Registry credentials use `registryCredentialSecretName` from the environment. That value is not written to the packet or to SQLite.
-4. The runner starts the container with `vcpus` and `memoryGb`, runs `setupCommands`, then the agent argv. `FORGE_PACKET`, `FORGE_RESULT`, `FORGE_REPO`, `FORGE_STAGE`, `FORGE_WORKER`, `FORGE_MODEL`, and `FORGE_RUNNER` are set inside the container.
-5. The runner process on the host calls `submitSessionResult` and removes the container. The container has no route to `FORGE_API`.
-6. The server writes the stage visit. A failed setup, a non-zero exit, a missed heartbeat, or a missing `result.json` leaves the stage unsubmitted. Another claim can retry it.
+1. The server resolves `workerDefaults.runner`, then the worker override. An omitted runner or `null` inherits. A stage with no resolved runner is claimed by a `provider: host` runner, as in phase 2.
+2. `claimSession` gives the session to one runner that advertised that runner name, and whose token is bound to it, and starts the lease. Two runners can race for a session, and exactly one gets the lease.
+3. On the host, the runner prepares each repository at the given revision and pulls `platform.linux.dockerImage`. It records the image digest on the session. Registry credentials use `registryCredentialSecretName` from the environment. That value is not written to the packet or to SQLite.
+4. The runner starts the container with `vcpus` and `memoryGb`, writes the session's secrets to a tmpfs mount, runs `setupCommands` as one `bash -e` script, then the agent argv. `FORGE_PACKET`, `FORGE_RESULT`, `FORGE_WORKSPACE`, `FORGE_STAGE`, `FORGE_WORKER`, `FORGE_MODEL`, and `FORGE_RUNNER` are set inside the container.
+5. While the agent runs, the runner sends log chunks with `appendSessionLog` and heartbeats with `heartbeatSession`. The container has no route to `FORGE_API`.
+6. The runner calls `submitSessionResult` with its `leaseId` and removes the container.
+7. A failed setup, a non-zero exit, a missed heartbeat, or a missing `result.json` fails the attempt, as in phase 2.
 
-`networkPolicy: {}` on the resolved worker denies all non-platform egress from the container. The host runner still reaches the API.
+`networkPolicy` on the resolved worker is enforced at the container's network. `{}` denies all non-platform egress. `allowedHosts` and `deniedHosts` follow [spec-gaps.md](../spec-gaps.md). The runner on the host still reaches the API.
 
 Each stage gets a fresh container. Inline versus child still describes the packet, not a shared process.
 
 ## Done when
 
-- A runner on this machine and a runner reached through `FORGE_API` both complete an implement stage for `examples/spec-driven`.
-- `sessions` shows preparing, running, and finished for that visit.
+- A runner on this machine and a runner on another machine, reaching `FORGE_API` over TLS, both complete an implement stage for `examples/spec-driven`.
+- `sessions` shows preparing, running, and finished for that visit, and `getSessionLog` shows log lines while the stage is running.
 - A macOS runner file still passes `validateFactory`, and `claimSession` for it returns a provider error rather than starting a container.
-- Two runners registered for the same name: one `claimSession` wins the lease. A missed `heartbeatRunner` returns that session to ready for the other runner.
+- Two runners registered for the same name: one `claimSession` wins the lease. A missed `heartbeatSession` returns that session to ready for the other runner, and a late `submitSessionResult` from the first runner gets 409.
+- A runner token bound to `linux` cannot claim a session for another runner name.
+- A worker with `networkPolicy: {}` cannot reach the internet from its container.

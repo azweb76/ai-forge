@@ -2,6 +2,8 @@
 
 Forge Factory implements [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec) v0.1 (`a2e08ab`). The factory files in a repo are the definition. `forge serve` is the control plane. Runtime records live in SQLite. The CLI, the console, and runners call one HTTP API.
 
+Where the spec is silent or ambiguous, Forge's interpretation is recorded in [spec-gaps.md](spec-gaps.md). The threat model and the rules for credentials and untrusted input are in [security.md](security.md).
+
 ## Repository
 
 One Cargo workspace, plus the console and the OpenAPI document.
@@ -20,21 +22,37 @@ The backend language is Rust. The console is TypeScript, installed with pnpm, an
 
 ## Control plane
 
-`forge serve` is the only process that opens `forge.sqlite` or advances a run. It listens on `127.0.0.1:8740` through phase 4. `FORGE_API` is that base URL. `FORGE_DB` overrides the database path. `FORGE_FACTORY` is the one factory tree this process reads and writes. A second serve process against the same file is refused. A second factory is a second serve.
+`forge serve` is the only process that opens `forge.sqlite` or advances a run. `FORGE_API` is its base URL. `FORGE_DB` overrides the database path. `FORGE_FACTORY` is the one factory tree this process reads and writes. A second serve process against the same database is refused by an exclusive lock on `forge.sqlite`. A second factory is a second serve.
 
-Clients do not open the database. The server does not spawn the agent. In phase 2, `forge agent` runs the command on the host and calls `submitStageResult`. From phase 3, `forge-runner` claims a session, runs the agent inside the sandbox, and calls `submitSessionResult`. The server checks that `next` is a legal blueprint edge, then stores the visit. The scheduler and the scorer call `createRun` and `scoreRun` on `FORGE_API` with a service credential.
+`FORGE_LISTEN` sets the bind address. The default is `127.0.0.1:8740`. A non-loopback address requires `FORGE_TLS_CERT` and `FORGE_TLS_KEY`, and `forge serve` refuses to start without them. Phase 3 is the first phase that needs a non-loopback address, because a runner on another machine must reach the API.
 
-A runner on this machine and a runner on another machine use the same routes. Each presents a bearer token. The token's environment-variable name is a row. The secret value stays in the environment and is copied into a session response only for that claim.
+Clients do not open the database. The server does not spawn the agent. Every stage runs as a session that a runner claims, from phase 2 on. In phase 2 the only runner is `forge agent`, a host runner on the same machine. Phase 3 adds container sandboxes and runners on other machines. The scheduler and the scorer call `createRun` and `scoreRun` on `FORGE_API` with a service credential.
+
+## Authentication
+
+Every route requires a credential except `GET /openapi.json`, `GET /docs`, and `ingestWebhook`, which authenticates the sender with the webhook secret.
+
+| Credential | Held by | Allows |
+| --- | --- | --- |
+| Operator token | CLI, console | Every operation except runner and webhook routes. |
+| Runner token | `forge-runner`, `forge agent` | `registerRunner`, `claimSession`, `heartbeatSession`, `appendSessionLog`, `submitSessionResult`, limited to the runner names the token is bound to. |
+| Service credential | Scheduler, scorer client inside `forge serve` | `createRun`, `scoreRun`. |
+
+Tokens are bearer tokens. The server stores a hash and the environment-variable name, never the value. `forge serve` prints a one-time operator token and a host runner token on first start. Tokens for other runner names come from `putRunnerEndpoint`.
+
+The console is served from the same origin as the API. State-changing requests require the operator token in a header (not a cookie) and a matching `Origin`. Requests whose `Host` is not the configured host are refused, which blocks DNS rebinding against a loopback bind.
 
 ## API contract
 
-`openapi/forge.openapi.yaml` sets `openapi: 3.2.1`. That is the OpenAPI release published on 10 September 2026.
+`openapi/forge.openapi.yaml` sets `openapi: 3.2.1`.
 
-`forge serve` publishes the document at `GET /openapi.json` and Swagger UI at `GET /docs`. Swagger UI is version 5.32 or newer, which can render an OpenAPI 3.2 document.
+`forge serve` publishes the document at `GET /openapi.json` and Swagger UI at `GET /docs`. Swagger UI is version 5.32 or newer, which can render an OpenAPI 3.2 document. Phase 1 confirms that the Rust and TypeScript client generators accept the document. If one does not, the build emits a 3.1-compatible copy for that generator.
 
 Every operation has an `operationId`. Ids are unique, case-sensitive, and camelCase. A build fails when an operation omits the id or when two operations share one. Handlers are registered by `operationId`. Generated clients for the CLI, the console, and `forge-runner` come from this file. Links inside the document point at other operations by `operationId`.
 
 The document lists every operation from the first serve. An operation whose phase has not landed returns 501 and echoes the `operationId`.
+
+Errors use `application/problem+json` (RFC 9457) with `type`, `title`, `status`, `detail`, and, for validation errors, a `diagnostics` array. A stale lease or an `If-Match` mismatch returns 409 or 412.
 
 | operationId | Method and path | Phase |
 | --- | --- | --- |
@@ -44,16 +62,19 @@ The document lists every operation from the first serve. An operation whose phas
 | `listRuns` | `GET /runs` | 2 |
 | `createRun` | `POST /runs` | 2 |
 | `getRun` | `GET /runs/{runId}` | 2 |
-| `submitStageResult` | `POST /runs/{runId}/results` | 2 |
-| `answerGate` | `POST /runs/{runId}/gates` | 2 |
-| `registerRunner` | `POST /runners/register` | 3 |
-| `listRunners` | `GET /runners` | 3 |
-| `claimSession` | `POST /sessions/claim` | 3 |
-| `heartbeatRunner` | `POST /sessions/{sessionId}/heartbeat` | 3 |
-| `submitSessionResult` | `POST /sessions/{sessionId}/result` | 3 |
-| `putExecutor` | `PUT /executor` | 4 |
-| `putRunnerEndpoint` | `PUT /runner-endpoints/{name}` | 4 |
+| `cancelRun` | `POST /runs/{runId}/cancel` | 2 |
+| `answerGate` | `POST /runs/{runId}/gates/{gate}` | 2 |
+| `registerRunner` | `POST /runners/register` | 2 |
+| `listRunners` | `GET /runners` | 2 |
+| `claimSession` | `POST /sessions/claim` | 2 |
+| `heartbeatSession` | `POST /sessions/{sessionId}/heartbeat` | 2 |
+| `appendSessionLog` | `POST /sessions/{sessionId}/log` | 2 |
+| `getSessionLog` | `GET /sessions/{sessionId}/log` | 2 |
+| `submitSessionResult` | `POST /sessions/{sessionId}/result` | 2 |
+| `putExecutor` | `PUT /executors/{harness}` | 4 |
+| `putRunnerEndpoint` | `PUT /runner-endpoints/{name}` | 3 |
 | `ingestWebhook` | `POST /webhooks/{name}` | 5 |
+| `ingestProviderEvent` | `POST /providers/{provider}/events` | 5 |
 | `scoreRun` | `POST /runs/{runId}/scores` | 6 |
 | `createBenchmarkTrial` | `POST /benchmarks/{suite}/trials` | 7 |
 
@@ -63,27 +84,37 @@ SQLite is the runtime record. The Open Factory Spec stays the files in the repo.
 
 | Table | Contents | Phase |
 | --- | --- | --- |
-| `runs` | Intent, factory path, status, timestamps | 2 |
-| `stage_visits` | Stage, worker, runner, packet, outputs, chosen edge, log | 2 |
-| `gates` | Gate name, the person's answer, when it was recorded | 2 |
-| `sessions` | Session id, runner, preparing / running / finished | 3 |
-| `runner_endpoints` | Runner name, advertised capabilities, token env name | 3 |
-| `executor` | Agent argv for this control plane | 2 |
-| `webhook_deliveries` | Webhook name and delivery id | 5 |
-| `scores` | Scorer name, label, numeric score, run id | 6 |
-| `benchmark_trials` | Suite, task slug, configuration, result, pinned SHA | 7 |
+| `runs` | Intent, factory revision, status, budget counters, timestamps | 2 |
+| `factory_snapshots` | Content hash and the parsed tree a run was created from | 2 |
+| `stage_visits` | Stage, worker, runner, packet, outputs, routing decision, attempt count | 2 |
+| `gates` | Visit, gate name, the person's answer, who answered, when | 2 |
+| `sessions` | Session id, kind (stage, routing, scorer), runner, lease id, preparing / running / finished / failed | 2 |
+| `session_logs` | Session id, sequence number, redacted log chunk | 2 |
+| `runner_endpoints` | Runner name, advertised capabilities, token hash, token env name | 2 |
+| `executors` | Agent argv per harness type, plus `default` for the `model` shorthand | 2 |
+| `webhook_deliveries` | Webhook or provider name, delivery id, duplicate flag, run id | 5 |
+| `scores` | Scorer name, label, numeric score, visit or run id | 6 |
+| `benchmark_trials` | Suite, task slug, configuration, run id, pinned SHAs, factory revision, executor argv, image digest, correctness result | 7 |
 
-Migrations live in `crates/forge-core`. The runner still receives a packet file in its workspace. After the session, the server copies the result and the log into SQLite.
+Migrations live in `crates/forge-core`. The runner receives a packet file in its workspace. Log chunks arrive during the session through `appendSessionLog`. After the session, the server copies the result into SQLite.
+
+## Runs
+
+A run has one status: `running`, `gated`, `done`, `failed`, or `cancelled`. `cancelRun` moves a run to `cancelled` and revokes its open leases.
+
+`createRun` validates `FORGE_FACTORY`, stores a snapshot of the parsed tree, and records the git commit and a content hash. The run reads only its snapshot. A later edit to the factory files does not change a run already in progress.
+
+Each run has a budget, set under `x-forge.budget` in `factory.yaml`: `maxStageVisits` (default 25), `maxAttemptsPerVisit` (default 3), and `maxWallClockMinutes` (default 240). A visit that fails `maxAttemptsPerVisit` times, or a run that passes a limit, moves the run to `failed` with the reason.
 
 ## Factory rules that every phase keeps
 
-- `schemaVersion` is `0.1`. Unknown keys are rejected. Extension keys use an `x-` prefix. Forge placement and the executor live under `x-forge` only when a value must sit in the factory file. Machine URLs and argv live in SQLite.
+- `schemaVersion` is `0.1`. Unknown keys are rejected. Extension keys use an `x-` prefix. Forge settings that must sit in a factory file live under `x-forge`. Machine URLs, token env names, and argv live in SQLite.
 - Identity for workers, automations, runners, and webhooks comes from the path. Scorer and benchmark display names come from the `name` field. Benchmark task slugs are the filename.
-- Symlinks are not followed. YAML duplicate keys are rejected. Markdown frontmatter is a mapping. The body is raw text.
+- Symlinks are not followed. YAML duplicate keys are rejected. Mapping key order is preserved, because the spec orders stages and gates by key order. Markdown frontmatter is a mapping. The body is raw text.
 - Exactly one worker has `workerRole: foreman`. `spawnableBy` is absent when a blueprint is present.
 - `workerDefaults` declares exactly one of `model` or `harness`. Omitted nullable fields inherit. A declared `secrets` list or `mcpServers` map replaces the parent. An automation's `requiredRepos` are added to the worker's list.
-- Secret values never appear in factory files or in SQLite. The files and the `executor` row store names.
-- The worker judges a `when` sentence. The server accepts `next` only when that stage is an outgoing edge.
+- Secret values never appear in factory files, SQLite, packets, or stored logs. The files and the `executors` rows store names.
+- The scope's worker judges `when` sentences, as spec §5.3 says. The server accepts `next` only when that stage is an outgoing edge of the scope.
 - A person answers gates and merges pull requests. Handoff records the pull request URL.
 
 ## Reference factory
