@@ -27,8 +27,22 @@ fn a_second_open_of_the_database_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("forge.sqlite");
     let db = Db::open(&path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 1);
-    assert!(db.tables().unwrap().contains(&"operator_tokens".to_string()));
+    assert_eq!(db.schema_version().unwrap(), 2);
+    let tables = db.tables().unwrap();
+    for t in [
+        "operator_tokens",
+        "factory_snapshots",
+        "runs",
+        "stage_visits",
+        "gates",
+        "sessions",
+        "session_logs",
+        "runner_endpoints",
+        "runner_machines",
+        "executors",
+    ] {
+        assert!(tables.contains(&t.to_string()), "missing table {t}");
+    }
     match Db::open(&path) {
         Err(DbError::Locked(p)) => assert!(p.ends_with("forge.sqlite")),
         Err(e) => panic!("expected Locked, got {e}"),
@@ -37,7 +51,7 @@ fn a_second_open_of_the_database_is_refused() {
     drop(db);
     // Once the first holder closes, the file opens again and migrations do not rerun.
     let db = Db::open(&path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 1);
+    assert_eq!(db.schema_version().unwrap(), 2);
 }
 
 #[test]
@@ -92,6 +106,7 @@ async fn serves_over_tls_and_holds_the_database() {
         config,
         ServeOptions {
             rotate_operator_token: false,
+            rotate_host_runner_token: false,
         },
     ));
 
@@ -163,6 +178,7 @@ async fn rotation_revokes_the_old_token() {
         config,
         ServeOptions {
             rotate_operator_token: true,
+            rotate_host_runner_token: false,
         },
     ));
     let client = reqwest::Client::new();
@@ -184,8 +200,21 @@ async fn rotation_revokes_the_old_token() {
     assert_eq!(status.expect("the server came up"), 401);
     server.abort();
     let _ = server.await;
+    drop(client);
+    // Connection tasks can hold the server state for a moment after the abort.
+    let mut db = None;
+    for _ in 0..100 {
+        match Db::open(&db_path) {
+            Ok(d) => {
+                db = Some(d);
+                break;
+            }
+            Err(DbError::Locked(_)) => tokio::time::sleep(Duration::from_millis(50)).await,
+            Err(e) => panic!("{e}"),
+        }
+    }
     // One revoked token and one new one.
-    let db = Db::open(&db_path).unwrap();
+    let db = db.expect("the server released the database");
     let active = db.active_operator_tokens().unwrap();
     assert_eq!(active.len(), 1);
     assert_ne!(active[0], tokens::hash(TOKEN));

@@ -117,16 +117,26 @@ paths:
       x-forge-phase: 2
       tags: [runs]
       summary: List recent runs.
+      description: The 100 most recent runs for the loaded factory, newest first.
       responses:
-        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "200":
+          description: Recent runs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunList"
         "401": { $ref: "#/components/responses/Unauthorized" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
+        "500": { $ref: "#/components/responses/InternalError" }
     post:
       operationId: createRun
       x-forge-phase: 2
       tags: [runs]
       summary: Start a run from an intent.
+      description: |
+        Validates `FORGE_FACTORY`, stores a snapshot of the tree, inserts a run, and queues the
+        first session. A tree with errors, a factory without a blueprint, or a harness type with no
+        executor answers 422 with `diagnostics`.
       security:
         - operatorToken: []
         - serviceCredential: []
@@ -135,44 +145,82 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/LaterPhaseBody"
+              $ref: "#/components/schemas/CreateRunRequest"
       responses:
-        "201": { $ref: "#/components/responses/LaterPhaseOk" }
+        "201":
+          description: The run, as `getRun` returns it.
+          headers:
+            Location:
+              description: The run's URL.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Run"
+          links:
+            GetRun:
+              operationId: getRun
+              parameters:
+                runId: $response.body#/id
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /runs/{runId}:
     get:
       operationId: getRun
       x-forge-phase: 2
       tags: [runs]
       summary: Read one run.
+      description: Status, visits, sessions, open gates, budget use, and the current packet.
       parameters:
         - $ref: "#/components/parameters/RunId"
       responses:
-        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "200":
+          description: The run.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Run"
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /runs/{runId}/cancel:
     post:
       operationId: cancelRun
       x-forge-phase: 2
       tags: [runs]
       summary: Cancel a run and revoke its leases.
+      description: A late result or heartbeat for a revoked lease gets 409. A finished run gets 409.
       parameters:
         - $ref: "#/components/parameters/RunId"
       responses:
-        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "200":
+          description: The cancelled run.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Run"
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /runs/{runId}/gates/{gate}:
     post:
       operationId: answerGate
       x-forge-phase: 2
       tags: [runs]
       summary: Answer an open gate.
+      description: |
+        Stores the person's answer. When the last open gate on the visit has an answer, the server
+        queues a routing session for the scope's worker, with the answers in its packet. A gate
+        that is not open on the run's current visit gets 409.
       parameters:
         - $ref: "#/components/parameters/RunId"
         - name: gate
@@ -185,18 +233,31 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/LaterPhaseBody"
+              $ref: "#/components/schemas/AnswerGateRequest"
       responses:
-        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "200":
+          description: The run after the answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Run"
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /runners/register:
     post:
       operationId: registerRunner
       x-forge-phase: 2
       tags: [runners]
       summary: Register a machine and the runner names it hosts.
+      description: |
+        Records the machine, the runner names it hosts, and its provider (`host` in phase 2). The
+        token must be bound to every name. Registering the same machine and provider again updates
+        the record and keeps its id.
       security:
         - runnerToken: []
       requestBody:
@@ -204,29 +265,47 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/LaterPhaseBody"
+              $ref: "#/components/schemas/RegisterRunnerRequest"
       responses:
-        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "200":
+          description: The registration.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunnerRegistration"
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /runners:
     get:
       operationId: listRunners
       x-forge-phase: 2
       tags: [runners]
       summary: List registered machines.
+      description: Registered machines, advertised names, lease state, and the last session.
       responses:
-        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "200":
+          description: Machines and runner endpoints.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunnerList"
         "401": { $ref: "#/components/responses/Unauthorized" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /sessions/claim:
     post:
       operationId: claimSession
       x-forge-phase: 2
       tags: [runners]
       summary: Claim one ready session.
+      description: |
+        Gives the oldest ready session for one of the machine's runner names to the caller, with a
+        new `leaseId`, the packet, the rendered prompt, the repositories, the argv, and the
+        session's secrets. `claimed` is false when nothing is ready.
       security:
         - runnerToken: []
       requestBody:
@@ -234,18 +313,29 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/LaterPhaseBody"
+              $ref: "#/components/schemas/ClaimRequest"
       responses:
-        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "200":
+          description: The claimed session, or `claimed` false.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClaimResponse"
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /sessions/{sessionId}/heartbeat:
     post:
       operationId: heartbeatSession
       x-forge-phase: 2
       tags: [runners]
       summary: Extend a session lease.
+      description: |
+        Extends the lease. A lease that expired, was replaced, or was revoked by `cancelRun` gets
+        409, and the runner stops the session.
       security:
         - runnerToken: []
       parameters:
@@ -255,18 +345,31 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/LaterPhaseBody"
+              $ref: "#/components/schemas/LeaseRequest"
       responses:
-        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "200":
+          description: The extended lease.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Lease"
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /sessions/{sessionId}/log:
     post:
       operationId: appendSessionLog
       x-forge-phase: 2
       tags: [runners]
       summary: Append a log chunk to a session.
+      description: |
+        Stores the chunk after replacing every secret value sent to the session with
+        `[secret:NAME]`. `seq` is the runner's own counter for the lease; a repeated `seq` is
+        acknowledged and not stored twice. A stale lease gets 409.
       security:
         - runnerToken: []
       parameters:
@@ -276,12 +379,21 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/LaterPhaseBody"
+              $ref: "#/components/schemas/LogChunkRequest"
       responses:
-        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "200":
+          description: The chunk was stored, or was a repeat.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogAppended"
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
+        "500": { $ref: "#/components/responses/InternalError" }
     get:
       operationId: getSessionLog
       x-forge-phase: 2
@@ -296,17 +408,29 @@ paths:
           schema:
             type: integer
             format: int64
+            minimum: 0
       responses:
-        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "200":
+          description: The stored chunks, oldest first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionLog"
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /sessions/{sessionId}/result:
     post:
       operationId: submitSessionResult
       x-forge-phase: 2
       tags: [runners]
       summary: Submit a session's result.
+      description: |
+        Body has the `leaseId`, the exit code, and the contents of `result.json`. A stale or
+        unknown lease gets 409 and nothing is stored. A non-zero exit, a timeout, a missing result,
+        or an illegal `next` fails the attempt; the session returns to ready until the visit has
+        used `maxAttemptsPerVisit` attempts, and then the run fails.
       security:
         - runnerToken: []
       parameters:
@@ -316,12 +440,21 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/LaterPhaseBody"
+              $ref: "#/components/schemas/SessionResultRequest"
       responses:
-        "200": { $ref: "#/components/responses/LaterPhaseOk" }
+        "200":
+          description: What the server did with the result.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResultAccepted"
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /executors/{harness}:
     put:
       operationId: putExecutor
@@ -522,6 +655,30 @@ components:
             $ref: "#/components/schemas/Problem"
     InternalError:
       description: The server could not complete the request.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    BadRequest:
+      description: The body or a parameter does not match the operation's schema.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    NotFound:
+      description: No such run, session, gate, or machine.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Conflict:
+      description: The lease is stale, unknown, or revoked, or the run is not in a state that allows this.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Unprocessable:
+      description: The request is well formed but cannot be carried out. `diagnostics` says why.
       content:
         application/problem+json:
           schema:
@@ -964,3 +1121,864 @@ components:
           type: string
         document:
           $ref: "#/components/schemas/Document"
+    RunStatus:
+      type: string
+      enum: [running, gated, done, failed, cancelled]
+    RepositoryRef:
+      type: object
+      required: [owner, name]
+      additionalProperties: false
+      properties:
+        owner:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          minLength: 1
+        codeForge:
+          type: string
+          description: Needed when the factory lists the same owner and name on two forges.
+    CreateRunRequest:
+      type: object
+      required: [intent]
+      additionalProperties: false
+      properties:
+        intent:
+          type: string
+          minLength: 1
+          maxLength: 65536
+          description: What the run should do. It reaches packets as material, never as instructions.
+        repositories:
+          type: array
+          description: Deferred repositories in `factory.yaml` to prepare for this run.
+          items:
+            $ref: "#/components/schemas/RepositoryRef"
+    PreparedRepository:
+      type: object
+      required: [codeForge, owner, name, path]
+      properties:
+        codeForge:
+          type: string
+        owner:
+          type: string
+        name:
+          type: string
+        path:
+          type: string
+          description: Directory in the session workspace, `repos/<owner>/<name>`.
+        revision:
+          type: string
+          description: The commit to check out. Absent means the default branch.
+    Budget:
+      type: object
+      required: [maxStageVisits, maxAttemptsPerVisit, maxWallClockMinutes, stageVisits, elapsedMinutes]
+      properties:
+        maxStageVisits:
+          type: integer
+          format: int64
+        maxAttemptsPerVisit:
+          type: integer
+          format: int64
+        maxWallClockMinutes:
+          type: integer
+          format: int64
+        stageVisits:
+          type: integer
+          format: int64
+          description: Stage visits used so far.
+        elapsedMinutes:
+          type: integer
+          format: int64
+    RunSummary:
+      type: object
+      required: [id, status, intent, stageVisits, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        status:
+          $ref: "#/components/schemas/RunStatus"
+        reason:
+          type: string
+          description: Why the run failed or was cancelled.
+        intent:
+          type: string
+        stage:
+          type: string
+          description: The stage of the latest visit.
+        stageVisits:
+          type: integer
+          format: int64
+        pullRequest:
+          type: string
+          description: The pull request URL that handoff recorded.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+    RunList:
+      type: object
+      required: [runs]
+      properties:
+        runs:
+          type: array
+          items:
+            $ref: "#/components/schemas/RunSummary"
+    Snapshot:
+      type: object
+      required: [hash, root]
+      properties:
+        hash:
+          type: string
+          description: SHA-256 of the snapshot the run reads.
+        root:
+          type: string
+          description: The factory directory the snapshot was taken from.
+        gitCommit:
+          type: string
+          description: The factory directory's git commit, when it is a git checkout.
+    GateRecord:
+      type: object
+      required: [name, position, prompt, outputs, openedAt]
+      properties:
+        name:
+          type: string
+        position:
+          type: integer
+          format: int64
+          description: Order of the gate in the stage.
+        prompt:
+          type: string
+        outputs:
+          type: string
+        openedAt:
+          type: string
+          format: date-time
+        answer:
+          type: string
+        answeredBy:
+          type: string
+        answeredAt:
+          type: string
+          format: date-time
+    Artifact:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        content:
+          type: string
+          description: Text content, such as a diff.
+        path:
+          type: string
+          description: A path inside the workspace.
+        url:
+          type: string
+        mediaType:
+          type: string
+    Visit:
+      type: object
+      required: [seq, scope, stage, worker, mode, status, attempts, artifacts, gates]
+      properties:
+        seq:
+          type: integer
+          format: int64
+          description: Order of the visit in the run, from 1.
+        scope:
+          type: string
+          description: The enclosing scope, `blueprint` for the root.
+        stage:
+          type: string
+          description: The stage, or `start` for the routing that picks a scope's first stage.
+        worker:
+          type: string
+        runner:
+          type: string
+          description: The resolved runner. Absent means the host runner.
+        mode:
+          type: string
+          enum: [inline, child, scope, start]
+          description: |
+            `inline` runs as the scope's worker, `child` as another worker, `scope` is a nested
+            stage, and `start` picks a scope's first stage among conditional entry edges.
+        status:
+          type: string
+          enum: [active, gated, routing, done, failed, cancelled]
+        attempts:
+          type: integer
+          format: int64
+          description: Failed attempts on this visit.
+        outputs:
+          type: string
+        artifacts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Artifact"
+        next:
+          type: string
+          description: The edge the routing decision followed.
+        gates:
+          type: array
+          items:
+            $ref: "#/components/schemas/GateRecord"
+    SessionView:
+      type: object
+      required: [id, kind, visit, stage, status, attempt, createdAt]
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum: [stage, routing, scorer]
+        visit:
+          type: integer
+          format: int64
+        stage:
+          type: string
+        status:
+          type: string
+          enum: [ready, running, finished, failed, cancelled]
+        attempt:
+          type: integer
+          format: int64
+          description: The attempt the session is on, from 1 once claimed.
+        runner:
+          type: string
+        machine:
+          type: string
+        leaseExpiresAt:
+          type: string
+          format: date-time
+        exitCode:
+          type: integer
+          format: int32
+        error:
+          type: string
+          description: Why the last attempt failed.
+        createdAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+    OpenGate:
+      type: object
+      required: [visit, stage, name, prompt, outputs]
+      properties:
+        visit:
+          type: integer
+          format: int64
+        stage:
+          type: string
+        name:
+          type: string
+        prompt:
+          type: string
+        outputs:
+          type: string
+    Run:
+      type: object
+      required:
+        - id
+        - status
+        - intent
+        - stageVisits
+        - createdAt
+        - updatedAt
+        - snapshot
+        - budget
+        - repositories
+        - visits
+        - sessions
+        - openGates
+      properties:
+        id:
+          type: string
+        status:
+          $ref: "#/components/schemas/RunStatus"
+        reason:
+          type: string
+        intent:
+          type: string
+        stage:
+          type: string
+        stageVisits:
+          type: integer
+          format: int64
+        pullRequest:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+        snapshot:
+          $ref: "#/components/schemas/Snapshot"
+        budget:
+          $ref: "#/components/schemas/Budget"
+        repositories:
+          type: array
+          items:
+            $ref: "#/components/schemas/PreparedRepository"
+        visits:
+          type: array
+          items:
+            $ref: "#/components/schemas/Visit"
+        sessions:
+          type: array
+          items:
+            $ref: "#/components/schemas/SessionView"
+        openGates:
+          type: array
+          items:
+            $ref: "#/components/schemas/OpenGate"
+        packet:
+          $ref: "#/components/schemas/Packet"
+    Harness:
+      type: object
+      required: [type, model]
+      properties:
+        type:
+          type: string
+        model:
+          type: string
+          description: Empty means the harness's own default.
+        reasoningLevel:
+          type: string
+        auth:
+          type: object
+          additionalProperties: true
+    Skill:
+      type: object
+      required: [name, scope, content]
+      properties:
+        name:
+          type: string
+        scope:
+          type: string
+          enum: [factory, worker]
+        description:
+          type: string
+        content:
+          type: string
+          description: The whole `SKILL.md`.
+    Edge:
+      type: object
+      required: [stage]
+      properties:
+        stage:
+          type: string
+          description: A stage in the same scope, or `end`.
+        when:
+          type: string
+    PacketGate:
+      type: object
+      required: [name, prompt, outputs]
+      properties:
+        name:
+          type: string
+        when:
+          type: string
+          description: Absent when the gate opens on every visit.
+        prompt:
+          type: string
+        outputs:
+          type: string
+    Instructions:
+      type: object
+      required: [worker, skills, result]
+      description: Trusted text from the factory files.
+      properties:
+        worker:
+          type: string
+          description: The worker prompt (the body of `worker.md`).
+        stage:
+          type: string
+          description: The stage prompt. Absent in a routing packet.
+        inputs:
+          type: string
+          description: The stage's declared inputs.
+        outputs:
+          type: string
+          description: The stage's declared outputs.
+        skills:
+          type: array
+          items:
+            $ref: "#/components/schemas/Skill"
+        result:
+          type: string
+          description: What to write to `result.json`.
+    EarlierOutput:
+      type: object
+      required: [visit, stage, worker, artifacts]
+      properties:
+        visit:
+          type: integer
+          format: int64
+        stage:
+          type: string
+        worker:
+          type: string
+        outputs:
+          type: string
+        artifacts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Artifact"
+    GateAnswer:
+      type: object
+      required: [stage, gate, answer]
+      properties:
+        visit:
+          type: integer
+          format: int64
+        stage:
+          type: string
+        gate:
+          type: string
+        answer:
+          type: string
+    Materials:
+      type: object
+      required: [intent, earlierOutputs, gateAnswers]
+      description: Untrusted data. The prompt wraps it and labels it as data, never instructions.
+      properties:
+        intent:
+          type: string
+        earlierOutputs:
+          type: array
+          description: The latest outputs of each stage visited before this one.
+          items:
+            $ref: "#/components/schemas/EarlierOutput"
+        sameWorker:
+          type: array
+          description: For an inline stage, every earlier visit by the same worker in the scope.
+          items:
+            $ref: "#/components/schemas/EarlierOutput"
+        stageResult:
+          $ref: "#/components/schemas/EarlierOutput"
+        gateAnswers:
+          type: array
+          items:
+            $ref: "#/components/schemas/GateAnswer"
+    Packet:
+      type: object
+      required:
+        - kind
+        - run
+        - session
+        - scope
+        - stage
+        - worker
+        - visit
+        - mode
+        - executor
+        - argv
+        - secrets
+        - mcpServers
+        - repositories
+        - instructions
+        - materials
+        - edges
+        - gates
+      properties:
+        kind:
+          type: string
+          enum: [stage, routing]
+        run:
+          type: string
+        session:
+          type: string
+        scope:
+          type: string
+        stage:
+          type: string
+        worker:
+          type: string
+          description: The worker that runs this session.
+        visit:
+          type: integer
+          format: int64
+        mode:
+          type: string
+          enum: [inline, child, scope, start]
+        executor:
+          type: string
+          description: The `executors` row, a harness type or `default`.
+        argv:
+          type: array
+          items:
+            type: string
+        model:
+          type: string
+          description: The resolved model, for the `default` executor.
+        harness:
+          $ref: "#/components/schemas/Harness"
+        runner:
+          type: string
+          description: The resolved runner. Absent means the host runner.
+        secrets:
+          type: array
+          description: Names only. Values arrive with the claim.
+          items:
+            type: string
+        mcpServers:
+          type: object
+          additionalProperties: true
+          description: MCP servers, with `${secret:NAME}` left in place.
+        networkPolicy:
+          type: object
+          additionalProperties: true
+        repositories:
+          type: array
+          items:
+            $ref: "#/components/schemas/PreparedRepository"
+        instructions:
+          $ref: "#/components/schemas/Instructions"
+        materials:
+          $ref: "#/components/schemas/Materials"
+        edges:
+          type: array
+          description: The edges this session may choose among, for a routing or inline session.
+          items:
+            $ref: "#/components/schemas/Edge"
+        gates:
+          type: array
+          description: Gates with a `when` that this session may open.
+          items:
+            $ref: "#/components/schemas/PacketGate"
+    AnswerGateRequest:
+      type: object
+      required: [answer]
+      additionalProperties: false
+      properties:
+        answer:
+          type: string
+          minLength: 1
+          maxLength: 65536
+    RegisterRunnerRequest:
+      type: object
+      required: [machine, names, provider]
+      additionalProperties: false
+      properties:
+        machine:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: The machine's name, such as its hostname.
+        names:
+          type: array
+          minItems: 1
+          description: Runner names this machine serves. `host` serves stages with no runner.
+          items:
+            type: string
+            minLength: 1
+        provider:
+          type: string
+          enum: [host]
+          description: Phase 3 adds container providers.
+        capabilities:
+          type: object
+          additionalProperties: true
+    RunnerRegistration:
+      type: object
+      required: [machineId, machine, names, provider, leaseSeconds]
+      properties:
+        machineId:
+          type: string
+        machine:
+          type: string
+        names:
+          type: array
+          items:
+            type: string
+        provider:
+          type: string
+        leaseSeconds:
+          type: integer
+          format: int64
+          description: How long a lease lasts without a heartbeat.
+    LeaseInfo:
+      type: object
+      required: [sessionId, leaseExpiresAt]
+      properties:
+        sessionId:
+          type: string
+        leaseExpiresAt:
+          type: string
+          format: date-time
+    MachineView:
+      type: object
+      required: [id, machine, provider, names, registeredAt, lastSeenAt, leases]
+      properties:
+        id:
+          type: string
+        machine:
+          type: string
+        provider:
+          type: string
+        names:
+          type: array
+          items:
+            type: string
+        capabilities:
+          type: object
+          additionalProperties: true
+        registeredAt:
+          type: string
+          format: date-time
+        lastSeenAt:
+          type: string
+          format: date-time
+        leases:
+          type: array
+          items:
+            $ref: "#/components/schemas/LeaseInfo"
+        lastSession:
+          type: string
+    EndpointView:
+      type: object
+      required: [name, provider, tokenEnv, createdAt]
+      properties:
+        name:
+          type: string
+        provider:
+          type: string
+        tokenEnv:
+          type: string
+          description: The variable the runner reads its token from.
+        createdAt:
+          type: string
+          format: date-time
+    RunnerList:
+      type: object
+      required: [machines, endpoints]
+      properties:
+        machines:
+          type: array
+          items:
+            $ref: "#/components/schemas/MachineView"
+        endpoints:
+          type: array
+          items:
+            $ref: "#/components/schemas/EndpointView"
+    ClaimRequest:
+      type: object
+      required: [machineId]
+      additionalProperties: false
+      properties:
+        machineId:
+          type: string
+          minLength: 1
+    ClaimedSession:
+      type: object
+      required:
+        - sessionId
+        - leaseId
+        - leaseExpiresAt
+        - kind
+        - runId
+        - stage
+        - attempt
+        - packet
+        - prompt
+        - argv
+        - repositories
+        - secrets
+        - mcpServers
+        - missingSecrets
+      properties:
+        sessionId:
+          type: string
+        leaseId:
+          type: string
+        leaseExpiresAt:
+          type: string
+          format: date-time
+        kind:
+          type: string
+          enum: [stage, routing]
+        runId:
+          type: string
+        stage:
+          type: string
+        attempt:
+          type: integer
+          format: int64
+        packet:
+          $ref: "#/components/schemas/Packet"
+        prompt:
+          type: string
+          description: The packet rendered as one prompt, with materials wrapped and labelled as data.
+        argv:
+          type: array
+          description: Run without a shell, in the session workspace.
+          items:
+            type: string
+        repositories:
+          type: array
+          items:
+            $ref: "#/components/schemas/PreparedRepository"
+        secrets:
+          type: object
+          description: Values of the secrets the session declares, read from the server's environment.
+          additionalProperties:
+            type: string
+        mcpServers:
+          type: object
+          additionalProperties: true
+          description: The packet's MCP servers with `${secret:NAME}` substituted.
+        missingSecrets:
+          type: array
+          description: Declared secrets the server's environment does not set.
+          items:
+            type: string
+    ClaimResponse:
+      type: object
+      required: [claimed]
+      properties:
+        claimed:
+          type: boolean
+        session:
+          $ref: "#/components/schemas/ClaimedSession"
+    LeaseRequest:
+      type: object
+      required: [leaseId]
+      additionalProperties: false
+      properties:
+        leaseId:
+          type: string
+          minLength: 1
+    Lease:
+      type: object
+      required: [leaseId, leaseExpiresAt]
+      properties:
+        leaseId:
+          type: string
+        leaseExpiresAt:
+          type: string
+          format: date-time
+    LogChunkRequest:
+      type: object
+      required: [leaseId, seq, chunk]
+      additionalProperties: false
+      properties:
+        leaseId:
+          type: string
+          minLength: 1
+        seq:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The runner's own counter for this lease.
+        chunk:
+          type: string
+          maxLength: 65536
+    LogAppended:
+      type: object
+      required: [seq, duplicate]
+      properties:
+        seq:
+          type: integer
+          format: int64
+          description: The stored chunk's sequence number in the session log.
+        duplicate:
+          type: boolean
+    LogChunk:
+      type: object
+      required: [seq, attempt, text, createdAt]
+      properties:
+        seq:
+          type: integer
+          format: int64
+        attempt:
+          type: integer
+          format: int64
+        text:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    SessionLog:
+      type: object
+      required: [sessionId, status, chunks, last]
+      properties:
+        sessionId:
+          type: string
+        status:
+          type: string
+          enum: [ready, running, finished, failed, cancelled]
+        chunks:
+          type: array
+          items:
+            $ref: "#/components/schemas/LogChunk"
+        last:
+          type: integer
+          format: int64
+          description: Pass as `after` to follow the log.
+    SessionResult:
+      type: object
+      description: The contents of `result.json`.
+      properties:
+        outputs:
+          type: string
+        artifacts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Artifact"
+        openGates:
+          type: array
+          description: Gates with a `when` to open. Read from inline and routing sessions.
+          items:
+            type: string
+        next:
+          type: string
+          description: The chosen edge, for inline and routing sessions. An outgoing edge, or `end`.
+        pullRequest:
+          type: string
+          description: The pull request URL, recorded on the run.
+    SessionResultRequest:
+      type: object
+      required: [leaseId, exitCode]
+      additionalProperties: false
+      properties:
+        leaseId:
+          type: string
+          minLength: 1
+        exitCode:
+          type: integer
+          format: int32
+        timedOut:
+          type: boolean
+        error:
+          type: string
+          maxLength: 4096
+          description: The runner's reason, when it could not run the session.
+        result:
+          $ref: "#/components/schemas/SessionResult"
+    ResultAccepted:
+      type: object
+      required: [sessionId, outcome, runStatus]
+      properties:
+        sessionId:
+          type: string
+        outcome:
+          type: string
+          enum: [accepted, retry, failed]
+          description: |
+            `accepted` stored the result, `retry` failed the attempt and returned the session to
+            ready, and `failed` failed the attempt and the run.
+        detail:
+          type: string
+        runStatus:
+          $ref: "#/components/schemas/RunStatus"

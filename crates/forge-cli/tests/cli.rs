@@ -98,13 +98,13 @@ fn validate_and_inspect_call_the_api() {
 
     let (code, out, err) = forge(&server, &["inspect"]);
     assert_eq!(code, 0, "{err}");
-    assert!(out.contains("workers/implementer  (phase 2, not active yet)"), "{out}");
-    assert!(out.contains("server phase 1"), "{out}");
+    assert!(out.contains("workers/implementer  (phase 2, active)"), "{out}");
+    assert!(out.contains("server phase 2"), "{out}");
 
     let (code, out, _) = forge(&server, &["inspect", "--json"]);
     assert_eq!(code, 0);
     let view: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(view["serverPhase"], 1);
+    assert_eq!(view["serverPhase"], 2);
 }
 
 #[test]

@@ -1,0 +1,91 @@
+schemaVersion: "0.1"
+name: Spec-driven feature factory
+description: >-
+  Turns a feature request into a pull request: the foreman takes the request, a spec author writes
+  a spec that a person freezes, a planner breaks it down, an implementer writes the change, and an
+  auditor checks it against the spec. A person merges.
+codeForges: [github]
+repositories:
+  - owner: acme
+    name: widgets
+  - owner: acme
+    name: widgets-docs
+    deferred: true
+secrets: [ANTHROPIC_API_KEY, GITHUB_TOKEN]
+workerDefaults:
+  harness:
+    type: claude-code
+    model: sonnet
+    auth:
+      source: secret
+      secretName: ANTHROPIC_API_KEY
+x-forge:
+  budget:
+    maxStageVisits: 25
+    maxAttemptsPerVisit: 3
+    maxWallClockMinutes: 240
+blueprint:
+  worker: foreman
+  start:
+    to: intake
+  stages:
+    intake:
+      worker: foreman
+      description: Decide whether the request asks for a change.
+      outputs: The request restated as one change, or why it asks for none.
+      prompt:
+        file: stages/intake.md
+      to:
+        - stage: spec
+          when: the request asks for a change to the code
+        - stage: end
+          when: the request asks a question or asks for no change
+    spec:
+      worker: spec-author
+      inputs: The restated request from intake, and the person's notes from an earlier freeze answer.
+      outputs: The spec, in Markdown.
+      prompt:
+        file: stages/spec.md
+      gates:
+        freeze:
+          prompt: Read the spec. Answer approved to freeze it, or revise followed by what to change.
+          outputs: approved, or revise with notes
+      to:
+        - stage: plan
+          when: the freeze answer is approved
+        - stage: spec
+          when: the freeze answer is revise
+    plan:
+      worker: planner
+      inputs: The frozen spec.
+      outputs: An ordered list of small tasks, each with the files it touches and how to test it.
+      prompt:
+        file: stages/plan.md
+      to: implement
+    implement:
+      worker: implementer
+      inputs: The frozen spec, the plan, and the findings of an earlier audit.
+      outputs: The diff, the branch it is pushed to, and the test evidence.
+      prompt:
+        file: stages/implement.md
+      to: audit
+    audit:
+      worker: auditor
+      inputs: The frozen spec and the diff.
+      outputs: Pass or fail, with findings.
+      prompt:
+        file: stages/audit.md
+      to:
+        - stage: handoff
+          when: the audit passes
+        - stage: implement
+          when: the audit fails and the spec is sound
+        - stage: spec
+          when: the audit shows that the spec is wrong or incomplete
+    handoff:
+      worker: foreman
+      inputs: The branch, the diff, the test evidence, and the audit verdict.
+      outputs: The pull request URL.
+      prompt:
+        file: stages/handoff.md
+      to: end

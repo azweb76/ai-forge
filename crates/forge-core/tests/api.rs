@@ -140,12 +140,12 @@ async fn get_factory_returns_the_view_with_an_etag() {
     let etag = resp.headers()["etag"].to_str().unwrap().to_string();
     assert!(etag.starts_with('"') && etag.ends_with('"'));
 
-    // Phase 1 executes nothing: every resource reports its phase and that it is not active.
+    // Workers run from phase 2, so on this server they are active.
     let workers = view["workers"].as_array().unwrap();
     assert!(!workers.is_empty());
     for w in workers {
         assert_eq!(w["execution"]["phase"], 2);
-        assert_eq!(w["execution"]["active"], false);
+        assert_eq!(w["execution"]["active"], api_doc::SERVER_PHASE >= 2);
     }
 
     let req = authed("GET", "/factory")
@@ -270,7 +270,7 @@ async fn later_phase_operations_answer_501_with_their_operation_id() {
         let expected = if op.needs_credential() { 401 } else { 501 };
         assert_eq!(resp.status(), expected, "{} without a token", op.id);
     }
-    assert!(later >= 15, "expected the later phases' operations in the document");
+    assert!(later >= 7, "expected the later phases' operations in the document");
 }
 
 #[tokio::test]

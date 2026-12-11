@@ -1,8 +1,10 @@
 //! `forge`: runs the server, and calls its API for every other command.
 //!
 //! Every command but `serve` is an HTTP call through the client generated from
-//! `openapi/forge.openapi.yaml`. The CLI never opens `forge.sqlite`.
+//! `openapi/forge.openapi.yaml`, `forge agent` included. The CLI never opens
+//! `forge.sqlite`.
 
+mod agent;
 mod client {
     #![allow(clippy::all, dead_code, unused_imports)]
     include!(concat!(env!("OUT_DIR"), "/client.rs"));
@@ -45,6 +47,9 @@ enum Command {
         /// Revoke every operator token and print a new one.
         #[arg(long)]
         rotate_operator_token: bool,
+        /// Revoke the `host` runner token and print a new one.
+        #[arg(long)]
+        rotate_host_runner_token: bool,
     },
     /// Validate the factory tree the server reads (validateFactory).
     Validate {
@@ -61,6 +66,71 @@ enum Command {
         /// Print the view as JSON.
         #[arg(long)]
         json: bool,
+    },
+    /// Start, follow, answer and cancel runs.
+    Run {
+        #[command(subcommand)]
+        command: RunCommand,
+    },
+    /// Run sessions on this machine as the `host` runner.
+    ///
+    /// Reads FORGE_API, FORGE_RUNNER_TOKEN, FORGE_RUNNER_ALLOWED_EXECUTABLES (required: the
+    /// programs sessions may start, comma-separated) and FORGE_AGENT_REPO_URL (default
+    /// https://{host}/{owner}/{name}.git).
+    Agent(agent::AgentArgs),
+}
+
+#[derive(Subcommand)]
+enum RunCommand {
+    /// Start a run of the factory's blueprint (createRun).
+    Start {
+        #[command(flatten)]
+        api: Api,
+        /// What the run should do.
+        intent: String,
+        /// A deferred repository to prepare, as owner/name. Repeatable.
+        #[arg(long = "repo")]
+        repos: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List recent runs (listRuns).
+    List {
+        #[command(flatten)]
+        api: Api,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show a run: its visits, sessions and open gates (getRun).
+    Show {
+        #[command(flatten)]
+        api: Api,
+        run: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Answer an open gate (answerGate).
+    Answer {
+        #[command(flatten)]
+        api: Api,
+        run: String,
+        gate: String,
+        answer: String,
+    },
+    /// Cancel a run (cancelRun).
+    Cancel {
+        #[command(flatten)]
+        api: Api,
+        run: String,
+    },
+    /// Print a session's log (getSessionLog).
+    Log {
+        #[command(flatten)]
+        api: Api,
+        session: String,
+        /// Only chunks after this sequence number.
+        #[arg(long)]
+        after: Option<i64>,
     },
 }
 
@@ -87,9 +157,19 @@ fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
-        Command::Serve { rotate_operator_token } => {
+        Command::Serve {
+            rotate_operator_token,
+            rotate_host_runner_token,
+        } => {
             let config = forge_core::server::Config::from_env()?;
-            forge_core::server::serve(config, forge_core::server::ServeOptions { rotate_operator_token }).await?;
+            forge_core::server::serve(
+                config,
+                forge_core::server::ServeOptions {
+                    rotate_operator_token,
+                    rotate_host_runner_token,
+                },
+            )
+            .await?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Validate { api, json } => {
@@ -105,6 +185,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 ExitCode::from(1)
             })
         }
+        Command::Agent(args) => agent::run(args).await,
+        Command::Run { command } => run_command(command).await,
         Command::Inspect { api, json } => {
             let view = call(&api, |c| async move { c.get_factory().await }).await?;
             if json {
@@ -114,6 +196,149 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+    }
+}
+
+async fn run_command(cmd: RunCommand) -> anyhow::Result<ExitCode> {
+    let value = |v: &dyn erased::ToValue| v.to_value();
+    match cmd {
+        RunCommand::Start {
+            api,
+            intent,
+            repos,
+            json,
+        } => {
+            let mut repositories = Vec::new();
+            for r in &repos {
+                let (owner, name) = r.split_once('/').context("--repo takes owner/name")?;
+                repositories.push(serde_json::json!({ "owner": owner, "name": name }));
+            }
+            let mut req = serde_json::json!({ "intent": intent });
+            if !repositories.is_empty() {
+                req["repositories"] = serde_json::Value::Array(repositories);
+            }
+            let req: types::CreateRunRequest = serde_json::from_value(req).context("build the request")?;
+            let run = call(&api, |c| async move { c.create_run(&req).await }).await?;
+            print_run(&value(&run), json);
+        }
+        RunCommand::List { api, json } => {
+            let list = value(&call(&api, |c| async move { c.list_runs().await }).await?);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                for r in list["runs"].as_array().into_iter().flatten() {
+                    println!(
+                        "{}  {:<9} {:<12} {}",
+                        r["id"].as_str().unwrap_or(""),
+                        r["status"].as_str().unwrap_or(""),
+                        r["stage"].as_str().unwrap_or("-"),
+                        first_line(r["intent"].as_str().unwrap_or(""))
+                    );
+                }
+            }
+        }
+        RunCommand::Show { api, run, json } => {
+            let run = call(&api, |c| async move { c.get_run(&run).await }).await?;
+            print_run(&value(&run), json);
+        }
+        RunCommand::Answer { api, run, gate, answer } => {
+            let req: types::AnswerGateRequest =
+                serde_json::from_value(serde_json::json!({ "answer": answer })).context("build the request")?;
+            let run = call(&api, |c| async move { c.answer_gate(&run, &gate, &req).await }).await?;
+            print_run(&value(&run), false);
+        }
+        RunCommand::Cancel { api, run } => {
+            let run = call(&api, |c| async move { c.cancel_run(&run).await }).await?;
+            print_run(&value(&run), false);
+        }
+        RunCommand::Log { api, session, after } => {
+            let log = value(&call(&api, |c| async move { c.get_session_log(&session, after).await }).await?);
+            for c in log["chunks"].as_array().into_iter().flatten() {
+                print!("{}", c["text"].as_str().unwrap_or(""));
+            }
+            eprintln!(
+                "(session {}, last {})",
+                log["status"].as_str().unwrap_or(""),
+                log["last"]
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+mod erased {
+    pub trait ToValue {
+        fn to_value(&self) -> serde_json::Value;
+    }
+    impl<T: serde::Serialize> ToValue for T {
+        fn to_value(&self) -> serde_json::Value {
+            serde_json::to_value(self).unwrap_or_default()
+        }
+    }
+}
+
+fn first_line(s: &str) -> &str {
+    s.lines().next().unwrap_or("")
+}
+
+fn print_run(r: &serde_json::Value, json: bool) {
+    if json {
+        println!("{}", serde_json::to_string_pretty(r).unwrap_or_default());
+        return;
+    }
+    let s = |v: &serde_json::Value| v.as_str().unwrap_or("").to_string();
+    println!("run {}  {}", s(&r["id"]), s(&r["status"]));
+    if let Some(reason) = r["reason"].as_str() {
+        println!("  reason: {reason}");
+    }
+    println!("  intent: {}", first_line(&s(&r["intent"])));
+    println!(
+        "  budget: {}/{} stage visits, {} of {} minutes",
+        r["budget"]["stageVisits"],
+        r["budget"]["maxStageVisits"],
+        r["budget"]["elapsedMinutes"],
+        r["budget"]["maxWallClockMinutes"]
+    );
+    if let Some(pr) = r["pullRequest"].as_str() {
+        println!("  pull request: {pr}");
+    }
+    for v in r["visits"].as_array().into_iter().flatten() {
+        let next = v["next"].as_str().map(|n| format!(" -> {n}")).unwrap_or_default();
+        println!(
+            "  {:>3} {:<12} {:<14} {:<7} {}{}",
+            v["seq"],
+            s(&v["stage"]),
+            s(&v["worker"]),
+            s(&v["mode"]),
+            s(&v["status"]),
+            next
+        );
+    }
+    for sess in r["sessions"].as_array().into_iter().flatten() {
+        if matches!(sess["status"].as_str(), Some("ready" | "running")) {
+            println!(
+                "  session {} ({} on {}, attempt {}): {}",
+                s(&sess["id"]),
+                s(&sess["kind"]),
+                s(&sess["stage"]),
+                sess["attempt"],
+                s(&sess["status"])
+            );
+        }
+    }
+    for g in r["openGates"].as_array().into_iter().flatten() {
+        println!(
+            "  open gate `{}` on {}: {}",
+            s(&g["name"]),
+            s(&g["stage"]),
+            s(&g["prompt"])
+        );
+        println!(
+            "    answer with: forge run answer {} {} \"<{}>\"",
+            s(&r["id"]),
+            s(&g["name"]),
+            s(&g["outputs"])
+        );
     }
 }
 
@@ -157,6 +382,9 @@ where
                 .unwrap_or_default();
             let hint = match status.as_u16() {
                 401 if api.token.is_none() => "; set FORGE_TOKEN to the operator token `forge serve` printed",
+                401 if api.token.as_deref().is_some_and(|t| t.starts_with("forge_rn_")) => {
+                    "; FORGE_TOKEN holds the runner token, which is only for `forge agent`"
+                }
                 401 => "; FORGE_TOKEN is not an active operator token",
                 421 => "; FORGE_API must be the URL the server was started with",
                 _ => "",

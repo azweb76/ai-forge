@@ -4,14 +4,18 @@
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, Response};
+use forge_core::db::Db;
 use forge_core::server::{self, AppState, Config};
 use forge_core::{api_doc, tokens};
 use http_body_util::BodyExt;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tower::ServiceExt;
 
 pub const TOKEN: &str = "forge_op_test-token-0123456789";
+/// The `host` runner token in [`state`].
+pub const RUNNER_TOKEN: &str = "forge_rn_test-token-0123456789";
 
 pub fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -31,11 +35,26 @@ pub fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// A router serving `factory` on the default loopback config, with [`TOKEN`] as its operator token.
-pub fn app(factory: &Path) -> Router {
+/// State for `factory` on the default loopback config, with an in-memory database, [`TOKEN`] as
+/// its operator token and [`RUNNER_TOKEN`] bound to the `host` runner.
+pub fn state_with(factory: &Path, opts: server::Options) -> Arc<AppState> {
     forge_core::schemas::init();
     let config = Config::build(None, None, None, Some(factory.to_str().unwrap()), None, None).unwrap();
-    server::app(AppState::new(config, vec![tokens::hash(TOKEN)]))
+    let db = Db::open(Path::new(":memory:")).unwrap();
+    db.add_operator_token(&tokens::hash(TOKEN), tokens::OPERATOR_ENV)
+        .unwrap();
+    db.put_runner_endpoint("host", "host", &tokens::hash(RUNNER_TOKEN), tokens::RUNNER_ENV)
+        .unwrap();
+    AppState::with_options(config, db, opts).unwrap()
+}
+
+pub fn state(factory: &Path) -> Arc<AppState> {
+    state_with(factory, server::Options::default())
+}
+
+/// A router serving `factory`; see [`state`].
+pub fn app(factory: &Path) -> Router {
+    server::app(state(factory))
 }
 
 pub fn request(method: &str, uri: &str) -> axum::http::request::Builder {

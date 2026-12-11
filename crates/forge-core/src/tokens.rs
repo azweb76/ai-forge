@@ -17,6 +17,18 @@ pub fn new_operator_token() -> String {
     )
 }
 
+/// The variable `forge agent` reads its runner token from.
+pub const RUNNER_ENV: &str = "FORGE_RUNNER_TOKEN";
+
+pub fn new_runner_token() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rng().fill_bytes(&mut bytes);
+    format!(
+        "forge_rn_{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    )
+}
+
 pub fn hash(token: &str) -> String {
     Sha256::digest(token.as_bytes())
         .iter()

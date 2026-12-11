@@ -29,9 +29,9 @@ design/phases/01-read.md    through 09-kubernetes.md
 
 Phase 1 accepts the whole factory tree and enforces every cross-file invariant. Later phases turn each resource on. A call to an `operationId` whose phase has not landed returns 501 and echoes that id.
 
-## Running phase 1
+## Running it
 
-Phase 1 is built: `forge serve` validates and inspects a factory tree through the API, and every later operation answers 501.
+Phases 1 and 2 are built. `forge serve` validates and inspects a factory tree, opens runs, walks their blueprints, and stores every result. `forge agent` is a host runner: it claims each session, runs its executor on this machine, and submits the result. Operations from phase 3 on answer 501.
 
 You need Rust 1.88 or newer, Node 22 and pnpm 12. `make` builds the `forge` binary and installs the Node tools, and `make check` runs everything CI runs.
 
@@ -40,7 +40,7 @@ make
 FORGE_FACTORY=path/to/factory ./target/release/forge serve
 ```
 
-On first start, `forge serve` creates `forge.sqlite` and prints an operator token once. Export it in another shell:
+On first start, `forge serve` creates `forge.sqlite` and prints an operator token and a host runner token, each once. Export the operator token in another shell:
 
 ```sh
 export FORGE_TOKEN=forge_op_...
@@ -49,7 +49,36 @@ export FORGE_TOKEN=forge_op_...
 ./target/release/forge validate --json   # the raw ValidationReport
 ```
 
-Swagger UI is at <http://127.0.0.1:8740/docs> and the document is at `/openapi.json`. To replace a lost token, restart with `forge serve --rotate-operator-token`.
+Swagger UI is at <http://127.0.0.1:8740/docs> and the document is at `/openapi.json`. To replace a lost token, restart with `forge serve --rotate-operator-token` or `--rotate-host-runner-token`.
+
+### A run on the host runner
+
+`createRun` needs an executor row for each harness type the factory uses. Until the console's `putExecutor` lands in phase 4, `forge serve` reads them from `FORGE_EXECUTORS`, a JSON object of harness type to argv. The server fills in `{model}`, `{reasoningLevel}`, `{packet}`, `{result}` and `{workspace}`, and the runner execs the argv without a shell. The child reads the prompt on stdin and writes its result to `{result}`.
+
+```sh
+export FORGE_EXECUTORS='{"claude-code": ["claude", "-p", "--model", "{model}"]}'
+export ANTHROPIC_API_KEY=... GITHUB_TOKEN=...   # the secrets the factory names
+FORGE_FACTORY=examples/spec-driven ./target/release/forge serve
+```
+
+In a second shell, start the runner. It runs only programs on its allowlist, and clones each repository from `FORGE_AGENT_REPO_URL` with git's own credentials:
+
+```sh
+export FORGE_RUNNER_TOKEN=forge_rn_...
+export FORGE_RUNNER_ALLOWED_EXECUTABLES=claude
+./target/release/forge agent              # --once to take one session and stop
+```
+
+In a third, start and steer the run:
+
+```sh
+./target/release/forge run start "Add a --verbose flag"   # --repo owner/name adds a deferred repository
+./target/release/forge run list
+./target/release/forge run show RUN_ID     # stages, visits, open gates
+./target/release/forge run answer RUN_ID freeze approved
+./target/release/forge run log SESSION_ID
+./target/release/forge run cancel RUN_ID
+```
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -58,14 +87,21 @@ Swagger UI is at <http://127.0.0.1:8740/docs> and the document is at `/openapi.j
 | `FORGE_API` | `http://` plus `FORGE_LISTEN` | The URL clients use. The server answers only this `Host`, plus the loopback names when it is unset. |
 | `FORGE_DB` | `./forge.sqlite` | The runtime database. One `forge serve` holds it at a time. |
 | `FORGE_TLS_CERT`, `FORGE_TLS_KEY` | unset | PEM files. Set both to serve HTTPS. |
+| `FORGE_EXECUTORS` | unset | Server: harness type to argv, as JSON. |
+| `FORGE_LEASE_SECONDS` | `60` | Server: how long a claim lasts without a heartbeat. |
 | `FORGE_TOKEN` | unset | The operator token, for the CLI. |
+| `FORGE_RUNNER_TOKEN` | unset | The host runner token, for `forge agent`. |
+| `FORGE_RUNNER_ALLOWED_EXECUTABLES` | unset | Agent: comma-separated programs it may run. Required. |
+| `FORGE_AGENT_REPO_URL` | `https://{host}/{owner}/{name}.git` | Agent: where to clone each repository from. |
 | `FORGE_LOG` | unset | Log filter, such as `info`. |
+
+Secrets reach the child as files in `$FORGE_SECRETS_DIR`, never as environment variables, and the server replaces their values with `[secret:NAME]` in stored logs and results.
 
 ### Checks
 
 ```sh
 make check        # all of the below
-make test         # unit, API, fixture, loader, TLS and CLI tests
+make test         # unit, API, run engine, fixture, loader, TLS, CLI and agent tests
 make lint         # rustfmt, clippy, and the Redocly lint of openapi/forge.openapi.yaml
 make ts-client    # openapi-typescript plus tsc on the document
 make swagger-ui   # vendored Swagger UI matches swagger-ui-dist
