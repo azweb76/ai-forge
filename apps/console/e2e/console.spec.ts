@@ -23,7 +23,7 @@ test("a wrong token is refused", async ({ page }) => {
   await page.goto("/console/");
   await page.getByLabel("Operator token").fill("forge_op_not-the-token");
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("alert")).toContainText("not the operator token");
+  await expect(page.getByRole("main").getByRole("alert")).toContainText("not the operator token");
 });
 
 test("the console lists the run, follows its log, and answers the gate", async ({ page }) => {
@@ -96,7 +96,7 @@ test("saving a worker prompt writes worker.md, and a stale save keeps the editor
   await expect(source).toHaveValue(readFileSync(file, "utf8"));
   await source.fill((await source.inputValue()) + "\nRun the whole test suite before you finish.\n");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.getByRole("status")).toContainText("Saved workers/implementer/worker.md");
+  await expect(page.getByRole("main").getByRole("status")).toContainText("Saved workers/implementer/worker.md");
   expect(readFileSync(file, "utf8")).toContain("Run the whole test suite before you finish.");
 
   const after = await api<Factory>("/factory");
@@ -109,7 +109,7 @@ test("saving a worker prompt writes worker.md, and a stale save keeps the editor
   writeFileSync(file, editors);
   await source.fill((await source.inputValue()) + "\nOne more line from the console.\n");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.getByRole("status")).toContainText("changed since you opened it");
+  await expect(page.getByRole("main").getByRole("status")).toContainText("changed since you opened it");
   expect(readFileSync(file, "utf8")).toBe(editors);
   await page.getByRole("button", { name: "Load the version on disk" }).click();
   await expect(source).toHaveValue(editors);
@@ -128,7 +128,7 @@ test("an invalid blueprint edit shows the diagnostics and leaves factory.yaml", 
   expect(text).toContain("worker: planner");
   await yaml.fill(text.replace("worker: planner", "worker: nobody"));
   await page.getByRole("button", { name: "Save blueprint" }).click();
-  const alert = page.getByRole("alert");
+  const alert = page.getByRole("main").getByRole("alert");
   await expect(alert).toContainText("nobody");
   await expect(alert.getByRole("list", { name: "Diagnostics" })).toBeVisible();
   expect(readFileSync(file, "utf8")).toBe(before);
