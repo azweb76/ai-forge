@@ -12,11 +12,11 @@ One Cargo workspace, plus the console and the OpenAPI document.
 | `crates/forge-core` | Spec loader, blueprint, SQLite, handlers keyed by `operationId`. |
 | `crates/forge-cli` | `forge serve`, and a generated client for every other command. |
 | `crates/forge-runner` | Generated client. Registers, claims a session, posts the result. |
-| `apps/console` | Next.js client for monitoring and configuration. |
+| `apps/console` | Next.js client for monitoring and configuration. TypeScript, pnpm, ES modules. |
 | `schemas/` | Vendored Open Factory Spec v0.1 JSON Schemas. |
 | `examples/spec-driven` | Reference factory. Feature path is spec, plan, implement, audit. |
 
-The backend language is Rust. The console is TypeScript.
+The backend language is Rust. The console is TypeScript, installed with pnpm, and published as ES modules (`"type": "module"`). `pnpm-workspace.yaml` includes `apps/console`. The Cargo workspace stays beside it.
 
 ## Control plane
 

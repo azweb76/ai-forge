@@ -4,7 +4,7 @@ A web client for watching runs and editing the factory. It uses the same API as 
 
 ## What lands
 
-- `apps/console`, a Next.js app.
+- `apps/console`, a Next.js app in TypeScript. The package is an ES module (`"type": "module"` in `package.json`). Dependencies are installed with pnpm from the workspace root. `pnpm-workspace.yaml` lists `apps/console`. The generated API client is TypeScript and is imported as an ES module.
 - `putFactoryResource` (`PUT /factory/{resource}`).
 - Screens for the run list, a run detail, the runner list, a setup wizard, the blueprint, and resource forms.
 
