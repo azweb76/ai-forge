@@ -246,7 +246,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Command::Run { command } => run_command(command).await,
         Command::Inspect { api, json } => {
-            let view = call(&api, |c| async move { c.get_factory().await }).await?;
+            let view = call(&api, |c| async move { c.get_factory(None, None).await }).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&view)?);
             } else {

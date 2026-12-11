@@ -495,3 +495,47 @@ async fn a_server_without_a_console_says_how_to_add_one() {
     assert_eq!(resp.status(), 503);
     assert!(String::from_utf8(body).unwrap().contains("make console"));
 }
+
+/// The console's setup wizard builds a factory on an empty tree one file at a time; each write
+/// adds no error the tree did not already have.
+#[tokio::test]
+async fn the_setup_wizard_builds_a_tree_from_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let app = server::app(state);
+    let put = |resource: &'static str, content: &'static str| {
+        let app = app.clone();
+        async move {
+            let req = authed("PUT", &format!("/factory/{}", resource.replace('/', "%2F")))
+                .header("content-type", "application/json")
+                .header("if-none-match", "*")
+                .body(Body::from(json!({ "content": content }).to_string()))
+                .unwrap();
+            let (resp, body) = send_json(&app, req).await;
+            (resp.status().as_u16(), body)
+        }
+    };
+    let steps = [
+        (
+            "workers/foreman",
+            "---\ndescription: Runs the factory.\nworkerRole: foreman\n---\nYou run this factory.\n",
+        ),
+        ("prompts/stages/work.md", "Do the work the request asks for.\n"),
+        (
+            "runners/linux",
+            "platform:\n  os: linux\n  linux:\n    dockerImage: node:22-bookworm\n",
+        ),
+        (
+            "factory",
+            "schemaVersion: \"0.1\"\nname: My factory\ncodeForges: [github]\nrepositories:\n  - owner: acme\n    name: widgets\nworkerDefaults:\n  runner: linux\n  harness:\n    type: claude-code\n    model: sonnet\nblueprint:\n  worker: foreman\n  start:\n    to: work\n  stages:\n    work:\n      worker: foreman\n      prompt:\n        file: stages/work.md\n      to: end\n",
+        ),
+    ];
+    for (resource, content) in steps {
+        let (status, body) = put(resource, content).await;
+        assert_eq!(status, 201, "{resource}: {body:#}");
+    }
+    let (resp, view) = send_json(&app, authed("GET", "/factory").body(Body::empty()).unwrap()).await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(view["valid"], true, "{view:#}");
+    assert_eq!(view["factory"]["name"], "My factory");
+}

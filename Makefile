@@ -6,13 +6,13 @@ PNPM ?= pnpm
 PROFILE ?= release
 CARGO_PROFILE := $(if $(filter release,$(PROFILE)),--release,)
 
-.PHONY: all build node test lint fmt fmt-check clippy openapi ts-client swagger-ui deps-age check run clean
+.PHONY: all build node console console-check e2e test lint fmt fmt-check clippy openapi ts-client swagger-ui deps-age check run clean
 
 all: build
 
-## build: the forge and forge-runner binaries (target/$(PROFILE)/) and the Node tools.
-build: node
-	$(CARGO) build --workspace --locked $(CARGO_PROFILE)
+## build: the forge and forge-runner binaries (target/$(PROFILE)/), with the console embedded in forge.
+build: console
+	FORGE_CONSOLE_EMBED=$(CURDIR)/apps/console/out $(CARGO) build --workspace --locked $(CARGO_PROFILE)
 
 ## node: install the Node tools from pnpm-lock.yaml.
 node: node_modules/.modules.yaml
@@ -20,6 +20,21 @@ node: node_modules/.modules.yaml
 node_modules/.modules.yaml: package.json pnpm-lock.yaml pnpm-workspace.yaml
 	$(PNPM) install --frozen-lockfile
 	@touch $@
+
+## console: the operator console's static export (apps/console/out).
+console: node
+	$(PNPM) --filter @forge/console run build
+
+## console-check: the console's API types match the OpenAPI document, and it type-checks.
+console-check: node
+	$(PNPM) --filter @forge/console run check:api
+	$(PNPM) --filter @forge/console run typecheck
+
+## e2e: drive the console in a browser against a real forge serve and forge agent.
+## Needs Chromium once: pnpm --filter @forge/console exec playwright install chromium
+e2e: console
+	$(CARGO) build -p forge-cli --locked
+	$(PNPM) --filter @forge/console run test:e2e
 
 test:
 	$(CARGO) test --workspace --locked
@@ -49,7 +64,7 @@ deps-age:
 lint: fmt-check clippy openapi
 
 ## check: everything CI runs.
-check: lint test ts-client swagger-ui deps-age
+check: lint test ts-client swagger-ui console-check deps-age
 
 ## run: forge serve on FORGE_FACTORY (default: the full test fixture).
 run: build
