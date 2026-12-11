@@ -2,7 +2,7 @@
   "name": "ai-forge",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@10.0.0",
+  "packageManager": "pnpm@12.29.0",
   "engines": {
     "node": ">=22"
   },
@@ -14,7 +14,7 @@
     "check:swagger-ui": "node scripts/vendor-swagger-ui.mjs --check"
   },
   "devDependencies": {
-    "@redocly/cli": "2.91.0",
+    "@redocly/cli": "2.90.0",
     "openapi-typescript": "7.13.0",
     "swagger-ui-dist": "5.36.0",
     "typescript": "5.9.3"

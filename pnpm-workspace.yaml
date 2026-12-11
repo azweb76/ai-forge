@@ -1,2 +1,11 @@
 packages:
   - "apps/*"
+
+# Only install versions published at least 12 hours ago (720 minutes). Setting it also makes
+# minimumReleaseAgeStrict true, so pnpm fails rather than fall back to a newer version.
+minimumReleaseAge: 720
+
+# Dependency install scripts stay off. @scarf/scarf (pulled in by swagger-ui-dist) only sends
+# install telemetry.
+allowBuilds:
+  "@scarf/scarf": false

@@ -32,10 +32,10 @@ Phase 1 accepts the whole factory tree and enforces every cross-file invariant. 
 
 Phase 1 is built: `forge serve` validates and inspects a factory tree through the API, and every later operation answers 501.
 
-You need Rust 1.88 or newer. Node 22 and pnpm 10 are only for the OpenAPI checks.
+You need Rust 1.88 or newer, Node 22 and pnpm 12. `make` builds the `forge` binary and installs the Node tools, and `make check` runs everything CI runs.
 
 ```sh
-cargo build --release
+make
 FORGE_FACTORY=path/to/factory ./target/release/forge serve
 ```
 
@@ -63,11 +63,14 @@ Swagger UI is at <http://127.0.0.1:8740/docs> and the document is at `/openapi.j
 ### Checks
 
 ```sh
-cargo test --workspace     # unit, API, fixture, loader, TLS and CLI tests
-pnpm install
-pnpm run lint:openapi      # Redocly lint of openapi/forge.openapi.yaml
-pnpm run check:ts-client   # openapi-typescript plus tsc on the document
-pnpm run check:swagger-ui  # vendored Swagger UI matches swagger-ui-dist
+make check        # all of the below
+make test         # unit, API, fixture, loader, TLS and CLI tests
+make lint         # rustfmt, clippy, and the Redocly lint of openapi/forge.openapi.yaml
+make ts-client    # openapi-typescript plus tsc on the document
+make swagger-ui   # vendored Swagger UI matches swagger-ui-dist
+make deps-age     # every crate in Cargo.lock is at least 12 hours old
 ```
+
+New dependencies must be at least 12 hours old. pnpm enforces this with `minimumReleaseAge: 720` in `pnpm-workspace.yaml`, on every install, lockfile included. Cargo has no stable setting for it yet, so `make deps-age` checks each locked crate's publish time in the crates.io index, and CI runs it. After `cargo update`, pin anything too new with `cargo update -p <crate> --precise <older version>`.
 
 Validator fixtures are in `crates/forge-core/tests/fixtures`: two valid trees, and one case per rule in `cases/`, each a patch on a valid tree and the diagnostics it expects.
