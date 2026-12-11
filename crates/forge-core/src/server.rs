@@ -320,6 +320,11 @@ impl AppState {
         }
     }
 
+    /// `FORGE_FACTORY`.
+    pub fn config_factory(&self) -> std::path::PathBuf {
+        self.config.factory.clone()
+    }
+
     /// How runs record the loaded factory.
     pub fn factory_root(&self) -> String {
         self.config.factory.to_string_lossy().into_owned()
@@ -386,6 +391,9 @@ pub fn handlers() -> BTreeMap<&'static str, Handler> {
     m.insert("getSessionLog", |s, r| Box::pin(api_runs::get_session_log(s, r)));
     m.insert("submitSessionResult", |s, r| {
         Box::pin(api_runs::submit_session_result(s, r))
+    });
+    m.insert("putRunnerEndpoint", |s, r| {
+        Box::pin(api_runs::put_runner_endpoint(s, r))
     });
     m
 }

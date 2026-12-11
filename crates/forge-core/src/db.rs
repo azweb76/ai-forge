@@ -142,6 +142,15 @@ const MIGRATIONS: &[(i64, &str)] = &[
              updated_at  INTEGER NOT NULL
          );",
     ),
+    // Phase 3: placement. `runner_spec` is the session's runner file from the run's snapshot,
+    // `placement` is what the runner reports (the image digest), and `started_at` is when the
+    // runner moved the session from preparing to running.
+    (
+        3,
+        "ALTER TABLE sessions ADD COLUMN runner_spec TEXT;
+         ALTER TABLE sessions ADD COLUMN placement TEXT;
+         ALTER TABLE sessions ADD COLUMN started_at INTEGER;",
+    ),
 ];
 
 #[derive(Debug, thiserror::Error)]

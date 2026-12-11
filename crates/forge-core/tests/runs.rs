@@ -18,6 +18,14 @@ fn example() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/spec-driven")
 }
 
+/// Phase 2's checks run on the `host` runner: drop `workerDefaults.runner`.
+fn on_host(factory: &Path) {
+    let f = factory.join("factory.yaml");
+    let text = std::fs::read_to_string(&f).unwrap();
+    assert!(text.contains("\n  runner: linux\n"));
+    std::fs::write(&f, text.replace("\n  runner: linux\n", "\n")).unwrap();
+}
+
 fn secrets() -> server::SecretSource {
     Arc::new(|name: &str| match name {
         "ANTHROPIC_API_KEY" => Some(ANTHROPIC.to_string()),
@@ -52,6 +60,7 @@ impl Forge {
     async fn with(edit: impl FnOnce(&Path)) -> Forge {
         let dir = tempfile::tempdir().unwrap();
         copy_tree(&example(), dir.path());
+        on_host(dir.path());
         edit(dir.path());
         let state = state_with(
             dir.path(),

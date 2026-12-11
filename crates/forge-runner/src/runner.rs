@@ -1,0 +1,707 @@
+//! The claim loop, and what every session needs whatever its provider: the workspace, the lease,
+//! the log, and the result.
+
+use crate::api::{body, describe, status};
+use crate::client::{self, types};
+use crate::docker::Docker;
+use anyhow::{Context, bail};
+use serde_json::{Map, Value, json};
+use std::path::{Path, PathBuf};
+use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{mpsc, watch};
+
+pub const ALLOWED_ENV: &str = "FORGE_RUNNER_ALLOWED_EXECUTABLES";
+pub const REPO_URL_ENV: &str = "FORGE_AGENT_REPO_URL";
+const DEFAULT_REPO_URL: &str = "https://{host}/{owner}/{name}.git";
+const CHUNK_BYTES: usize = 32 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Provider {
+    /// Run each session as a child process on this machine.
+    Host,
+    /// Run each session in a fresh container from the runner file's image.
+    Docker,
+}
+
+impl Provider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Provider::Host => "host",
+            Provider::Docker => "docker",
+        }
+    }
+}
+
+#[derive(clap::Args, Clone, Debug)]
+pub struct RunnerArgs {
+    /// Base URL of `forge serve`.
+    #[arg(long, env = "FORGE_API", default_value = "http://127.0.0.1:8740")]
+    pub api: String,
+    /// The runner token for every --name: the `host` token `forge serve` printed, or one from
+    /// `forge runner token <name>`.
+    #[arg(long, env = "FORGE_RUNNER_TOKEN", hide_env_values = true)]
+    pub token: Option<String>,
+    /// A PEM file with the CA that signed the server's TLS certificate, when it is not a public CA.
+    #[arg(long, env = "FORGE_CA_CERT")]
+    pub ca_cert: Option<PathBuf>,
+    /// How this machine runs sessions.
+    #[arg(long, value_enum, default_value = "host")]
+    pub provider: Provider,
+    /// This machine's name in listRunners. Defaults to $HOSTNAME.
+    #[arg(long)]
+    pub machine: Option<String>,
+    /// Runner names this machine serves. `host` also serves stages with no runner. Defaults to
+    /// `host` for the host provider; the docker provider needs at least one.
+    #[arg(long = "name")]
+    pub names: Vec<String>,
+    /// Where session workspaces go.
+    #[arg(long, default_value = ".forge-agent")]
+    pub workdir: PathBuf,
+    /// Run at most one session, then exit. Exits at once when nothing is ready.
+    #[arg(long)]
+    pub once: bool,
+    /// Seconds between claims when nothing is ready.
+    #[arg(long, default_value_t = 2)]
+    pub poll_seconds: u64,
+    /// Keep each session's workspace after it finishes.
+    #[arg(long)]
+    pub keep_workspaces: bool,
+    /// The Docker CLI (docker provider).
+    #[arg(long, env = "FORGE_DOCKER", default_value = "docker")]
+    pub docker: String,
+    /// When to pull the runner's image (docker provider): `missing` pulls an image this machine
+    /// does not have, `always` pulls before every session.
+    #[arg(long, value_parser = ["missing", "always"], default_value = "missing")]
+    pub pull: String,
+    /// The internal Docker network containers join when their policy allows some egress.
+    #[arg(long, default_value = "forge-egress")]
+    pub docker_network: String,
+}
+
+/// Programs the runner may start, from `FORGE_RUNNER_ALLOWED_EXECUTABLES` (comma-separated).
+pub fn allowed_executables(var: Option<&str>) -> anyhow::Result<Vec<String>> {
+    let list: Vec<String> = var
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    if list.is_empty() {
+        bail!(
+            "set {ALLOWED_ENV} to the programs sessions may run, comma-separated (for example: claude,codex); \
+             the runner starts nothing else"
+        );
+    }
+    Ok(list)
+}
+
+/// The clone URL for a repository, from `FORGE_AGENT_REPO_URL`.
+pub fn repo_url(template: &str, code_forge: &str, owner: &str, name: &str) -> String {
+    let host = match code_forge {
+        "github" => "github.com",
+        "gitlab" => "gitlab.com",
+        "bitbucket" => "bitbucket.org",
+        other => other,
+    };
+    template
+        .replace("{host}", host)
+        .replace("{codeForge}", code_forge)
+        .replace("{owner}", owner)
+        .replace("{name}", name)
+}
+
+/// A path the server sent must stay inside the workspace.
+pub fn inside(root: &Path, rel: &str) -> anyhow::Result<PathBuf> {
+    let p = Path::new(rel);
+    if p.is_absolute() || p.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        bail!("the path `{rel}` is not a plain relative path");
+    }
+    Ok(root.join(p))
+}
+
+pub fn secret_name_ok(n: &str) -> bool {
+    !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// What one session needs besides its claim.
+pub struct Ctx {
+    pub client: client::Client,
+    pub api: String,
+    pub allowed: Vec<String>,
+    pub repo_template: String,
+    pub workdir: PathBuf,
+    pub keep: bool,
+    pub machine: String,
+    pub docker: Option<Docker>,
+}
+
+pub async fn run(mut args: RunnerArgs, program: &str) -> anyhow::Result<std::process::ExitCode> {
+    let token = args
+        .token
+        .clone()
+        .filter(|t| !t.trim().is_empty())
+        .context("set FORGE_RUNNER_TOKEN to the runner token for every --name")?;
+    let allowed = allowed_executables(std::env::var(ALLOWED_ENV).ok().as_deref())?;
+    if args.names.is_empty() {
+        match args.provider {
+            Provider::Host => args.names.push("host".into()),
+            Provider::Docker => bail!("pass --name with the runner name this machine serves, such as linux"),
+        }
+    }
+    let machine = args
+        .machine
+        .clone()
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or_else(|| "host".to_string());
+    std::fs::create_dir_all(args.workdir.join("sessions"))
+        .with_context(|| format!("create {}", args.workdir.display()))?;
+    let docker = match args.provider {
+        Provider::Host => None,
+        Provider::Docker => Some(Docker::start(&args).await?),
+    };
+    let ctx = Ctx {
+        client: crate::api::client(&args.api, &token, args.ca_cert.as_deref())?,
+        api: args.api.clone(),
+        allowed,
+        repo_template: std::env::var(REPO_URL_ENV)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_REPO_URL.to_string()),
+        workdir: std::fs::canonicalize(&args.workdir)?,
+        keep: args.keep_workspaces,
+        machine: machine.clone(),
+        docker,
+    };
+    let reg = ctx
+        .client
+        .register_runner(&body(json!({
+            "machine": machine,
+            "names": args.names,
+            "provider": args.provider.as_str(),
+        }))?)
+        .await
+        .map_err(|e| describe(&ctx.api, e))?
+        .into_inner();
+    eprintln!(
+        "{program}: {} registered as {} for [{}] with the {} provider; lease {}s; running {}",
+        reg.machine,
+        reg.machine_id,
+        reg.names.join(", "),
+        args.provider.as_str(),
+        reg.lease_seconds,
+        ctx.allowed.join(", ")
+    );
+    let lease = Duration::from_secs(reg.lease_seconds.max(3) as u64);
+    let claim: types::ClaimRequest = body(json!({ "machineId": reg.machine_id }))?;
+    let idle = Duration::from_secs(args.poll_seconds.max(1));
+    loop {
+        let got = tokio::select! {
+            r = ctx.client.claim_session(&claim) => r,
+            _ = tokio::signal::ctrl_c() => return Ok(std::process::ExitCode::SUCCESS),
+        };
+        let got = match got {
+            Ok(g) => Some(g.into_inner()),
+            Err(e) if matches!(&e, client::Error::ErrorResponse(rv) if rv.status().as_u16() == 422) => {
+                // The provider cannot run this session's runner file. The server keeps the
+                // session ready and records why; another provider may take it.
+                let detail = crate::api::problem(e)
+                    .await
+                    .and_then(|(_, p)| p.get("detail").and_then(Value::as_str).map(str::to_string))
+                    .unwrap_or_else(|| "the server refused the claim".into());
+                eprintln!("{program}: {detail}");
+                if args.once {
+                    return Ok(std::process::ExitCode::from(3));
+                }
+                None
+            }
+            Err(e) => return Err(describe(&ctx.api, e)),
+        };
+        match got {
+            Some(got) if got.claimed && got.session.is_some() => {
+                if let Err(e) = ctx.session(got.session.unwrap(), lease, program).await {
+                    eprintln!("{program}: {e:#}");
+                }
+                if args.once {
+                    return Ok(std::process::ExitCode::SUCCESS);
+                }
+            }
+            _ if args.once => {
+                eprintln!("{program}: no session is ready");
+                return Ok(std::process::ExitCode::SUCCESS);
+            }
+            _ => {
+                tokio::select! {
+                    _ = tokio::time::sleep(idle) => {}
+                    _ = tokio::signal::ctrl_c() => return Ok(std::process::ExitCode::SUCCESS),
+                }
+            }
+        }
+    }
+}
+
+/// What came of an attempt.
+pub struct Outcome {
+    pub exit_code: i32,
+    pub error: Option<String>,
+    /// The lease was lost (stale, or the run was cancelled); nothing is submitted.
+    pub lost: bool,
+}
+
+impl Outcome {
+    pub fn failed(code: i32, e: impl std::fmt::Display) -> Outcome {
+        Outcome {
+            exit_code: code,
+            error: Some(e.to_string()),
+            lost: false,
+        }
+    }
+
+    pub fn lost() -> Outcome {
+        Outcome {
+            exit_code: -1,
+            error: None,
+            lost: true,
+        }
+    }
+}
+
+/// The lease on one session: heartbeats from the claim until the result, and the state the
+/// runner reports on them.
+pub struct Lease {
+    client: client::Client,
+    session: String,
+    lease_id: String,
+    running: Arc<AtomicBool>,
+    lost_tx: Arc<watch::Sender<bool>>,
+    pub lost: watch::Receiver<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Lease {
+    pub fn start(client: &client::Client, s: &types::ClaimedSession, lease: Duration) -> Lease {
+        let (lost_tx, lost) = watch::channel(false);
+        let lost_tx = Arc::new(lost_tx);
+        let running: Arc<AtomicBool> = Arc::default();
+        let every = (lease / 3).max(Duration::from_secs(1));
+        let (c, sid, lid, rep, tx) = (
+            client.clone(),
+            s.session_id.clone(),
+            s.lease_id.clone(),
+            running.clone(),
+            lost_tx.clone(),
+        );
+        let task = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(every);
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                if !beat(&c, &sid, &lid, rep.load(Ordering::Relaxed), None).await {
+                    let _ = tx.send(true);
+                    return;
+                }
+            }
+        });
+        Lease {
+            client: client.clone(),
+            session: s.session_id.clone(),
+            lease_id: s.lease_id.clone(),
+            running,
+            lost_tx,
+            lost,
+            task,
+        }
+    }
+
+    /// Reports that the session is running, and where.
+    pub async fn running(&self, placement: Option<Map<String, Value>>) -> bool {
+        self.running.store(true, Ordering::Relaxed);
+        let ok = beat(&self.client, &self.session, &self.lease_id, true, placement).await;
+        if !ok {
+            let _ = self.lost_tx.send(true);
+        }
+        ok
+    }
+
+    pub fn is_lost(&self) -> bool {
+        *self.lost.borrow()
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// One heartbeat. False when the lease is gone.
+async fn beat(
+    c: &client::Client,
+    sid: &str,
+    lease_id: &str,
+    running: bool,
+    placement: Option<Map<String, Value>>,
+) -> bool {
+    let mut req = json!({ "leaseId": lease_id });
+    if running {
+        req["status"] = json!("running");
+    }
+    if let Some(p) = placement {
+        req["placement"] = Value::Object(p);
+    }
+    let Ok(req) = serde_json::from_value::<types::HeartbeatRequest>(req) else {
+        return true;
+    };
+    let r = c.heartbeat_session(sid, &req).await;
+    !matches!(status(&r), Some(404 | 409))
+}
+
+/// Waits until the lease is lost.
+pub async fn until_lost(mut rx: watch::Receiver<bool>) {
+    loop {
+        if *rx.borrow_and_update() {
+            return;
+        }
+        if rx.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// The session log: lines are batched into chunks and appended in order.
+pub struct Log {
+    tx: Option<mpsc::Sender<String>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Log {
+    pub fn start(client: &client::Client, s: &types::ClaimedSession, lost: watch::Receiver<bool>) -> Log {
+        let (tx, mut rx) = mpsc::channel::<String>(256);
+        let (client, sid, lease_id) = (client.clone(), s.session_id.clone(), s.lease_id.clone());
+        let task = tokio::spawn(async move {
+            let mut seq: i64 = 0;
+            let mut buf = String::new();
+            let mut done = false;
+            while !done {
+                let flush = tokio::time::sleep(Duration::from_millis(500));
+                tokio::pin!(flush);
+                loop {
+                    tokio::select! {
+                        line = rx.recv() => match line {
+                            Some(l) => {
+                                buf.push_str(&l);
+                                buf.push('\n');
+                                if buf.len() >= CHUNK_BYTES { break; }
+                            }
+                            None => { done = true; break; }
+                        },
+                        _ = &mut flush => break,
+                    }
+                }
+                while !buf.is_empty() && !*lost.borrow() {
+                    let mut end = buf.len().min(60_000);
+                    while !buf.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    let chunk: String = buf.drain(..end).collect();
+                    let req = json!({ "leaseId": lease_id, "seq": seq, "chunk": chunk });
+                    let Ok(req) = serde_json::from_value::<types::LogChunkRequest>(req) else {
+                        break;
+                    };
+                    let r = client.append_session_log(&sid, &req).await;
+                    if matches!(status(&r), Some(404 | 409)) {
+                        break;
+                    }
+                    seq += 1;
+                }
+                buf.clear();
+            }
+        });
+        Log { tx: Some(tx), task }
+    }
+
+    pub fn sender(&self) -> mpsc::Sender<String> {
+        self.tx.clone().expect("the log is open")
+    }
+
+    pub async fn line(&self, l: impl Into<String>) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(l.into()).await;
+        }
+    }
+
+    /// Sends what is left and waits for it.
+    pub async fn finish(mut self) {
+        self.tx.take();
+        let _ = (&mut self.task).await;
+    }
+}
+
+/// Runs `cmd` with `stdin`, sends its output lines to the log, and kills it when the lease is
+/// lost. `Ok(None)` means it was killed for that.
+pub async fn run_logged(
+    mut cmd: tokio::process::Command,
+    stdin: Option<Vec<u8>>,
+    log: &Log,
+    lost: watch::Receiver<bool>,
+) -> std::io::Result<Option<ExitStatus>> {
+    cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn()?;
+    if let (Some(mut pipe), Some(bytes)) = (child.stdin.take(), stdin) {
+        tokio::spawn(async move {
+            let _ = pipe.write_all(&bytes).await;
+            let _ = pipe.shutdown().await;
+        });
+    }
+    let mut readers = Vec::new();
+    for stream in [
+        child
+            .stdout
+            .take()
+            .map(|o| Box::new(o) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+        child
+            .stderr
+            .take()
+            .map(|o| Box::new(o) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let tx = log.sender();
+        readers.push(tokio::spawn(async move {
+            let mut lines = BufReader::new(stream).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if tx.send(line).await.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+    let res = tokio::select! {
+        st = child.wait() => Some(st?),
+        _ = until_lost(lost) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            None
+        }
+    };
+    for r in readers {
+        let _ = r.await;
+    }
+    Ok(res)
+}
+
+/// The outcome of a finished process.
+pub fn exited(st: Option<ExitStatus>, what: &str) -> Outcome {
+    match st {
+        None => Outcome::lost(),
+        Some(st) => Outcome {
+            exit_code: st.code().unwrap_or(-1),
+            error: st.code().is_none().then(|| format!("{what} was killed by a signal")),
+            lost: false,
+        },
+    }
+}
+
+/// The model a session runs with: the `default` executor's model, else the harness's.
+pub fn model(p: &types::Packet) -> String {
+    p.model
+        .clone()
+        .or_else(|| {
+            serde_json::to_value(&p.harness)
+                .ok()
+                .and_then(|h| h.get("model").and_then(Value::as_str).map(str::to_string))
+        })
+        .unwrap_or_default()
+}
+
+pub fn kind(s: &types::ClaimedSession) -> String {
+    serde_json::to_value(s.kind)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+pub fn runner_name(s: &types::ClaimedSession) -> String {
+    s.runner
+        .as_ref()
+        .map(|r| r.name.clone())
+        .or_else(|| s.packet.runner.clone())
+        .unwrap_or_else(|| "host".into())
+}
+
+impl Ctx {
+    async fn session(&self, s: types::ClaimedSession, lease: Duration, program: &str) -> anyhow::Result<()> {
+        let ws = self
+            .workdir
+            .join("sessions")
+            .join(format!("{}-{}", s.session_id, s.attempt));
+        eprintln!(
+            "{program}: {} session {} on `{}` (run {}, attempt {}, runner {})",
+            kind(&s),
+            s.session_id,
+            s.stage,
+            s.run_id,
+            s.attempt,
+            runner_name(&s),
+        );
+        let lease = Lease::start(&self.client, &s, lease);
+        let log = Log::start(&self.client, &s, lease.lost.clone());
+        let outcome = match self.prepare(&s, &ws, &lease).await {
+            Err(e) => Outcome::failed(127, format!("{e:#}")),
+            Ok(()) if lease.is_lost() => Outcome::lost(),
+            Ok(()) => match &self.docker {
+                None => crate::host::execute(self, &s, &ws, &lease, &log).await,
+                Some(d) => d.execute(self, &s, &ws, &lease, &log).await,
+            },
+        };
+        log.finish().await;
+        let lost = outcome.lost || lease.is_lost();
+        let result = if lost {
+            None
+        } else {
+            Some(self.submit(&s, &ws, outcome).await)
+        };
+        drop(lease);
+        if !self.keep {
+            let _ = std::fs::remove_dir_all(&ws);
+        }
+        match result {
+            None => eprintln!(
+                "{program}: the lease on {} was lost; nothing was submitted",
+                s.session_id
+            ),
+            Some(Ok(a)) => eprintln!(
+                "{program}: {} {}{}; run {}",
+                s.session_id,
+                serde_json::to_value(a.outcome)?.as_str().unwrap_or("?"),
+                a.detail.map(|d| format!(" ({d})")).unwrap_or_default(),
+                serde_json::to_value(a.run_status)?.as_str().unwrap_or("?"),
+            ),
+            Some(Err(e)) => return Err(e),
+        }
+        Ok(())
+    }
+
+    /// The workspace on this machine: the repositories, the packet and the prompt. The host
+    /// provider also writes the secrets here; the docker provider puts them on a tmpfs.
+    async fn prepare(&self, s: &types::ClaimedSession, ws: &Path, lease: &Lease) -> anyhow::Result<()> {
+        let program = s.argv.first().context("the session has an empty argv")?;
+        if !self.allowed.iter().any(|a| a == program) {
+            bail!("`{program}` is not in {ALLOWED_ENV}; the runner did not start it");
+        }
+        if !s.missing_secrets.is_empty() {
+            bail!("the server's environment does not set {}", s.missing_secrets.join(", "));
+        }
+        if let Some(bad) = s.secrets.keys().find(|n| !secret_name_ok(n)) {
+            bail!("the secret name `{bad}` is not a plain name");
+        }
+        let forge = ws.join(".forge");
+        std::fs::create_dir_all(&forge)?;
+        for r in &s.repositories {
+            let dest = inside(ws, &r.path)?;
+            std::fs::create_dir_all(dest.parent().unwrap())?;
+            let url = repo_url(&self.repo_template, &r.code_forge, &r.owner, &r.name);
+            let clone = tokio::process::Command::new("git")
+                .args(["clone", "--quiet", "--", &url])
+                .arg(&dest)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output();
+            let out = tokio::select! {
+                o = clone => o.context("run git")?,
+                _ = until_lost(lease.lost.clone()) => return Ok(()),
+            };
+            if !out.status.success() {
+                bail!(
+                    "git clone {}/{} failed: {}",
+                    r.owner,
+                    r.name,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+        }
+        std::fs::write(forge.join("packet.json"), serde_json::to_vec_pretty(&s.packet)?)?;
+        std::fs::write(forge.join("prompt.md"), &s.prompt)?;
+        let _ = std::fs::remove_file(forge.join("result.json"));
+        Ok(())
+    }
+
+    async fn submit(&self, s: &types::ClaimedSession, ws: &Path, o: Outcome) -> anyhow::Result<types::ResultAccepted> {
+        let mut req = json!({ "leaseId": s.lease_id, "exitCode": o.exit_code });
+        let mut error = o.error;
+        match std::fs::read(ws.join(".forge/result.json")) {
+            Ok(bytes) => match serde_json::from_slice::<Value>(&bytes)
+                .map_err(|e| e.to_string())
+                .and_then(|v| serde_json::from_value::<types::SessionResult>(v).map_err(|e| e.to_string()))
+            {
+                Ok(r) => req["result"] = serde_json::to_value(r)?,
+                Err(e) => error = Some(format!("result.json does not match the contract: {e}")),
+            },
+            Err(_) if o.exit_code == 0 && error.is_none() => {
+                error = Some("the process wrote no .forge/result.json".into());
+            }
+            Err(_) => {}
+        }
+        if let Some(mut e) = error {
+            if e.len() > 4000 {
+                let mut end = 4000;
+                while !e.is_char_boundary(end) {
+                    end -= 1;
+                }
+                e.truncate(end);
+            }
+            req["error"] = Value::String(e);
+        }
+        let req: types::SessionResultRequest = body(req)?;
+        let r = self.client.submit_session_result(&s.session_id, &req).await;
+        if status(&r) == Some(409) {
+            bail!("the server refused the result for {}: the lease is stale", s.session_id);
+        }
+        Ok(r.map_err(|e| describe(&self.api, e))?.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowlist_is_required() {
+        assert!(allowed_executables(None).is_err());
+        assert!(allowed_executables(Some(" , ")).is_err());
+        assert_eq!(
+            allowed_executables(Some("claude, /bin/sh")).unwrap(),
+            ["claude", "/bin/sh"]
+        );
+    }
+
+    #[test]
+    fn repo_urls() {
+        assert_eq!(
+            repo_url(DEFAULT_REPO_URL, "github", "acme", "w"),
+            "https://github.com/acme/w.git"
+        );
+        assert_eq!(
+            repo_url("file:///srv/{owner}/{name}.git", "github", "acme", "w"),
+            "file:///srv/acme/w.git"
+        );
+    }
+
+    #[test]
+    fn paths_stay_inside() {
+        let root = Path::new("/ws");
+        assert!(inside(root, "repos/acme/w").is_ok());
+        assert!(inside(root, "../x").is_err());
+        assert!(inside(root, "/etc").is_err());
+    }
+}

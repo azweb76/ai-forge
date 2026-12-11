@@ -1,4 +1,4 @@
-//! Handlers for runs, gates, runners and sessions (phase 2).
+//! Handlers for runs, gates, runners and sessions (phase 2), and runner endpoints (phase 3).
 
 use crate::runs::{self, EngineError, Env};
 use crate::server::{AppState, Caller, problem};
@@ -233,6 +233,10 @@ pub async fn answer_gate(state: Arc<AppState>, req: Request) -> Response {
 
 // ---- runners -------------------------------------------------------------------------------
 
+/// Runner providers this server places sessions on: `host` runs the agent on the runner's
+/// machine, `docker` in a container there.
+pub const PROVIDERS: [&str; 2] = ["host", "docker"];
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Register {
@@ -262,10 +266,14 @@ pub async fn register_runner(state: Arc<AppState>, req: Request) -> Response {
             json!({}),
         );
     }
-    if r.provider != "host" {
+    if !PROVIDERS.contains(&r.provider.as_str()) {
         return problem(
             StatusCode::BAD_REQUEST,
-            format!("provider `{}` is not supported in phase 2; use `host`", r.provider),
+            format!(
+                "provider `{}` is not supported; this server runs {}",
+                r.provider,
+                PROVIDERS.join(" and ")
+            ),
             json!({}),
         );
     }
@@ -351,7 +359,8 @@ pub async fn list_runners(state: Arc<AppState>, _req: Request) -> Response {
             for row in rows {
                 let (id, machine, provider, names, caps, reg, seen, last) = row?;
                 let mut lst = tx.prepare(
-                    "SELECT id, lease_expires_at FROM sessions WHERE machine_id = ?1 AND status = 'running' ORDER BY claimed_at",
+                    "SELECT id, lease_expires_at FROM sessions WHERE machine_id = ?1 AND status IN ('preparing', 'running')
+                     ORDER BY claimed_at",
                 )?;
                 let leases: Vec<Value> = lst
                     .query_map([&id], |r| {
@@ -440,14 +449,14 @@ pub async fn claim_session(state: Arc<AppState>, req: Request) -> Response {
         Err(r) => return r,
     };
     let res = tx(&state, move |tx, env| {
-        let row: Option<(String, String)> = tx
+        let row: Option<(String, String, String)> = tx
             .query_row(
-                "SELECT names, token_hash FROM runner_machines WHERE id = ?1",
+                "SELECT names, token_hash, provider FROM runner_machines WHERE id = ?1",
                 [&machine_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let Some((machine_names, machine_hash)) = row else {
+        let Some((machine_names, machine_hash, provider)) = row else {
             return Err(EngineError::NotFound(format!(
                 "no machine {machine_id}; register first"
             )));
@@ -456,7 +465,7 @@ pub async fn claim_session(state: Arc<AppState>, req: Request) -> Response {
         if !tokens::hashes_equal(&machine_hash, &hash) || machine_names.iter().any(|n| !names.contains(n)) {
             return Ok(Err(()));
         }
-        Ok(Ok(runs::claim(tx, env, &machine_names, &machine_id)?))
+        Ok(Ok(runs::claim(tx, env, &machine_names, &machine_id, &provider)?))
     })
     .await;
     let claim = match res {
@@ -466,8 +475,25 @@ pub async fn claim_session(state: Arc<AppState>, req: Request) -> Response {
         }
         Err(r) => return r,
     };
-    let Some(c) = claim else {
-        return json_ok(json!({ "claimed": false }));
+    let c = match claim {
+        runs::ClaimOutcome::Empty => return json_ok(json!({ "claimed": false })),
+        runs::ClaimOutcome::Refused {
+            session_id,
+            runner,
+            detail,
+        } => {
+            return problem(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                detail,
+                json!({
+                    "type": "urn:forge:problem:provider-refused",
+                    "sessionId": session_id,
+                    "runner": runner,
+                    "diagnostics": [],
+                }),
+            );
+        }
+        runs::ClaimOutcome::Claimed(c) => *c,
     };
     let prompt = packet::render_prompt(&c.packet, &packet::nonce());
     let mut session = json!({
@@ -484,15 +510,19 @@ pub async fn claim_session(state: Arc<AppState>, req: Request) -> Response {
         "secrets": c.secrets,
         "mcpServers": c.mcp_servers,
         "missingSecrets": c.missing_secrets,
+        "runner": runner_view(&c.runner, c.runner_spec.as_ref()),
     });
     session["packet"] = c.packet;
     json_ok(json!({ "claimed": true, "session": session }))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct LeaseReq {
-    lease_id: String,
+/// The runner a session was placed on: its name and, when it has one, its runner file.
+fn runner_view(name: &str, spec: Option<&Value>) -> Value {
+    let mut v = json!({ "name": name });
+    if let Some(s) = spec {
+        v["spec"] = s.clone();
+    }
+    v
 }
 
 /// Runs a session operation after checking the token's runner names.
@@ -515,17 +545,29 @@ pub async fn heartbeat_session(state: Arc<AppState>, req: Request) -> Response {
         Ok(x) => x,
         Err(r) => return r,
     };
-    let LeaseReq { lease_id } = match body(req).await {
+    let hb: runs::Heartbeat = match body(req).await {
         Ok(b) => b,
         Err(r) => return r,
     };
-    let lease = lease_id.clone();
-    let res = session_op(&state, id, names, move |tx, env, s| {
-        runs::heartbeat(tx, env, s, &lease_id)
-    })
-    .await;
+    if hb
+        .placement
+        .as_ref()
+        .is_some_and(|p| Value::Object(p.clone()).to_string().len() > 4096)
+    {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "placement is larger than 4096 bytes",
+            json!({}),
+        );
+    }
+    let lease = hb.lease_id.clone();
+    let res = session_op(&state, id, names, move |tx, env, s| runs::heartbeat(tx, env, s, &hb)).await;
     match res {
-        Ok(exp) => json_ok(json!({ "leaseId": lease, "leaseExpiresAt": runs::time(exp) })),
+        Ok((exp, status)) => json_ok(json!({
+            "leaseId": lease,
+            "leaseExpiresAt": runs::time(exp),
+            "status": status,
+        })),
         Err(r) => r,
     }
 }
@@ -607,6 +649,120 @@ pub async fn submit_session_result(state: Arc<AppState>, req: Request) -> Respon
     .await;
     match res {
         Ok(a) => json_ok(serde_json::to_value(a).unwrap()),
+        Err(r) => r,
+    }
+}
+
+// ---- runner endpoints (phase 3) ------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PutEndpoint {
+    provider: String,
+    #[serde(default)]
+    token_env: Option<String>,
+}
+
+/// A runner name is a file name under `runners/`: letters, digits, `.`, `_` and `-`.
+pub fn runner_name_ok(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 128
+        && !n.starts_with('.')
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn env_name_ok(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 128
+        && !n.starts_with(|c: char| c.is_ascii_digit())
+        && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// `putRunnerEndpoint`: creates or replaces the endpoint for one runner name and issues a new
+/// token bound to it. The old token stops working at once. The token is in the response only.
+pub async fn put_runner_endpoint(state: Arc<AppState>, req: Request) -> Response {
+    let Caller::Operator { .. } = caller(&req) else {
+        return forbidden("putRunnerEndpoint takes the operator token");
+    };
+    let name = segment(&req, 2);
+    let b: PutEndpoint = match body(req).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    if !runner_name_ok(&name) {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            format!("`{name}` is not a runner name; use letters, digits, `.`, `_` and `-`"),
+            json!({}),
+        );
+    }
+    if !PROVIDERS.contains(&b.provider.as_str()) {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "provider `{}` is not supported; use {}",
+                b.provider,
+                PROVIDERS.join(" or ")
+            ),
+            json!({}),
+        );
+    }
+    if name == runs::HOST_RUNNER && b.provider != "host" {
+        return problem(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the `host` endpoint serves stages with no runner and stays a `host` provider",
+            json!({ "diagnostics": [] }),
+        );
+    }
+    let env_name = b.token_env.unwrap_or_else(|| tokens::RUNNER_ENV.to_string());
+    if !env_name_ok(&env_name) {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            format!("`{env_name}` is not an environment variable name"),
+            json!({}),
+        );
+    }
+    // A name with no runner file is allowed, so a runner can be set up before the file lands,
+    // but the response says so.
+    let file = state.config_factory().join("runners").join(format!("{name}.yaml"));
+    let has_file = name == runs::HOST_RUNNER || file.is_file();
+    let token = tokens::new_runner_token();
+    let hash = tokens::hash(&token);
+    let provider = b.provider.clone();
+    let env_for_db = env_name.clone();
+    let n = name.clone();
+    let res = tx(&state, move |tx, env| {
+        tx.execute(
+            "INSERT INTO runner_endpoints (name, provider, token_hash, env_name, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (name) DO UPDATE SET provider = excluded.provider, token_hash = excluded.token_hash,
+                 env_name = excluded.env_name, created_at = excluded.created_at, revoked_at = NULL",
+            params![n, provider, hash, env_for_db, env.now],
+        )?;
+        Ok(env.now)
+    })
+    .await;
+    match res {
+        Ok(at) => {
+            let mut v = json!({
+                "name": name,
+                "provider": b.provider,
+                "tokenEnv": env_name,
+                "token": token,
+                "createdAt": runs::time(at),
+                "runnerFile": has_file,
+            });
+            if !has_file {
+                v["warning"] = Value::String(format!(
+                    "runners/{name}.yaml does not exist in FORGE_FACTORY; no stage resolves to this runner yet"
+                ));
+            }
+            let mut resp = json_ok(v);
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
         Err(r) => r,
     }
 }

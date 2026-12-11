@@ -1,14 +1,10 @@
 //! `forge`: runs the server, and calls its API for every other command.
 //!
 //! Every command but `serve` is an HTTP call through the client generated from
-//! `openapi/forge.openapi.yaml`, `forge agent` included. The CLI never opens
+//! `openapi/forge.openapi.yaml` (in `forge-runner`), `forge agent` included. The CLI never opens
 //! `forge.sqlite`.
 
-mod agent;
-mod client {
-    #![allow(clippy::all, dead_code, unused_imports)]
-    include!(concat!(env!("OUT_DIR"), "/client.rs"));
-}
+use forge_runner::client;
 
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
@@ -35,6 +31,9 @@ struct Api {
     /// Operator token, as `forge serve` printed it on first start.
     #[arg(long, env = "FORGE_TOKEN", hide_env_values = true)]
     token: Option<String>,
+    /// A PEM file with the CA that signed the server's TLS certificate, when it is not a public CA.
+    #[arg(long, env = "FORGE_CA_CERT")]
+    ca_cert: Option<std::path::PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -72,12 +71,39 @@ enum Command {
         #[command(subcommand)]
         command: RunCommand,
     },
-    /// Run sessions on this machine as the `host` runner.
+    /// Run sessions on this machine, as the `host` runner or in containers (`--provider docker`).
     ///
-    /// Reads FORGE_API, FORGE_RUNNER_TOKEN, FORGE_RUNNER_ALLOWED_EXECUTABLES (required: the
-    /// programs sessions may start, comma-separated) and FORGE_AGENT_REPO_URL (default
-    /// https://{host}/{owner}/{name}.git).
-    Agent(agent::AgentArgs),
+    /// Reads FORGE_API, FORGE_RUNNER_TOKEN, FORGE_CA_CERT, FORGE_RUNNER_ALLOWED_EXECUTABLES
+    /// (required: the programs sessions may start, comma-separated) and FORGE_AGENT_REPO_URL
+    /// (default https://{host}/{owner}/{name}.git).
+    Agent(forge_runner::RunnerArgs),
+    /// Manage runner endpoints.
+    Runner {
+        #[command(subcommand)]
+        command: RunnerCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum RunnerCommand {
+    /// Bind a runner name to a provider and print a new token for it (putRunnerEndpoint).
+    ///
+    /// The token replaces the name's old token, and is printed only once. Give it to the runner
+    /// as FORGE_RUNNER_TOKEN.
+    Token {
+        #[command(flatten)]
+        api: Api,
+        /// The runner name: the runner file's name without `.yaml`.
+        name: String,
+        /// How the runner for this name runs sessions.
+        #[arg(long, value_parser = ["docker", "host"], default_value = "docker")]
+        provider: String,
+        /// The variable the runner reads the token from.
+        #[arg(long)]
+        token_env: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -141,8 +167,7 @@ fn main() -> ExitCode {
         .init();
     // ring keeps the build free of a C toolchain; rustls marks it deprecated only because it
     // lacks post-quantum key exchange.
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    forge_runner::install_tls_provider();
 
     let cli = Cli::parse();
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
@@ -185,7 +210,40 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 ExitCode::from(1)
             })
         }
-        Command::Agent(args) => agent::run(args).await,
+        Command::Agent(args) => forge_runner::run(args, "forge agent").await,
+        Command::Runner {
+            command:
+                RunnerCommand::Token {
+                    api,
+                    name,
+                    provider,
+                    token_env,
+                    json,
+                },
+        } => {
+            let mut req = serde_json::json!({ "provider": provider });
+            if let Some(t) = token_env {
+                req["tokenEnv"] = t.into();
+            }
+            let req: types::RunnerEndpointRequest = serde_json::from_value(req)?;
+            let name: types::PutRunnerEndpointName = name
+                .parse()
+                .map_err(|e| anyhow::anyhow!("`{name}` is not a runner name: {e}"))?;
+            let t = call(&api, |c| async move { c.put_runner_endpoint(&name, &req).await }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&t)?);
+            } else {
+                if let Some(w) = &t.warning {
+                    eprintln!("warning: {w}");
+                }
+                eprintln!(
+                    "runner `{}` ({}): give this token to its runner as {}; it is not shown again",
+                    t.name, t.provider, t.token_env
+                );
+                println!("{}", t.token);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Run { command } => run_command(command).await,
         Command::Inspect { api, json } => {
             let view = call(&api, |c| async move { c.get_factory().await }).await?;
@@ -350,10 +408,18 @@ fn client(api: &Api) -> anyhow::Result<client::Client> {
         v.set_sensitive(true);
         headers.insert(reqwest::header::AUTHORIZATION, v);
     }
-    let http = reqwest::Client::builder()
+    let mut http = reqwest::Client::builder()
         .default_headers(headers)
-        .user_agent(concat!("forge/", env!("CARGO_PKG_VERSION")))
-        .build()?;
+        .user_agent(concat!("forge/", env!("CARGO_PKG_VERSION")));
+    if let Some(path) = &api.ca_cert {
+        let pem = std::fs::read(path).with_context(|| format!("read FORGE_CA_CERT {}", path.display()))?;
+        for c in reqwest::Certificate::from_pem_bundle(&pem)
+            .with_context(|| format!("{} holds no PEM certificate", path.display()))?
+        {
+            http = http.add_root_certificate(c);
+        }
+    }
+    let http = http.build()?;
     Ok(client::Client::new_with_client(api.api.trim_end_matches('/'), http))
 }
 

@@ -13,6 +13,7 @@ repositories:
     deferred: true
 secrets: [ANTHROPIC_API_KEY, GITHUB_TOKEN]
 workerDefaults:
+  runner: linux
   harness:
     type: claude-code
     model: sonnet
