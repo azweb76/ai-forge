@@ -280,15 +280,107 @@ pub async fn answer_gate(state: Arc<AppState>, req: Request) -> Response {
             json!({}),
         );
     }
+    let run = id.clone();
     match tx(&state, move |tx, env| {
         run_in_factory(tx, &id, &factory)?;
         runs::answer_gate(tx, env, &id, &gate, &answer, &who)?;
-        runs::run_view(tx, &id, env.now)
+        Ok(())
     })
     .await
     {
-        Ok(v) => json_ok(v),
+        Ok(()) => {
+            // An answer can finish the run, which its task scorers grade.
+            score_client(&state, &run).await;
+            match tx(&state, move |tx, env| runs::run_view(tx, &run, env.now)).await {
+                Ok(v) => json_ok(v),
+                Err(r) => r,
+            }
+        }
         Err(r) => r,
+    }
+}
+
+// ---- scores (phase 6) ----------------------------------------------------------------------
+
+pub async fn score_run(state: Arc<AppState>, req: Request) -> Response {
+    let ctx = factory_ctx(&req);
+    let id = segment(&req, 4);
+    let by = match caller(&req) {
+        Caller::Operator { hash, .. } => format!("operator:{}", &hash[..8]),
+        Caller::Service => "service".to_string(),
+        Caller::Runner { .. } => return forbidden("a runner does not score runs"),
+    };
+    let request: crate::score::ScoreRequest = match body(req).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let checked = match crate::server::checked(ctx.root.clone()).await {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let factory = ctx.id.clone();
+    let res = tx(&state, move |tx, env| {
+        run_in_factory(tx, &id, &factory)?;
+        let scorers = crate::score::scorers(&checked)?;
+        crate::score::score_run(tx, env, &id, &scorers, &request, &by)
+    })
+    .await;
+    match res {
+        Ok((true, v)) => (StatusCode::CREATED, axum::Json(v)).into_response(),
+        Ok((false, v)) => json_ok(v),
+        Err(r) => r,
+    }
+}
+
+/// Asks `scoreRun` for runs whose scoring was left unfinished, such as by a restart. The
+/// scheduler loop calls it every tick.
+pub async fn score_sweep(state: &Arc<AppState>) {
+    let Ok(runs) = tx(state, |tx, _| crate::score::pending_runs(tx, 20)).await else {
+        return;
+    };
+    for run in runs {
+        score_client(state, &run).await;
+    }
+}
+
+/// The scorer client: asks `scoreRun`, as the service, to score each stored visit of `run` that
+/// is not scored yet, and the run once it is `done`. It goes through the router like any other
+/// caller, so `scoreRun` checks the service credential and the factory. A failure is logged and
+/// asked again after the run's next stored result.
+pub(crate) async fn score_client(state: &Arc<AppState>, run: &str) {
+    let r = run.to_string();
+    let pending = tx(state, move |tx, _| crate::score::pending(tx, &r)).await;
+    let Ok((factory, visits, task)) = pending else {
+        return;
+    };
+    let mut bodies: Vec<Value> = visits.into_iter().map(|v| json!({ "visit": v })).collect();
+    if task {
+        bodies.push(json!({}));
+    }
+    let origin = state.config.origin();
+    for b in bodies {
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/factories/{factory}/runs/{run}/scores"))
+            .header(header::HOST, format!("{}:{}", origin.host, origin.port))
+            .header(header::AUTHORIZATION, format!("Bearer {}", state.service_token()))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(b.to_string()))
+            .expect("request builds");
+        let resp = match tower::ServiceExt::oneshot(crate::server::app(state.clone()), req).await {
+            Ok(r) => r,
+            Err(e) => match e {},
+        };
+        let status = resp.status();
+        if !status.is_success() {
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
+                .await
+                .unwrap_or_default();
+            tracing::warn!(
+                "scoring run {run} ({b}) returned {status}: {}",
+                String::from_utf8_lossy(&bytes)
+            );
+        }
     }
 }
 
@@ -806,11 +898,22 @@ pub async fn submit_session_result(state: Arc<AppState>, req: Request) -> Respon
         );
     }
     let res = session_op(&state, id, names, move |tx, env, sid| {
-        runs::submit_result(tx, env, sid, &s)
+        let a = runs::submit_result(tx, env, sid, &s)?;
+        let (run, kind): (String, String) =
+            tx.query_row("SELECT run_id, kind FROM sessions WHERE id = ?1", [sid], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        Ok((a, run, kind))
     })
     .await;
     match res {
-        Ok(a) => json_ok(serde_json::to_value(a).unwrap()),
+        Ok((a, run, kind)) => {
+            // A stored visit, or a run that reached `done`, is scored before the runner hears back.
+            if kind != "scorer" {
+                score_client(&state, &run).await;
+            }
+            json_ok(serde_json::to_value(a).unwrap())
+        }
         Err(r) => r,
     }
 }

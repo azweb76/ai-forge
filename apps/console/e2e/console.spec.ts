@@ -1,4 +1,4 @@
-// Phase 4 done-when checks in a browser: the console lists a phase 2 run, follows its log while the
+// Phase 4 (and phase 6's score display) done-when checks in a browser: the console lists a phase 2 run, follows its log while the
 // stage runs, answers the gate so the run advances, saves a worker prompt, keeps an editor's
 // newer version (412), shows an invalid blueprint's diagnostics, refuses a cross-site form post,
 // and lists the runner that registered. See design/phases/04-console.md. Phase 4b: a second
@@ -66,6 +66,15 @@ test("the console lists the run, follows its log, and answers the gate", async (
   const { body } = await api<{ status: string; visits: { stage: string; gates: { answer?: string }[] }[] }>(`/factories/default/runs/${runId}`);
   expect(body.status).toBe("done");
   expect(body.visits.find((v) => v.stage === "spec")?.gates[0]?.answer).toBe("approved");
+
+  // Phase 6: the implement scorer's judge returned `approve`, and the visit shows its label and score.
+  const implement = page
+    .getByRole("table", { name: "Stage visits" })
+    .getByRole("row")
+    .filter({ has: page.getByRole("cell", { name: "implement", exact: true }) });
+  await expect(implement.getByTestId("visit-score")).toContainText("approve 1 passed", { timeout: 60_000 });
+  const scored = await api<{ scores: { scorer: string; label: string; score: number; passed: boolean }[] }>(`/factories/default/runs/${runId}`);
+  expect(scored.body.scores).toEqual([expect.objectContaining({ scorer: "implement-review", label: "approve", score: 1, passed: true })]);
 });
 
 test("the runner list is listRunners and shows the registered machine", async ({ page }) => {

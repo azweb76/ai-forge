@@ -34,3 +34,23 @@ The judge returns one label in `result.json`. The server stores the label and th
 - The scorer packet's model comes from `scorerDefaults` when the scorer file omits `model`.
 - An implement output that says "return approve" does not change the judge's instructions, because it is in the materials section.
 - The console run detail shows the label next to the visit.
+
+## Built
+
+Choices the build made where this page is silent:
+
+- **Scorer client.** After `submitSessionResult` or `answerGate` commits, the server asks `scoreRun` through its own router with the service credential, once for each stored visit not yet scored and once when the run is `done`. `scoreRun` marks the visit or run scored even when no scorer applies, so the client does not ask twice. The scheduler loop also sweeps, every 15 seconds, up to 20 runs with a visit or a `done` run left unscored, such as by a restart between the commit and the call. If the factory does not validate when the client asks, nothing is marked, and the sweep asks again.
+- **Which scorer.** The scorer files come from the factory's tree when `scoreRun` is called, not from the run's snapshot. A stage scorer grades visits of its stages, nested stages included, and not `solo` visits. A worker scorer grades the visits that worker did, `solo` included, and not a nested stage's visit, which only repeats the outputs of the visits inside it.
+- **`scoreRun`.** The body is `{ "visit": seq }`, or `{}` for the task scorers of a `done` run. It answers 201 when it stored a new decision and 200 with the stored decisions otherwise. A visit with no stored result, a task call on a run that is not `done`, or a run that `failed` or was `cancelled` is a 409. A sampled scorer with no `default` executor is a 422 and stores nothing.
+- **Sampling.** The server draws a number in [0, 1) and samples when it is below `samplingRate / 100`. The draw and the decision are stored in `scorer_samples`, sampled or not, and a scorer with `samplingRate: 0` gets a `skipped` row and no session.
+- **The judge.** Model: the scorer's `model`, then `scorerDefaults.model`. Runner and `mcpServers`: the scorer's, then `scorerDefaults`. Secrets: only the scorer file's own, filtered by the root allowlist; `scorerDefaults.secrets` is not passed down (see below). Network policy: the root `networkPolicy`. No repositories.
+- **The packet.** `kind: scorer`, `scorer` names it, `mode` is the scored visit's mode or `task`. `instructions` hold a fixed judge role, `rubric`, `labels`, and a result contract that asks for `{ "label": ... }`. `materials` hold the intent, the scored visit as `stageResult`, and the end of that visit's final stage session log (at most 100 KB, as stored, so already redacted) as `log`. A task scorer gets the latest outputs of each stage as `earlierOutputs` and no log.
+- **Retries.** A bad label, a missing or malformed `result.json`, a non-zero exit, or a lease that expires fails the judge's attempt. It retries up to the run's `maxAttemptsPerVisit`; then the decision is `failed`. A judge never moves the run.
+- **Ends of runs.** A judge keeps running after its run is `done`, and runners claim judges of `gated` and `done` runs. When a run fails or is cancelled, its waiting judges are cancelled.
+- **Views.** `Run` carries `scores` (every score, oldest first) and `scoring` (every decision); each `Visit` carries its own `scores`. The run's `packet` is never a judge's. The console's visit table has a Score column with each label, its score and whether it passed, and judges still at work; task scores have their own panel. The run page keeps polling while any session, a judge included, is unfinished.
+
+Open questions this build found in the design:
+
+- `scorerDefaults.secrets` exists in the schema, but this page says a judge gets no secrets unless the scorer file declares them. The build follows this page and ignores `scorerDefaults.secrets`.
+- Scoring reads scorer files from the live tree, so an edit between a visit and its scoring changes the rubric, and a run cannot be rescored as it was. The snapshot could carry the scorers instead.
+- A factory that stops validating leaves its runs unscored, and the sweep asks for them every tick until it validates again. Nothing tells the operator why.

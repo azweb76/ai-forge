@@ -1038,6 +1038,14 @@ paths:
       x-forge-phase: 6
       tags: [scoring]
       summary: Score a finished stage or task.
+      description: |
+        Picks the factory's scorers for one stored visit (`visit` set: stage and worker scorers),
+        or for the run once it is `done` (`visit` absent: task scorers). Scorer files are read
+        from the factory's tree now; the factory must validate. Each scorer's sample is drawn once
+        and stored, and each sampled scorer gets one scorer session. Calling it again for the same
+        visit and scorer returns the stored decision and queues nothing. The server's scorer
+        client calls it with the service credential after each stored visit and when a run
+        reaches `done`.
       security:
         - operatorToken: []
         - serviceCredential: []
@@ -1049,12 +1057,28 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/LaterPhaseBody"
+              $ref: "#/components/schemas/ScoreRunRequest"
       responses:
-        "201": { $ref: "#/components/responses/LaterPhaseOk" }
+        "200":
+          description: Nothing new; the stored decisions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScoreDecisions"
+        "201":
+          description: At least one new decision was stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScoreDecisions"
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /factories/{factory}/benchmarks/{suite}/trials:
     post:
       operationId: createBenchmarkTrial
@@ -2027,7 +2051,7 @@ components:
           type: string
     Visit:
       type: object
-      required: [seq, scope, stage, worker, mode, status, attempts, artifacts, gates]
+      required: [seq, scope, stage, worker, mode, status, attempts, artifacts, gates, scores]
       properties:
         seq:
           type: integer
@@ -2071,6 +2095,91 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/GateRecord"
+        scores:
+          type: array
+          description: Scores of this visit, oldest first.
+          items:
+            $ref: "#/components/schemas/ScoreView"
+    ScoreView:
+      type: object
+      required: [scorer, label, score, passingScore, passed, createdAt]
+      properties:
+        visit:
+          type: integer
+          format: int64
+          description: The scored visit. Absent for a task scorer's score.
+        scorer:
+          type: string
+          description: The scorer's `name`.
+        label:
+          type: string
+        score:
+          type: number
+          description: The label's score, from 0 to 1.
+        passingScore:
+          type: number
+        passed:
+          type: boolean
+          description: Whether `score` is at least `passingScore`.
+        sessionId:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    ScoreDecision:
+      type: object
+      required: [scorer, target, samplingRate, sampled, status]
+      properties:
+        scorer:
+          type: string
+        target:
+          type: string
+          enum: [stage, worker, task]
+        visit:
+          type: integer
+          format: int64
+        samplingRate:
+          type: number
+        sampled:
+          type: boolean
+          description: Drawn once per visit and scorer, and stored.
+        status:
+          type: string
+          enum: [skipped, queued, scored, failed, cancelled]
+          description: |
+            `skipped` when not sampled, `queued` while the judge runs, then `scored` or `failed`.
+            `cancelled` when the run failed or was cancelled first.
+        sessionId:
+          type: string
+        error:
+          type: string
+          description: Why the judge failed or was cancelled.
+        createdAt:
+          type: string
+          format: date-time
+    ScoreRunRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        visit:
+          type: integer
+          format: int64
+          minimum: 1
+          description: The visit to score, by `seq`. Absent scores the run, which must be `done`.
+    ScoreDecisions:
+      type: object
+      required: [run, decisions]
+      properties:
+        run:
+          type: string
+        visit:
+          type: integer
+          format: int64
+        decisions:
+          type: array
+          description: One for each scorer that targets the visit or the task, by name.
+          items:
+            $ref: "#/components/schemas/ScoreDecision"
     SessionView:
       type: object
       required: [id, kind, visit, stage, status, attempt, createdAt]
@@ -2083,6 +2192,7 @@ components:
         visit:
           type: integer
           format: int64
+          description: The visit's `seq`; 0 for a task scorer.
         stage:
           type: string
         status:
@@ -2156,6 +2266,8 @@ components:
         - visits
         - sessions
         - openGates
+        - scores
+        - scoring
       properties:
         id:
           type: string
@@ -2209,6 +2321,16 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/OpenGate"
+        scores:
+          type: array
+          description: Every score of the run, task scores included, oldest first.
+          items:
+            $ref: "#/components/schemas/ScoreView"
+        scoring:
+          type: array
+          description: Every scoring decision of the run, sampled or not.
+          items:
+            $ref: "#/components/schemas/ScoreDecision"
         packet:
           $ref: "#/components/schemas/Packet"
     Harness:
@@ -2288,6 +2410,24 @@ components:
         result:
           type: string
           description: What to write to `result.json`.
+        rubric:
+          type: string
+          description: For a scorer session, the scorer's body.
+        labels:
+          type: array
+          description: For a scorer session, the labels the judge picks one of.
+          items:
+            $ref: "#/components/schemas/ScorerLabel"
+    ScorerLabel:
+      type: object
+      required: [value, score]
+      properties:
+        value:
+          type: string
+        score:
+          type: number
+        description:
+          type: string
     EarlierOutput:
       type: object
       required: [visit, stage, worker, artifacts]
@@ -2337,6 +2477,11 @@ components:
             $ref: "#/components/schemas/EarlierOutput"
         stageResult:
           $ref: "#/components/schemas/EarlierOutput"
+        log:
+          type: string
+          description: |
+            For a scorer session on a visit, the end of that visit's stage session log from its
+            last attempt, as stored (redacted), at most 100 KB.
         gateAnswers:
           type: array
           items:
@@ -2390,7 +2535,7 @@ components:
       properties:
         kind:
           type: string
-          enum: [stage, routing]
+          enum: [stage, routing, scorer]
         run:
           type: string
         session:
@@ -2401,13 +2546,17 @@ components:
           type: string
         worker:
           type: string
-          description: The worker that runs this session.
+          description: The worker that runs this session. For a scorer session, the worker whose work is judged.
         visit:
           type: integer
           format: int64
         mode:
           type: string
-          enum: [inline, child, scope, start, solo]
+          enum: [inline, child, scope, start, solo, task]
+          description: For a scorer session, the scored visit's mode, or `task` for a task scorer.
+        scorer:
+          type: string
+          description: For a scorer session, the scorer's `name`.
         executor:
           type: string
           description: The `executors` row, a harness type or `default`.
@@ -2632,7 +2781,7 @@ components:
           format: date-time
         kind:
           type: string
-          enum: [stage, routing]
+          enum: [stage, routing, scorer]
         runId:
           type: string
         factory:

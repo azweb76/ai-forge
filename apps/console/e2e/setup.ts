@@ -7,7 +7,8 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { repoRoot, stateFile, type E2EState } from "./env";
 
-/** The agent: slow output on intake (15 lines, one a second) so the browser can follow the log, then the example's stages. */
+/** The agent: slow output on intake (15 lines, one a second) so the browser can follow the log, then the example's stages,
+ * and the judge of the implement scorer that setup adds. */
 const SCRIPT = `#!/bin/sh
 set -eu
 cat > /dev/null
@@ -23,8 +24,25 @@ case "$FORGE_SESSION_KIND:$FORGE_STAGE" in
   stage:audit) echo '{"outputs":"PASS"}' > $r ;;
   routing:audit) echo '{"next":"handoff"}' > $r ;;
   stage:handoff) echo '{"outputs":"Opened it.","pullRequest":"https://example.test/acme/widgets/pull/1"}' > $r ;;
+  scorer:implement) echo "judging"; echo '{"label":"approve"}' > $r ;;
   *) echo "unexpected $FORGE_SESSION_KIND:$FORGE_STAGE" >&2; exit 5 ;;
 esac
+`;
+
+const SCORER = `---
+name: implement-review
+description: Grades the implement stage's change against the plan.
+stages: [implement]
+labels:
+  - value: approve
+    score: 1
+    description: The change does what the plan says.
+  - value: revise
+    score: 0
+    description: The change misses part of the plan.
+passingScore: 0.5
+---
+Read the plan and the change. Choose approve when the change does what the plan says, and revise otherwise.
 `;
 
 function git(cwd: string, ...args: string[]) {
@@ -54,7 +72,10 @@ export default async function setup() {
   const factory = join(root, "factory");
   cpSync(join(repoRoot, "examples/spec-driven"), factory, { recursive: true });
   const f = join(factory, "factory.yaml");
-  writeFileSync(f, readFileSync(f, "utf8").replace("\n  runner: linux\n", "\n"));
+  writeFileSync(f, readFileSync(f, "utf8").replace("\n  runner: linux\n", "\n") + "scorerDefaults:\n  model: judge-model\n");
+  // A scorer on the implement stage, so the run detail shows a score.
+  mkdirSync(join(factory, "scorers/implement-review"), { recursive: true });
+  writeFileSync(join(factory, "scorers/implement-review/scorer.md"), SCORER);
   git(factory, "init", "-q");
   git(factory, "add", "-A");
   git(factory, "commit", "-q", "-m", "factory");
@@ -71,7 +92,7 @@ export default async function setup() {
       FORGE_FACTORY: factory,
       FORGE_DB: join(root, "forge.sqlite"),
       FORGE_CONSOLE_DIR: consoleDir,
-      FORGE_EXECUTORS: JSON.stringify({ "claude-code": ["/bin/sh", script] }),
+      FORGE_EXECUTORS: JSON.stringify({ "claude-code": ["/bin/sh", script], default: ["/bin/sh", script] }),
       GITHUB_TOKEN: "ghp_e2e",
       ANTHROPIC_API_KEY: "sk-e2e",
       SENTRY_WEBHOOK_SECRET: "sentry-e2e",

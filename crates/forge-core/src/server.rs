@@ -463,6 +463,7 @@ pub fn handlers() -> BTreeMap<&'static str, Handler> {
     m.insert("getRun", |s, r| Box::pin(api_runs::get_run(s, r)));
     m.insert("cancelRun", |s, r| Box::pin(api_runs::cancel_run(s, r)));
     m.insert("answerGate", |s, r| Box::pin(api_runs::answer_gate(s, r)));
+    m.insert("scoreRun", |s, r| Box::pin(api_runs::score_run(s, r)));
     m.insert("registerRunner", |s, r| Box::pin(api_runs::register_runner(s, r)));
     m.insert("listRunners", |s, r| Box::pin(api_runs::list_runners(s, r)));
     m.insert("claimSession", |s, r| Box::pin(api_runs::claim_session(s, r)));
@@ -1037,7 +1038,8 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
             }
         }
     });
-    // The scheduler: schedule triggers fire through createRun with the service credential.
+    // The scheduler: schedule triggers fire through createRun with the service credential, and
+    // the scorer client's sweep asks scoreRun for anything left unscored.
     let sched = Arc::downgrade(&state);
     tokio::spawn(async move {
         let mut every = tokio::time::interval(scheduler::INTERVAL);
@@ -1045,6 +1047,8 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
             every.tick().await;
             let Some(s) = sched.upgrade() else { break };
             scheduler::tick(&s).await;
+            // Scoring a restart or a failed call left unfinished.
+            api_runs::score_sweep(&s).await;
         }
     });
     let app = app(state);

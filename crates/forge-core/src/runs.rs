@@ -57,7 +57,7 @@ pub enum EngineError {
     Db(#[from] rusqlite::Error),
 }
 
-type R<T> = Result<T, EngineError>;
+pub(crate) type R<T> = Result<T, EngineError>;
 
 // ---- requests and results ------------------------------------------------------------------
 
@@ -298,8 +298,8 @@ struct Ctx {
 }
 
 #[derive(Debug, Clone)]
-struct VisitRow {
-    id: i64,
+pub(crate) struct VisitRow {
+    pub(crate) id: i64,
     seq: i64,
     scope: usize,
     stage: String,
@@ -342,7 +342,7 @@ fn load_visit(tx: &Transaction, id: i64) -> R<VisitRow> {
 
 /// The executors a factory's sessions use: the forge-wide defaults, with the factory's own
 /// rows in their place.
-fn load_executors(tx: &Transaction, factory: &str) -> R<BTreeMap<String, Vec<String>>> {
+pub(crate) fn load_executors(tx: &Transaction, factory: &str) -> R<BTreeMap<String, Vec<String>>> {
     let mut st = tx.prepare(
         "SELECT harness, argv FROM executors WHERE factory_id IS NULL OR factory_id = ?1
          ORDER BY factory_id IS NOT NULL",
@@ -451,7 +451,7 @@ fn resolve_in(snap: &Snapshot, origin: Option<&Origin>, worker: &str) -> Result<
 
 // ---- create --------------------------------------------------------------------------------
 
-fn diagnostic(rule: &str, file: &str, pointer: &str, message: String) -> Diagnostic {
+pub(crate) fn diagnostic(rule: &str, file: &str, pointer: &str, message: String) -> Diagnostic {
     Diagnostic {
         severity: Severity::Error,
         rule: rule.to_string(),
@@ -785,7 +785,7 @@ pub fn create_run(
 
 // ---- moving through the blueprint ----------------------------------------------------------
 
-fn touch(tx: &Transaction, run: &str, now: i64) -> R<()> {
+pub(crate) fn touch(tx: &Transaction, run: &str, now: i64) -> R<()> {
     tx.execute("UPDATE runs SET updated_at = ?2 WHERE id = ?1", params![run, now])?;
     Ok(())
 }
@@ -813,11 +813,20 @@ fn finish_run(tx: &Transaction, run: &str, status: &str, reason: Option<&str>, n
         "UPDATE runs SET status = ?2, reason = ?3, updated_at = ?4, finished_at = ?4 WHERE id = ?1",
         params![run, status, reason, now],
     )?;
+    // A run that is done keeps its scorer sessions: they judge work that is finished. Any other
+    // end stops them too.
+    let keep_scorers = status == "done";
     tx.execute(
         "UPDATE sessions SET status = 'cancelled', lease_id = NULL, lease_expires_at = NULL, finished_at = ?2
-         WHERE run_id = ?1 AND status IN ('ready', 'preparing', 'running')",
-        params![run, now],
+         WHERE run_id = ?1 AND status IN ('ready', 'preparing', 'running') AND (kind != 'scorer' OR NOT ?3)",
+        params![run, now, keep_scorers],
     )?;
+    if !keep_scorers {
+        tx.execute(
+            "UPDATE scorer_samples SET status = 'cancelled', error = ?2 WHERE run_id = ?1 AND status = 'queued'",
+            params![run, format!("the run is {status}")],
+        )?;
+    }
     let visit_status = if status == "done" { "done" } else { status };
     tx.execute(
         "UPDATE stage_visits SET status = ?2, finished_at = ?3
@@ -1093,7 +1102,7 @@ fn end_scope(tx: &Transaction, env: &Env, ctx: &mut Ctx, scope: usize) -> R<()> 
 
 // ---- packets -------------------------------------------------------------------------------
 
-fn earlier(tx: &Transaction, run: &str, sql_filter: &str, args: &[&dyn rusqlite::ToSql]) -> R<Vec<Value>> {
+pub(crate) fn earlier(tx: &Transaction, run: &str, sql_filter: &str, args: &[&dyn rusqlite::ToSql]) -> R<Vec<Value>> {
     let sql = format!(
         "SELECT seq, stage, worker, outputs, artifacts FROM stage_visits WHERE run_id = ?1 AND outputs IS NOT NULL {sql_filter} ORDER BY seq"
     );
@@ -1365,13 +1374,14 @@ fn queue_session(tx: &Transaction, env: &Env, ctx: &mut Ctx, visit: &VisitRow, k
 // ---- sessions ------------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
-struct SessionRow {
-    id: String,
-    run_id: String,
-    visit_id: i64,
-    kind: String,
+pub(crate) struct SessionRow {
+    pub(crate) id: String,
+    pub(crate) run_id: String,
+    /// None for a task scorer's session.
+    pub(crate) visit_id: Option<i64>,
+    pub(crate) kind: String,
     status: String,
-    attempt: i64,
+    pub(crate) attempt: i64,
     packet: Value,
     secrets: Vec<String>,
     lease_id: Option<String>,
@@ -1423,12 +1433,19 @@ fn live_session(tx: &Transaction, id: &str, lease: &str) -> R<SessionRow> {
 /// Fails the current attempt. The session returns to ready until the visit has failed
 /// `maxAttemptsPerVisit` times; then the run fails.
 fn fail_attempt(tx: &Transaction, env: &Env, session: &SessionRow, reason: &str) -> R<Accepted> {
+    if session.kind == "scorer" {
+        // A judge's failure stays with its score; the run does not move.
+        return crate::score::fail_attempt(tx, env, session, reason);
+    }
     let ctx = load_ctx(tx, &session.run_id)?;
+    let visit_id = session
+        .visit_id
+        .ok_or_else(|| EngineError::Conflict(format!("session {} has no visit", session.id)))?;
     tx.execute(
         "UPDATE stage_visits SET attempts = attempts + 1 WHERE id = ?1",
-        [session.visit_id],
+        [visit_id],
     )?;
-    let visit = load_visit(tx, session.visit_id)?;
+    let visit = load_visit(tx, visit_id)?;
     let reason = crate::runs::truncate(reason, 2000);
     if visit.attempts >= ctx.run.max_attempts {
         tx.execute(
@@ -1598,7 +1615,8 @@ pub fn claim(
         .query_row(
             "SELECT s.id, s.runner, s.runner_spec, s.factory_id FROM sessions s
              JOIN runs r ON r.id = s.run_id JOIN factories f ON f.id = s.factory_id
-             WHERE s.status = 'ready' AND r.status = 'running' AND f.removed_at IS NULL
+             WHERE s.status = 'ready' AND f.removed_at IS NULL
+               AND (r.status = 'running' OR (s.kind = 'scorer' AND r.status IN ('gated', 'done')))
                AND EXISTS (SELECT 1 FROM json_each(?1) p
                            WHERE json_extract(p.value, '$[0]') = s.factory_id
                              AND json_extract(p.value, '$[1]') = COALESCE(s.runner, 'host'))
@@ -1800,12 +1818,29 @@ pub fn submit_result(tx: &Transaction, env: &Env, session: &str, req: &SubmitRes
     let Some(raw) = raw else {
         return fail_attempt(tx, env, &s, &format!("the session wrote no result.json{runner_error}"));
     };
+    if s.kind == "scorer" {
+        return match crate::score::accept(tx, env, &s, &raw)? {
+            Ok(()) => {
+                finish_session(tx, env, &s)?;
+                Ok(Accepted {
+                    session_id: s.id.clone(),
+                    outcome: "accepted".into(),
+                    detail: None,
+                    run_status: run_status(tx, &s.run_id)?,
+                })
+            }
+            Err(e) => fail_attempt(tx, env, &s, &e),
+        };
+    }
     let result: SessionResult = match serde_json::from_value(raw) {
         Ok(r) => r,
         Err(e) => return fail_attempt(tx, env, &s, &format!("result.json does not match the contract: {e}")),
     };
     let mut ctx = load_ctx(tx, &s.run_id)?;
-    let visit = load_visit(tx, s.visit_id)?;
+    let visit_id = s
+        .visit_id
+        .ok_or_else(|| EngineError::Conflict(format!("session {} has no visit", s.id)))?;
+    let visit = load_visit(tx, visit_id)?;
     let edges = ctx.edges(&visit)?;
     let when_gates: Vec<String> = if matches!(visit.mode.as_str(), "start" | "solo") {
         Vec::new()
@@ -1934,7 +1969,7 @@ pub fn submit_result(tx: &Transaction, env: &Env, session: &str, req: &SubmitRes
     Ok(accepted(&run_status(tx, &ctx.run.id)?))
 }
 
-fn finish_session(tx: &Transaction, env: &Env, s: &SessionRow) -> R<()> {
+pub(crate) fn finish_session(tx: &Transaction, env: &Env, s: &SessionRow) -> R<()> {
     tx.execute(
         "UPDATE sessions SET status = 'finished', error = NULL, lease_id = NULL, lease_expires_at = NULL,
                              finished_at = ?2 WHERE id = ?1",
@@ -1943,7 +1978,7 @@ fn finish_session(tx: &Transaction, env: &Env, s: &SessionRow) -> R<()> {
     Ok(())
 }
 
-fn run_status(tx: &Transaction, run: &str) -> R<String> {
+pub(crate) fn run_status(tx: &Transaction, run: &str) -> R<String> {
     Ok(tx.query_row("SELECT status FROM runs WHERE id = ?1", [run], |r| r.get(0))?)
 }
 
@@ -2023,11 +2058,11 @@ pub fn answer_gate(tx: &Transaction, env: &Env, run: &str, gate: &str, answer: &
 
 // ---- views ---------------------------------------------------------------------------------
 
-fn opt_time(v: Option<i64>) -> Option<String> {
+pub(crate) fn opt_time(v: Option<i64>) -> Option<String> {
     v.map(time)
 }
 
-fn put<T: Into<Value>>(m: &mut Map<String, Value>, k: &str, v: Option<T>) {
+pub(crate) fn put<T: Into<Value>>(m: &mut Map<String, Value>, k: &str, v: Option<T>) {
     if let Some(v) = v {
         m.insert(k.into(), v.into());
     }
@@ -2161,6 +2196,8 @@ pub fn run_view(conn: &rusqlite::Connection, run: &str, now: i64) -> R<Value> {
             gates.entry(v).or_default().push(g);
         }
     }
+    // Scores by visit (task scores under 0), and every scoring decision.
+    let (mut visit_scores, all_scores, scoring) = crate::score::views(conn, run)?;
     let mut seq_of: HashMap<i64, (i64, String)> = HashMap::new();
     let mut visits = Vec::new();
     let mut open_gates = Vec::new();
@@ -2218,6 +2255,10 @@ pub fn run_view(conn: &rusqlite::Connection, run: &str, now: i64) -> R<Value> {
             );
             put(&mut v, "next", next);
             v.insert("gates".into(), Value::Array(vg));
+            v.insert(
+                "scores".into(),
+                Value::Array(visit_scores.remove(&id).unwrap_or_default()),
+            );
             visits.push(Value::Object(v));
         }
     }
@@ -2234,7 +2275,7 @@ pub fn run_view(conn: &rusqlite::Connection, run: &str, now: i64) -> R<Value> {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
-                r.get::<_, i64>(2)?,
+                r.get::<_, Option<i64>>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, i64>(4)?,
                 r.get::<_, Option<String>>(5)?,
@@ -2269,8 +2310,11 @@ pub fn run_view(conn: &rusqlite::Connection, run: &str, now: i64) -> R<Value> {
                 started,
                 placement,
             ) = row?;
-            let (seq, stage) = seq_of.get(&visit).cloned().unwrap_or((0, String::new()));
-            if matches!(status.as_str(), "ready" | "preparing" | "running") {
+            let (seq, stage) = visit
+                .and_then(|v| seq_of.get(&v).cloned())
+                .unwrap_or((0, String::new()));
+            // The packet shown is the run's own work; a judge's packet stays on its session.
+            if kind != "scorer" && matches!(status.as_str(), "ready" | "preparing" | "running") {
                 packet = serde_json::from_str(&p).ok();
             }
             let mut s = Map::new();
@@ -2300,6 +2344,8 @@ pub fn run_view(conn: &rusqlite::Connection, run: &str, now: i64) -> R<Value> {
     m.insert("visits".into(), Value::Array(visits));
     m.insert("sessions".into(), Value::Array(sessions));
     m.insert("openGates".into(), Value::Array(open_gates));
+    m.insert("scores".into(), Value::Array(all_scores));
+    m.insert("scoring".into(), Value::Array(scoring));
     put(&mut m, "packet", packet);
     Ok(Value::Object(m))
 }

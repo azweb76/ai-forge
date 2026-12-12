@@ -583,7 +583,16 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Score a finished stage or task. */
+        /**
+         * Score a finished stage or task.
+         * @description Picks the factory's scorers for one stored visit (`visit` set: stage and worker scorers),
+         *     or for the run once it is `done` (`visit` absent: task scorers). Scorer files are read
+         *     from the factory's tree now; the factory must validate. Each scorer's sample is drawn once
+         *     and stored, and each sampled scorer gets one scorer session. Calling it again for the same
+         *     visit and scorer returns the stored decision and queues nothing. The server's scorer
+         *     client calls it with the service credential after each stored visit and when a run
+         *     reaches `done`.
+         */
         post: operations["scoreRun"];
         delete?: never;
         options?: never;
@@ -1114,12 +1123,70 @@ export interface components {
             /** @description The edge the routing decision followed. */
             next?: string;
             gates: components["schemas"]["GateRecord"][];
+            /** @description Scores of this visit, oldest first. */
+            scores: components["schemas"]["ScoreView"][];
+        };
+        ScoreView: {
+            /**
+             * Format: int64
+             * @description The scored visit. Absent for a task scorer's score.
+             */
+            visit?: number;
+            /** @description The scorer's `name`. */
+            scorer: string;
+            label: string;
+            /** @description The label's score, from 0 to 1. */
+            score: number;
+            passingScore: number;
+            /** @description Whether `score` is at least `passingScore`. */
+            passed: boolean;
+            sessionId?: string;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        ScoreDecision: {
+            scorer: string;
+            /** @enum {string} */
+            target: "stage" | "worker" | "task";
+            /** Format: int64 */
+            visit?: number;
+            samplingRate: number;
+            /** @description Drawn once per visit and scorer, and stored. */
+            sampled: boolean;
+            /**
+             * @description `skipped` when not sampled, `queued` while the judge runs, then `scored` or `failed`.
+             *     `cancelled` when the run failed or was cancelled first.
+             * @enum {string}
+             */
+            status: "skipped" | "queued" | "scored" | "failed" | "cancelled";
+            sessionId?: string;
+            /** @description Why the judge failed or was cancelled. */
+            error?: string;
+            /** Format: date-time */
+            createdAt?: string;
+        };
+        ScoreRunRequest: {
+            /**
+             * Format: int64
+             * @description The visit to score, by `seq`. Absent scores the run, which must be `done`.
+             */
+            visit?: number;
+        };
+        ScoreDecisions: {
+            run: string;
+            /** Format: int64 */
+            visit?: number;
+            /** @description One for each scorer that targets the visit or the task, by name. */
+            decisions: components["schemas"]["ScoreDecision"][];
         };
         SessionView: {
             id: string;
             /** @enum {string} */
             kind: "stage" | "routing" | "scorer";
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description The visit's `seq`; 0 for a task scorer.
+             */
             visit: number;
             stage: string;
             /**
@@ -1191,6 +1258,10 @@ export interface components {
             visits: components["schemas"]["Visit"][];
             sessions: components["schemas"]["SessionView"][];
             openGates: components["schemas"]["OpenGate"][];
+            /** @description Every score of the run, task scores included, oldest first. */
+            scores: components["schemas"]["ScoreView"][];
+            /** @description Every scoring decision of the run, sampled or not. */
+            scoring: components["schemas"]["ScoreDecision"][];
             packet?: components["schemas"]["Packet"];
         };
         Harness: {
@@ -1237,6 +1308,15 @@ export interface components {
             skills: components["schemas"]["Skill"][];
             /** @description What to write to `result.json`. */
             result: string;
+            /** @description For a scorer session, the scorer's body. */
+            rubric?: string;
+            /** @description For a scorer session, the labels the judge picks one of. */
+            labels?: components["schemas"]["ScorerLabel"][];
+        };
+        ScorerLabel: {
+            value: string;
+            score: number;
+            description?: string;
         };
         EarlierOutput: {
             /** Format: int64 */
@@ -1261,6 +1341,11 @@ export interface components {
             /** @description For an inline stage, every earlier visit by the same worker in the scope. */
             sameWorker?: components["schemas"]["EarlierOutput"][];
             stageResult?: components["schemas"]["EarlierOutput"];
+            /**
+             * @description For a scorer session on a visit, the end of that visit's stage session log from its
+             *     last attempt, as stored (redacted), at most 100 KB.
+             */
+            log?: string;
             gateAnswers: components["schemas"]["GateAnswer"][];
             delivery?: components["schemas"]["DeliveryMaterials"];
         };
@@ -1281,17 +1366,22 @@ export interface components {
         };
         Packet: {
             /** @enum {string} */
-            kind: "stage" | "routing";
+            kind: "stage" | "routing" | "scorer";
             run: string;
             session: string;
             scope: string;
             stage: string;
-            /** @description The worker that runs this session. */
+            /** @description The worker that runs this session. For a scorer session, the worker whose work is judged. */
             worker: string;
             /** Format: int64 */
             visit: number;
-            /** @enum {string} */
-            mode: "inline" | "child" | "scope" | "start" | "solo";
+            /**
+             * @description For a scorer session, the scored visit's mode, or `task` for a task scorer.
+             * @enum {string}
+             */
+            mode: "inline" | "child" | "scope" | "start" | "solo" | "task";
+            /** @description For a scorer session, the scorer's `name`. */
+            scorer?: string;
             /** @description The `executors` row, a harness type or `default`. */
             executor: string;
             argv: string[];
@@ -1404,7 +1494,7 @@ export interface components {
             /** Format: date-time */
             leaseExpiresAt: string;
             /** @enum {string} */
-            kind: "stage" | "routing";
+            kind: "stage" | "routing" | "scorer";
             runId: string;
             /** @description The id of the run's factory. The runner sets `FORGE_FACTORY_ID` to it. */
             factory: string;
@@ -2764,14 +2854,36 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["LaterPhaseBody"];
+                "application/json": components["schemas"]["ScoreRunRequest"];
             };
         };
         responses: {
-            201: components["responses"]["LaterPhaseOk"];
+            /** @description Nothing new; the stored decisions. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScoreDecisions"];
+                };
+            };
+            /** @description At least one new decision was stored. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScoreDecisions"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             421: components["responses"]["MisdirectedRequest"];
-            501: components["responses"]["NotImplemented"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
         };
     };
     createBenchmarkTrial: {

@@ -276,6 +276,84 @@ const MIGRATION_5: &str = "
     ALTER TABLE stage_visits_5 RENAME TO stage_visits;
 ";
 
+/// Phase 6: scores. `scorer_samples` holds one sampling decision for each run, visit (none for a
+/// task scorer) and scorer, so asking again never draws again; `scores` holds a judge's accepted
+/// label. `sessions` is rebuilt so a task scorer's session needs no visit. `scored_at` marks the
+/// visits and runs the scorer client has asked about; rows from before this phase count as asked.
+const MIGRATION_6: &str = "
+    CREATE TABLE scorer_samples (
+        id             TEXT PRIMARY KEY,
+        factory_id     TEXT NOT NULL REFERENCES factories(id),
+        run_id         TEXT NOT NULL REFERENCES runs(id),
+        visit_id       INTEGER REFERENCES stage_visits(id),
+        scorer         TEXT NOT NULL,
+        slug           TEXT NOT NULL,
+        target         TEXT NOT NULL CHECK (target IN ('stage', 'worker', 'task')),
+        sampling_rate  REAL NOT NULL,
+        draw           REAL NOT NULL,
+        sampled        INTEGER NOT NULL,
+        labels         TEXT NOT NULL,
+        passing_score  REAL NOT NULL,
+        session_id     TEXT,
+        status         TEXT NOT NULL CHECK (status IN ('skipped', 'queued', 'scored', 'failed', 'cancelled')),
+        error          TEXT,
+        requested_by   TEXT NOT NULL,
+        created_at     INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX scorer_samples_key ON scorer_samples (run_id, ifnull(visit_id, 0), scorer);
+    CREATE TABLE scores (
+        id             TEXT PRIMARY KEY,
+        factory_id     TEXT NOT NULL REFERENCES factories(id),
+        run_id         TEXT NOT NULL REFERENCES runs(id),
+        visit_id       INTEGER REFERENCES stage_visits(id),
+        sample_id      TEXT NOT NULL UNIQUE REFERENCES scorer_samples(id),
+        scorer         TEXT NOT NULL,
+        label          TEXT NOT NULL,
+        score          REAL NOT NULL,
+        passing_score  REAL NOT NULL,
+        passed         INTEGER NOT NULL,
+        session_id     TEXT NOT NULL,
+        created_at     INTEGER NOT NULL
+    );
+    CREATE INDEX scores_by_run ON scores (run_id);
+    ALTER TABLE stage_visits ADD COLUMN scored_at INTEGER;
+    UPDATE stage_visits SET scored_at = created_at;
+    ALTER TABLE runs ADD COLUMN scored_at INTEGER;
+    UPDATE runs SET scored_at = created_at;
+    CREATE TABLE sessions_6 (
+        id                TEXT PRIMARY KEY,
+        run_id            TEXT NOT NULL REFERENCES runs(id),
+        visit_id          INTEGER REFERENCES stage_visits(id),
+        kind              TEXT NOT NULL CHECK (kind IN ('stage', 'routing', 'scorer')),
+        runner            TEXT,
+        status            TEXT NOT NULL
+            CHECK (status IN ('ready', 'preparing', 'running', 'finished', 'failed', 'cancelled')),
+        attempt           INTEGER NOT NULL DEFAULT 0,
+        packet            TEXT NOT NULL,
+        secrets           TEXT NOT NULL DEFAULT '[]',
+        lease_id          TEXT UNIQUE,
+        lease_expires_at  INTEGER,
+        machine_id        TEXT,
+        exit_code         INTEGER,
+        result            TEXT,
+        error             TEXT,
+        created_at        INTEGER NOT NULL,
+        claimed_at        INTEGER,
+        finished_at       INTEGER,
+        runner_spec       TEXT,
+        placement         TEXT,
+        started_at        INTEGER,
+        factory_id        TEXT REFERENCES factories(id)
+    );
+    INSERT INTO sessions_6 SELECT id, run_id, visit_id, kind, runner, status, attempt, packet, secrets, lease_id,
+        lease_expires_at, machine_id, exit_code, result, error, created_at, claimed_at, finished_at, runner_spec,
+        placement, started_at, factory_id FROM sessions;
+    DROP TABLE sessions;
+    ALTER TABLE sessions_6 RENAME TO sessions;
+    CREATE INDEX sessions_ready ON sessions (status, created_at);
+    CREATE INDEX sessions_ready_by_factory ON sessions (status, factory_id, created_at);
+";
+
 /// The factory id an existing install's rows move under.
 pub const DEFAULT_FACTORY: &str = "default";
 
@@ -510,6 +588,10 @@ impl Db {
         if current < 5 {
             tx.execute_batch(MIGRATION_5)?;
             tx.execute("INSERT INTO schema_migrations (version) VALUES (5)", [])?;
+        }
+        if current < 6 {
+            tx.execute_batch(MIGRATION_6)?;
+            tx.execute("INSERT INTO schema_migrations (version) VALUES (6)", [])?;
         }
         let broken: Option<String> = tx
             .query_row("SELECT \"table\" FROM pragma_foreign_key_check LIMIT 1", [], |r| {

@@ -53,6 +53,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 .bad { color: var(--bad); }
 .warn { color: var(--warn); }
 .good { color: var(--good); }
+.scores { list-style: none; margin: 0; padding: 0; }
 .status { display: inline-block; padding: 0.05rem 0.45rem; border-radius: 999px; border: 1px solid var(--line); font-size: 0.8rem; }
 .status.running, .status.preparing, .status.active { color: var(--accent); border-color: var(--accent); }
 .status.gated, .status.ready { color: var(--warn); border-color: var(--warn); }

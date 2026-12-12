@@ -19,6 +19,7 @@ pub mod resolve;
 pub mod runs;
 pub mod scheduler;
 pub mod schemas;
+pub mod score;
 pub mod server;
 pub mod snapshot;
 pub mod tokens;

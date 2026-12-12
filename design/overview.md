@@ -110,7 +110,8 @@ SQLite is the runtime record. The Open Factory Spec stays the files in the repo.
 | `runner_token_endpoints` | Token, factory id, runner name. A per-endpoint token has one row; a shared token has one per endpoint | 4b |
 | `executors` | Agent argv per factory and harness type, plus `default` for the `model` shorthand. A null factory id is the forge-wide default for that harness | 2 |
 | `webhook_deliveries` | Factory id, webhook or provider name, event, sender's delivery id, duplicate flag, status, each automation's filter result, run ids | 5 |
-| `scores` | Scorer name, label, numeric score, visit or run id | 6 |
+| `scorer_samples` | Factory id, run, visit or none for a task scorer, scorer, sampling rate, the draw and whether it was sampled, the judge's session, status | 6 |
+| `scores` | Scorer name, label, numeric score, passing score and whether it passed, visit or run id | 6 |
 | `benchmark_trials` | Factory id, suite, task slug, configuration, run id, pinned SHAs, factory revision, executor argv, image digest, correctness result | 7 |
 
 Migrations live in `crates/forge-core`. The runner receives a packet file in its workspace. Log chunks arrive during the session through `appendSessionLog`. After the session, the server copies the result into SQLite.
