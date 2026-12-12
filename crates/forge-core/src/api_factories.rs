@@ -1,0 +1,459 @@
+//! Handlers for factories and tokens (phase 4b): `listFactories`, `putFactory`, `deleteFactory`,
+//! `createRunnerToken`, and the admin and operator token operations.
+
+use crate::api_runs::{body, caller, env_name_ok, json_ok, runner_name_ok, segment, tx};
+use crate::db::{FACTORY_COLS, FactoryRow, factory_row};
+use crate::runs::{self, EngineError};
+use crate::server::{AppState, problem};
+use crate::{factories, tokens};
+use axum::extract::Request;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use rusqlite::{OptionalExtension, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::Arc;
+
+pub fn factory_json(f: &FactoryRow) -> Value {
+    let mut v = json!({
+        "id": f.id,
+        "displayName": f.display_name,
+        "sourceKind": "dir",
+        "source": f.source,
+        "enabled": f.enabled,
+        "createdAt": runs::time(f.created_at),
+        "updatedAt": runs::time(f.updated_at),
+    });
+    if let Some(at) = f.removed_at {
+        v["removedAt"] = json!(runs::time(at));
+    }
+    v
+}
+
+fn no_store(mut r: Response) -> Response {
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+/// `listFactories`: every factory the token reaches.
+pub async fn list_factories(state: Arc<AppState>, req: Request) -> Response {
+    let c = caller(&req);
+    let res = tx(&state, move |tx, _| {
+        let mut st = tx.prepare(&format!(
+            "SELECT {FACTORY_COLS} FROM factories WHERE removed_at IS NULL ORDER BY id"
+        ))?;
+        let rows: Vec<FactoryRow> = st.query_map([], factory_row)?.collect::<Result<_, _>>()?;
+        Ok(rows)
+    })
+    .await;
+    match res {
+        Ok(rows) => json_ok(json!({
+            "factories": rows.iter().filter(|f| c.sees(&f.id)).map(factory_json).collect::<Vec<_>>(),
+            "admin": c.is_admin(),
+        })),
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PutFactory {
+    source: String,
+    #[serde(default)]
+    enabled: Option<bool>,
+}
+
+/// `putFactory`: adds a factory or changes its directory or `enabled` flag.
+pub async fn put_factory(state: Arc<AppState>, req: Request) -> Response {
+    let id = segment(&req, 2);
+    if !factories::id_ok(&id) {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            format!("`{id}` is not a factory id; use 1 to 40 lower-case letters, digits and `-`"),
+            json!({}),
+        );
+    }
+    let b: PutFactory = match body(req).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    if b.source.trim().is_empty() || b.source.len() > 4096 || b.source.contains('\0') {
+        return problem(StatusCode::BAD_REQUEST, "source must be a directory path", json!({}));
+    }
+    let dir = factories::absolute(Path::new(b.source.trim()));
+    if !dir.is_dir() {
+        return problem(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("{} is not a directory on the server's host", dir.display()),
+            json!({ "diagnostics": [] }),
+        );
+    }
+    let name = factories::display_name(&dir).unwrap_or_else(|| id.clone());
+    let source = dir.to_string_lossy().into_owned();
+    let res = tx(&state, move |tx, env| {
+        let all: Vec<FactoryRow> = {
+            let mut st = tx.prepare(&format!("SELECT {FACTORY_COLS} FROM factories ORDER BY id"))?;
+            st.query_map([], factory_row)?.collect::<Result<_, _>>()?
+        };
+        let existing = all.iter().find(|f| f.id == id).cloned();
+        if existing.as_ref().is_some_and(|f| f.removed_at.is_some()) {
+            return Err(EngineError::Conflict(format!(
+                "the factory `{id}` was removed; its id is kept for its runs' history, so pick another id"
+            )));
+        }
+        for f in all.iter().filter(|f| f.id != id && f.removed_at.is_none()) {
+            if factories::overlaps(&dir, Path::new(&f.source)) {
+                let how = if dir == Path::new(&f.source) {
+                    "is the directory of"
+                } else {
+                    "overlaps the directory of"
+                };
+                return Err(EngineError::Conflict(format!(
+                    "{} {how} factory `{}` ({}); two factories may not share a directory or sit inside one another",
+                    dir.display(),
+                    f.id,
+                    f.source
+                )));
+            }
+        }
+        let enabled = b.enabled.unwrap_or(existing.as_ref().is_none_or(|f| f.enabled));
+        tx.execute(
+            "INSERT INTO factories (id, display_name, source, enabled, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+             ON CONFLICT (id) DO UPDATE SET display_name = excluded.display_name, source = excluded.source,
+                 enabled = excluded.enabled, updated_at = excluded.updated_at",
+            params![id, name, source, enabled, env.now],
+        )?;
+        let row = tx.query_row(
+            &format!("SELECT {FACTORY_COLS} FROM factories WHERE id = ?1"),
+            [&id],
+            factory_row,
+        )?;
+        Ok((existing.is_none(), row))
+    })
+    .await;
+    match res {
+        Ok((created, row)) => {
+            tracing::info!("putFactory {} {}", row.id, row.source);
+            let status = if created { StatusCode::CREATED } else { StatusCode::OK };
+            (status, axum::Json(factory_json(&row))).into_response()
+        }
+        Err(r) => r,
+    }
+}
+
+/// `deleteFactory`: marks the factory removed once no run is in progress. Its endpoints' tokens
+/// stop working; its rows stay for history.
+pub async fn delete_factory(state: Arc<AppState>, req: Request) -> Response {
+    let id = segment(&req, 2);
+    let res = tx(&state, move |tx, env| {
+        let row = tx
+            .query_row(
+                &format!("SELECT {FACTORY_COLS} FROM factories WHERE id = ?1 AND removed_at IS NULL"),
+                [&id],
+                factory_row,
+            )
+            .optional()?
+            .ok_or_else(|| EngineError::NotFound(format!("no factory `{id}`")))?;
+        let open: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM runs WHERE factory_id = ?1 AND status IN ('running', 'gated')",
+            [&id],
+            |r| r.get(0),
+        )?;
+        if open > 0 {
+            return Err(EngineError::Conflict(format!(
+                "factory `{id}` has {open} run(s) that are not finished; cancel them or let them finish first"
+            )));
+        }
+        tx.execute(
+            "UPDATE factories SET removed_at = ?2, updated_at = ?2, enabled = 0 WHERE id = ?1",
+            params![id, env.now],
+        )?;
+        // Tokens whose every endpoint is in this factory stop working; shared tokens lose it.
+        tx.execute(
+            "UPDATE runner_tokens SET revoked_at = ?2
+             WHERE revoked_at IS NULL AND id IN (SELECT token_id FROM runner_token_endpoints WHERE factory_id = ?1)
+               AND NOT EXISTS (SELECT 1 FROM runner_token_endpoints b
+                               WHERE b.token_id = runner_tokens.id AND b.factory_id <> ?1)",
+            params![id, env.now],
+        )?;
+        tx.execute(
+            "DELETE FROM runner_token_endpoints WHERE factory_id = ?1
+               AND token_id IN (SELECT id FROM runner_tokens WHERE revoked_at IS NULL)",
+            [&id],
+        )?;
+        let mut row = row;
+        row.removed_at = Some(env.now);
+        row.enabled = false;
+        row.updated_at = env.now;
+        Ok(row)
+    })
+    .await;
+    match res {
+        Ok(row) => {
+            tracing::info!("deleteFactory {}", row.id);
+            json_ok(factory_json(&row))
+        }
+        Err(r) => r,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct RunnerTokenReq {
+    endpoints: Vec<String>,
+    #[serde(default)]
+    token_env: Option<String>,
+}
+
+/// `createRunnerToken`: one token for shared endpoints in several factories.
+pub async fn create_runner_token(state: Arc<AppState>, req: Request) -> Response {
+    let b: RunnerTokenReq = match body(req).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for e in &b.endpoints {
+        let Some((f, n)) = e.split_once('/') else {
+            return problem(
+                StatusCode::BAD_REQUEST,
+                format!("`{e}` is not an endpoint; write it as factory/name"),
+                json!({}),
+            );
+        };
+        if !factories::id_ok(f) || !runner_name_ok(n) {
+            return problem(
+                StatusCode::BAD_REQUEST,
+                format!("`{e}` is not an endpoint; write it as factory/name"),
+                json!({}),
+            );
+        }
+        let p = (f.to_string(), n.to_string());
+        if !pairs.contains(&p) {
+            pairs.push(p);
+        }
+    }
+    if pairs.is_empty() || pairs.len() > 256 {
+        return problem(StatusCode::BAD_REQUEST, "name 1 to 256 endpoints", json!({}));
+    }
+    let env_name = b.token_env.unwrap_or_else(|| tokens::RUNNER_ENV.to_string());
+    if !env_name_ok(&env_name) {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            format!("`{env_name}` is not an environment variable name"),
+            json!({}),
+        );
+    }
+    let token = tokens::new_runner_token();
+    let hash = tokens::hash(&token);
+    let env_db = env_name.clone();
+    let res = tx(&state, move |tx, env| {
+        let mut provider: Option<String> = None;
+        for (f, n) in &pairs {
+            let row: Option<(String, bool)> = tx
+                .query_row(
+                    "SELECT e.provider, e.shared FROM runner_endpoints e JOIN factories f ON f.id = e.factory_id
+                     WHERE e.factory_id = ?1 AND e.name = ?2 AND f.removed_at IS NULL",
+                    params![f, n],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((p, shared)) = row else {
+                return Err(EngineError::Unprocessable(
+                    format!("there is no endpoint {f}/{n}; create it with putRunnerEndpoint first"),
+                    vec![],
+                ));
+            };
+            if !shared {
+                return Err(EngineError::Unprocessable(
+                    format!("endpoint {f}/{n} is not shared; its factory's operator must set shared: true first"),
+                    vec![],
+                ));
+            }
+            match &provider {
+                Some(q) if *q != p => {
+                    return Err(EngineError::Unprocessable(
+                        format!("endpoint {f}/{n} is a `{p}` endpoint, but the others are `{q}`; a token serves one provider"),
+                        vec![],
+                    ));
+                }
+                _ => provider = Some(p),
+            }
+        }
+        tx.execute(
+            "INSERT INTO runner_tokens (token_hash, env_name, kind, created_at) VALUES (?1, ?2, 'shared', ?3)",
+            params![hash, env_db, env.now],
+        )?;
+        let id = tx.last_insert_rowid();
+        for (f, n) in &pairs {
+            tx.execute(
+                "INSERT INTO runner_token_endpoints (token_id, factory_id, name) VALUES (?1, ?2, ?3)",
+                params![id, f, n],
+            )?;
+        }
+        Ok((pairs, provider.unwrap_or_default(), env.now))
+    })
+    .await;
+    match res {
+        Ok((pairs, provider, at)) => no_store(
+            (
+                StatusCode::CREATED,
+                axum::Json(json!({
+                    "endpoints": pairs.iter().map(|(f, n)| json!({ "factory": f, "name": n })).collect::<Vec<_>>(),
+                    "provider": provider,
+                    "tokenEnv": env_name,
+                    "token": token,
+                    "createdAt": runs::time(at),
+                })),
+            )
+                .into_response(),
+        ),
+        Err(r) => r,
+    }
+}
+
+// ---- admin and operator tokens ------------------------------------------------------------------
+
+fn token_json(t: &crate::db::OperatorToken) -> Value {
+    let mut v = json!({
+        "id": t.id(),
+        "admin": t.factories.is_none(),
+        "factories": t.factories.clone().unwrap_or_default(),
+        "createdAt": t.created_at,
+    });
+    if let Some(r) = &t.revoked_at {
+        v["revokedAt"] = json!(r);
+    }
+    v
+}
+
+pub async fn list_operator_tokens(state: Arc<AppState>, _req: Request) -> Response {
+    let st = state.clone();
+    match tokio::task::spawn_blocking(move || st.db().active_operator_tokens()).await {
+        Ok(Ok(list)) => json_ok(json!({ "tokens": list.iter().map(token_json).collect::<Vec<_>>() })),
+        _ => problem(StatusCode::INTERNAL_SERVER_ERROR, "the database failed", json!({})),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OperatorTokenReq {
+    #[serde(default)]
+    admin: bool,
+    #[serde(default)]
+    factories: Vec<String>,
+}
+
+pub async fn create_operator_token(state: Arc<AppState>, req: Request) -> Response {
+    let b: OperatorTokenReq = match body(req).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let mut list = b.factories.clone();
+    list.sort();
+    list.dedup();
+    if b.admin && !list.is_empty() {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "an admin token reaches every factory; send admin or factories, not both",
+            json!({}),
+        );
+    }
+    if !b.admin && list.is_empty() {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "name the factories the operator token reaches, or ask for an admin token",
+            json!({}),
+        );
+    }
+    if list.len() > 256 || list.iter().any(|f| !factories::id_ok(f)) {
+        return problem(StatusCode::BAD_REQUEST, "factories must be factory ids", json!({}));
+    }
+    let token = tokens::new_operator_token();
+    let hash = tokens::hash(&token);
+    let st = state.clone();
+    let scope = (!b.admin).then_some(list);
+    let res = tokio::task::spawn_blocking(
+        move || -> Result<Result<crate::db::OperatorToken, String>, anyhow::Error> {
+            let db = st.db();
+            if let Some(fs) = &scope {
+                for f in fs {
+                    if db.factory(f)?.is_none_or(|r| r.removed_at.is_some()) {
+                        return Ok(Err(format!("there is no factory `{f}`")));
+                    }
+                }
+            }
+            db.add_scoped_token(&hash, tokens::OPERATOR_ENV, scope.as_deref())?;
+            st.reload_operator_tokens(&db)?;
+            let t = db
+                .operator_tokens(false)?
+                .into_iter()
+                .find(|t| t.hash == hash)
+                .ok_or_else(|| anyhow::anyhow!("the new token is missing"))?;
+            Ok(Ok(t))
+        },
+    )
+    .await;
+    match res {
+        Ok(Ok(Ok(t))) => {
+            let mut v = token_json(&t);
+            v["token"] = json!(token);
+            v["tokenEnv"] = json!(tokens::OPERATOR_ENV);
+            tracing::info!("createOperatorToken {}", t.id());
+            no_store((StatusCode::CREATED, axum::Json(v)).into_response())
+        }
+        Ok(Ok(Err(m))) => problem(StatusCode::UNPROCESSABLE_ENTITY, m, json!({ "diagnostics": [] })),
+        _ => problem(StatusCode::INTERNAL_SERVER_ERROR, "the database failed", json!({})),
+    }
+}
+
+pub async fn revoke_operator_token(state: Arc<AppState>, req: Request) -> Response {
+    let id = segment(&req, 2);
+    let st = state.clone();
+    let res = tokio::task::spawn_blocking(
+        move || -> anyhow::Result<Result<crate::db::OperatorToken, (StatusCode, String)>> {
+            let db = st.db();
+            let list = db.active_operator_tokens()?;
+            let hits: Vec<_> = list
+                .iter()
+                .filter(|t| id.len() >= 8 && t.hash.starts_with(&id))
+                .collect();
+            let t = match hits.as_slice() {
+                [t] => (*t).clone(),
+                [] => return Ok(Err((StatusCode::NOT_FOUND, format!("no active token `{id}`")))),
+                _ => {
+                    return Ok(Err((
+                        StatusCode::CONFLICT,
+                        format!("`{id}` matches more than one token; give more of its id"),
+                    )));
+                }
+            };
+            if t.factories.is_none() && list.iter().filter(|x| x.factories.is_none()).count() == 1 {
+                return Ok(Err((
+                    StatusCode::CONFLICT,
+                    "this is the last admin token; make another first, or use forge serve --rotate-admin-token".into(),
+                )));
+            }
+            db.revoke_operator_token(&t.hash)?;
+            st.reload_operator_tokens(&db)?;
+            let mut t = t;
+            t.revoked_at = db
+                .operator_tokens(true)?
+                .into_iter()
+                .find(|x| x.hash == t.hash)
+                .and_then(|x| x.revoked_at);
+            Ok(Ok(t))
+        },
+    )
+    .await;
+    match res {
+        Ok(Ok(Ok(t))) => {
+            tracing::info!("revokeOperatorToken {}", t.id());
+            json_ok(token_json(&t))
+        }
+        Ok(Ok(Err((status, m)))) => problem(status, m, json!({})),
+        _ => problem(StatusCode::INTERNAL_SERVER_ERROR, "the database failed", json!({})),
+    }
+}

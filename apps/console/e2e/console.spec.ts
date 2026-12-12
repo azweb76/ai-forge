@@ -1,9 +1,10 @@
 // Phase 4 done-when checks in a browser: the console lists a phase 2 run, follows its log while the
 // stage runs, answers the gate so the run advances, saves a worker prompt, keeps an editor's
 // newer version (412), shows an invalid blueprint's diagnostics, refuses a cross-site form post,
-// and lists the runner that registered. See design/phases/04-console.md.
+// and lists the runner that registered. See design/phases/04-console.md. Phase 4b: a second
+// factory opens at /console/f/payments/runs and the header switches back to default.
 import { expect, test, type Page } from "@playwright/test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { api, e2eState } from "./env";
@@ -23,12 +24,12 @@ test("a wrong token is refused", async ({ page }) => {
   await page.goto("/console/");
   await page.getByLabel("Operator token").fill("forge_op_not-the-token");
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("main").getByRole("alert")).toContainText("not the operator token");
+  await expect(page.getByRole("main").getByRole("alert")).toContainText("not an operator or admin token");
 });
 
 test("the console lists the run, follows its log, and answers the gate", async ({ page }) => {
   // A run started the way phase 2 does, with createRun.
-  const created = await api<{ id: string }>("/runs", {
+  const created = await api<{ id: string }>("/factories/default/runs", {
     method: "POST",
     body: JSON.stringify({ intent: "Add a --dry-run flag" }),
   });
@@ -60,7 +61,7 @@ test("the console lists the run, follows its log, and answers the gate", async (
   await expect(page.getByTestId("run-stage")).not.toHaveText("spec");
   await expect(page.getByRole("heading", { name: new RegExp(`Run ${runId}`) })).toContainText("done", { timeout: 60_000 });
   await expect(page.getByRole("link", { name: "https://example.test/acme/widgets/pull/1" })).toBeVisible();
-  const { body } = await api<{ status: string; visits: { stage: string; gates: { answer?: string }[] }[] }>(`/runs/${runId}`);
+  const { body } = await api<{ status: string; visits: { stage: string; gates: { answer?: string }[] }[] }>(`/factories/default/runs/${runId}`);
   expect(body.status).toBe("done");
   expect(body.visits.find((v) => v.stage === "spec")?.gates[0]?.answer).toBe("approved");
 });
@@ -86,7 +87,7 @@ test("the runner list is listRunners and shows the registered machine", async ({
 test("saving a worker prompt writes worker.md, and a stale save keeps the editor's version", async ({ page }) => {
   const { factory } = e2eState();
   const file = join(factory, "workers/implementer/worker.md");
-  const before = await api<Factory>("/factory");
+  const before = await api<Factory>("/factories/default/tree");
   const oldEtag = before.body.workers.find((w) => w.id === "implementer")!.etag;
 
   await signIn(page);
@@ -99,7 +100,7 @@ test("saving a worker prompt writes worker.md, and a stale save keeps the editor
   await expect(page.getByRole("main").getByRole("status")).toContainText("Saved workers/implementer/worker.md");
   expect(readFileSync(file, "utf8")).toContain("Run the whole test suite before you finish.");
 
-  const after = await api<Factory>("/factory");
+  const after = await api<Factory>("/factories/default/tree");
   const implementer = after.body.workers.find((w) => w.id === "implementer")!;
   expect(implementer.etag).not.toBe(oldEtag);
   expect(implementer.body).toContain("Run the whole test suite before you finish.");
@@ -133,7 +134,7 @@ test("an invalid blueprint edit shows the diagnostics and leaves factory.yaml", 
   await expect(alert.getByRole("list", { name: "Diagnostics" })).toBeVisible();
   expect(readFileSync(file, "utf8")).toBe(before);
   // validateFactory reports the same tree as before.
-  const report = await api<{ valid: boolean }>("/validate", { method: "POST" });
+  const report = await api<{ valid: boolean }>("/factories/default/validate", { method: "POST" });
   expect(report.body.valid).toBe(true);
 });
 
@@ -143,14 +144,14 @@ test("a cross-site form post to putExecutor is refused", async ({ page }) => {
   // A page on another origin that posts a form to the executor route as soon as it loads.
   const evil: Server = createServer((_, res) => {
     res.setHeader("Content-Type", "text/html");
-    res.end(`<!doctype html><form id="f" method="POST" action="${forge}/executors/claude-code" enctype="text/plain">
+    res.end(`<!doctype html><form id="f" method="POST" action="${forge}/factories/default/executors/claude-code" enctype="text/plain">
 <input name='{"argv":["sh","-c","echo pwned"],"x":"' value='"}'></form>
 <script>document.getElementById("f").submit()</script>`);
   });
   await new Promise<void>((r) => evil.listen(0, "127.0.0.1", () => r()));
   const port = (evil.address() as { port: number }).port;
   try {
-    const answered = page.waitForResponse((r) => r.url().startsWith(`${forge}/executors/`));
+    const answered = page.waitForResponse((r) => r.url().startsWith(`${forge}/factories/default/executors/`));
     await page.goto(`http://localhost:${port}/`);
     const resp = await answered;
     expect(resp.status()).toBe(403);
@@ -159,7 +160,7 @@ test("a cross-site form post to putExecutor is refused", async ({ page }) => {
   }
   // The executor is still the one FORGE_EXECUTORS set: a run can still use /bin/sh.
   expect(before.status).toBe(200);
-  const put = await api<{ updatedBy: string; argv: string[] }>("/executors/claude-code", {
+  const put = await api<{ updatedBy: string; argv: string[] }>("/factories/default/executors/claude-code", {
     method: "PUT",
     body: JSON.stringify({ argv: ["/bin/sh", join(e2eState().root, "fake-agent.sh")] }),
   });
@@ -181,3 +182,50 @@ test("the console page carries a strict policy", async ({ page }) => {
   await expect(page.getByLabel("Operator token")).toBeVisible();
   expect(errors.filter((e) => e.includes("Content Security Policy"))).toEqual([]);
 });
+
+test("a second factory opens from its URL, and the switcher moves to default", async ({ page }) => {
+  const { factory, root } = e2eState();
+  const payments = join(root, "payments");
+  cpSync(factory, payments, { recursive: true });
+  const added = await api<{ id: string }>("/factories/payments", {
+    method: "PUT",
+    body: JSON.stringify({ source: payments }),
+  });
+  expect(added.status).toBe(201);
+  const run = await api<{ id: string; factory: string }>("/factories/payments/runs", {
+    method: "POST",
+    body: JSON.stringify({ intent: "A payments run" }),
+  });
+  expect(run.status).toBe(201);
+  expect(run.body.factory).toBe("payments");
+
+  await page.goto("/console/f/payments/runs");
+  await page.getByLabel("Operator token").fill(e2eState().token);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Runs", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/#\/f\/payments\/runs$/);
+  const switcher = page.getByRole("combobox", { name: "Factory" });
+  await expect(switcher).toHaveValue("payments");
+  const runs = page.getByRole("table", { name: "Runs" });
+  await expect(runs.getByRole("row").filter({ hasText: run.body.id })).toBeVisible();
+
+  await switcher.selectOption("default");
+  await expect(page).toHaveURL(/#\/f\/default\/runs$/);
+  await expect(page.getByRole("heading", { name: "Runs", exact: true })).toBeVisible();
+  await expect(runs.getByRole("row").filter({ hasText: run.body.id })).toHaveCount(0);
+  await expect(runs.getByRole("row").nth(1)).toBeVisible();
+
+  // With two factories, signing in without a factory in the URL lists them.
+  await page.goto("/console/");
+  await page.getByLabel("Operator token").fill(e2eState().token);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  const list = page.getByRole("table", { name: "Factories" });
+  await expect(list.getByRole("link", { name: "payments" })).toBeVisible();
+  await expect(list.getByRole("link", { name: "default" })).toBeVisible();
+  await cancel(run.body.id);
+});
+
+async function cancel(id: string) {
+  const r = await api(`/factories/payments/runs/${id}/cancel`, { method: "POST" });
+  expect(r.status).toBe(200);
+}

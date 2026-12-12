@@ -44,7 +44,10 @@ async fn openapi_json_needs_no_token_and_names_this_server() {
     assert_eq!(resp.status(), 200);
     assert_eq!(doc["servers"][0]["url"], "http://127.0.0.1:8740");
     assert!(doc["openapi"].as_str().unwrap().starts_with("3.2"));
-    assert_eq!(doc["paths"]["/validate"]["post"]["operationId"], "validateFactory");
+    assert_eq!(
+        doc["paths"]["/factories/{factory}/validate"]["post"]["operationId"],
+        "validateFactory"
+    );
 }
 
 #[tokio::test]
@@ -85,21 +88,27 @@ async fn docs_serve_swagger_ui_with_operation_ids() {
 async fn validate_requires_the_operator_token() {
     let dir = minimal();
     let app = app(dir.path());
-    let (resp, body) = send_json(&app, request("POST", "/validate").body(Body::empty()).unwrap()).await;
+    let (resp, body) = send_json(
+        &app,
+        request("POST", "/factories/default/validate")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(resp.status(), 401);
     assert_eq!(resp.headers()["www-authenticate"], "Bearer");
     assert_eq!(resp.headers()["content-type"], "application/problem+json");
     assert_eq!(body["operationId"], "validateFactory");
     assert_matches_schema("Problem", &body);
 
-    let req = request("POST", "/validate")
+    let req = request("POST", "/factories/default/validate")
         .header("authorization", "Bearer forge_op_wrong")
         .body(Body::empty())
         .unwrap();
     let (resp, _) = send(&app, req).await;
     assert_eq!(resp.status(), 401);
 
-    let req = request("POST", "/validate")
+    let req = request("POST", "/factories/default/validate")
         .header("authorization", format!("Basic {TOKEN}"))
         .body(Body::empty())
         .unwrap();
@@ -111,7 +120,13 @@ async fn validate_requires_the_operator_token() {
 async fn validate_reports_a_valid_tree() {
     let dir = full();
     let app = app(dir.path());
-    let (resp, report) = send_json(&app, authed("POST", "/validate").body(Body::empty()).unwrap()).await;
+    let (resp, report) = send_json(
+        &app,
+        authed("POST", "/factories/default/validate")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(resp.status(), 200);
     assert_eq!(report["valid"], true, "{report:#}");
     assert_eq!(report["errors"], 0);
@@ -123,7 +138,13 @@ async fn validate_returns_200_for_an_invalid_tree() {
     let dir = minimal();
     std::fs::write(dir.path().join("factory.yaml"), "schemaVersion: \"0.2\"\n").unwrap();
     let app = app(dir.path());
-    let (resp, report) = send_json(&app, authed("POST", "/validate").body(Body::empty()).unwrap()).await;
+    let (resp, report) = send_json(
+        &app,
+        authed("POST", "/factories/default/validate")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(resp.status(), 200);
     assert_eq!(report["valid"], false);
     assert_eq!(report["diagnostics"][0]["rule"], "schema-version");
@@ -134,7 +155,11 @@ async fn validate_returns_200_for_an_invalid_tree() {
 async fn get_factory_returns_the_view_with_an_etag() {
     let dir = full();
     let app = app(dir.path());
-    let (resp, view) = send_json(&app, authed("GET", "/factory").body(Body::empty()).unwrap()).await;
+    let (resp, view) = send_json(
+        &app,
+        authed("GET", "/factories/default/tree").body(Body::empty()).unwrap(),
+    )
+    .await;
     assert_eq!(resp.status(), 200);
     assert_matches_schema("FactoryView", &view);
     let etag = resp.headers()["etag"].to_str().unwrap().to_string();
@@ -148,7 +173,7 @@ async fn get_factory_returns_the_view_with_an_etag() {
         assert_eq!(w["execution"]["active"], api_doc::SERVER_PHASE >= 2);
     }
 
-    let req = authed("GET", "/factory")
+    let req = authed("GET", "/factories/default/tree")
         .header("if-none-match", &etag)
         .body(Body::empty())
         .unwrap();
@@ -161,7 +186,7 @@ async fn get_factory_returns_the_view_with_an_etag() {
     let path = dir.path().join("workers/implementer/worker.md");
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, format!("{text}\nOne more line.\n")).unwrap();
-    let req = authed("GET", "/factory")
+    let req = authed("GET", "/factories/default/tree")
         .header("if-none-match", &etag)
         .body(Body::empty())
         .unwrap();
@@ -177,7 +202,7 @@ async fn foreign_host_is_misdirected_on_every_route() {
     for (method, uri) in [
         ("GET", "/openapi.json"),
         ("GET", "/docs"),
-        ("POST", "/validate"),
+        ("POST", "/factories/default/validate"),
         ("GET", "/nope"),
     ] {
         let req = axum::http::Request::builder()
@@ -215,7 +240,7 @@ async fn foreign_host_is_misdirected_on_every_route() {
 async fn foreign_origin_cannot_change_state() {
     let dir = minimal();
     let app = app(dir.path());
-    let req = authed("POST", "/validate")
+    let req = authed("POST", "/factories/default/validate")
         .header("origin", "http://evil.example")
         .body(Body::empty())
         .unwrap();
@@ -223,7 +248,7 @@ async fn foreign_origin_cannot_change_state() {
     assert_eq!(resp.status(), 403);
     assert_matches_schema("Problem", &body);
 
-    let req = authed("POST", "/validate")
+    let req = authed("POST", "/factories/default/validate")
         .header("origin", "null")
         .body(Body::empty())
         .unwrap();
@@ -231,7 +256,7 @@ async fn foreign_origin_cannot_change_state() {
     assert_eq!(resp.status(), 403);
 
     for origin in ["http://127.0.0.1:8740", "http://localhost:8740"] {
-        let req = authed("POST", "/validate")
+        let req = authed("POST", "/factories/default/validate")
             .header("origin", origin)
             .body(Body::empty())
             .unwrap();
@@ -239,7 +264,7 @@ async fn foreign_origin_cannot_change_state() {
         assert_eq!(resp.status(), 200, "{origin}");
     }
     // Reads are not state-changing, so Origin is not checked.
-    let req = authed("GET", "/factory")
+    let req = authed("GET", "/factories/default/tree")
         .header("origin", "http://evil.example")
         .body(Body::empty())
         .unwrap();
@@ -281,7 +306,13 @@ async fn unknown_routes_are_problems() {
     assert_eq!(resp.status(), 404);
     assert_eq!(resp.headers()["content-type"], "application/problem+json");
     assert_matches_schema("Problem", &body);
-    let (resp, _) = send(&app, authed("DELETE", "/validate").body(Body::empty()).unwrap()).await;
+    let (resp, _) = send(
+        &app,
+        authed("DELETE", "/factories/default/validate")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(resp.status(), 405);
 }
 
@@ -289,7 +320,11 @@ async fn unknown_routes_are_problems() {
 async fn responses_carry_nosniff_and_no_store() {
     let dir = minimal();
     let app = app(dir.path());
-    let (resp, _) = send(&app, authed("GET", "/factory").body(Body::empty()).unwrap()).await;
+    let (resp, _) = send(
+        &app,
+        authed("GET", "/factories/default/tree").body(Body::empty()).unwrap(),
+    )
+    .await;
     assert_eq!(resp.headers()["x-content-type-options"], "nosniff");
     assert_eq!(resp.headers()["cache-control"], "no-store");
 }

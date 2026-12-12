@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { describe, putResource, type Schemas } from "@/api/client";
 import type { Session } from "./App";
-import { Diagnostics, Notice } from "./ui";
+import { at, Diagnostics, Notice } from "./ui";
 
 type View = Schemas["FactoryView"];
 type Item = { resource: string; file: string; etag: string; source?: string; kind: string; label: string };
@@ -29,7 +29,9 @@ export function items(view: View): Item[] {
 }
 
 export async function loadFactory(session: Session): Promise<View> {
-  const { data, error } = await session.api.GET("/factory", { params: { query: { source: true } } });
+  const { data, error } = await session.api.GET("/factories/{factory}/tree", {
+    params: { path: { factory: session.factory }, query: { source: true } },
+  });
   if (!data) throw new Error(describe(error));
   return data;
 }
@@ -55,7 +57,7 @@ export default function Factory({ session, resource }: { session: Session; resou
   if (resource) {
     const item = items(view).find((i) => i.resource === resource);
     if (resource === "blueprint") {
-      window.location.hash = "#/blueprint";
+      window.location.hash = at(session.factory, "/blueprint");
       return null;
     }
     return <Editor key={resource} session={session} resource={resource} item={item ?? null} onSaved={reload} />;
@@ -77,7 +79,9 @@ function Overview({ session, view, reload }: { session: Session; view: View; rel
           </p>
           <button
             onClick={async () => {
-              const { data } = await session.api.POST("/validate");
+              const { data } = await session.api.POST("/factories/{factory}/validate", {
+                params: { path: { factory: session.factory } },
+              });
               if (data) setReport(data);
               await reload();
             }}
@@ -88,7 +92,7 @@ function Overview({ session, view, reload }: { session: Session; view: View; rel
         {report ? <Diagnostics items={report.diagnostics} /> : null}
         {!view.factory ? (
           <Notice tone="warn">
-            This tree has no <code>factory.yaml</code> yet. <a href="#/setup">Set it up</a>.
+            This tree has no <code>factory.yaml</code> yet. <a href={at(session.factory, "/setup")}>Set it up</a>.
           </Notice>
         ) : null}
       </section>
@@ -107,7 +111,7 @@ function Overview({ session, view, reload }: { session: Session; view: View; rel
             {view.blueprint ? (
               <tr>
                 <td>
-                  <a href="#/blueprint">blueprint</a>
+                  <a href={at(session.factory, "/blueprint")}>blueprint</a>
                 </td>
                 <td>blueprint</td>
                 <td>
@@ -118,7 +122,7 @@ function Overview({ session, view, reload }: { session: Session; view: View; rel
             {list.map((i) => (
               <tr key={i.resource}>
                 <td>
-                  <a href={`#/factory/${i.resource}`}>{i.label}</a>
+                  <a href={at(session.factory, `/factory/${i.resource}`)}>{i.label}</a>
                 </td>
                 <td>{i.kind}</td>
                 <td>
@@ -128,7 +132,7 @@ function Overview({ session, view, reload }: { session: Session; view: View; rel
             ))}
           </tbody>
         </table>
-        <NewFile />
+        <NewFile factory={session.factory} />
       </section>
     </>
   );
@@ -180,13 +184,13 @@ function GitPanel({ git }: { git?: Schemas["GitStatus"] }) {
   );
 }
 
-function NewFile() {
+function NewFile({ factory }: { factory: string }) {
   const [resource, setResource] = useState("");
   return (
     <form
       onSubmit={(e: FormEvent) => {
         e.preventDefault();
-        if (resource.trim()) window.location.hash = `#/factory/${resource.trim()}`;
+        if (resource.trim()) window.location.hash = at(factory, `/factory/${resource.trim()}`);
       }}
     >
       <h3>New file</h3>
@@ -227,7 +231,7 @@ export function Editor({
     setBusy(true);
     setSaved(null);
     setProblem(null);
-    const r = await putResource(session.api, resource, text, etag);
+    const r = await putResource(session.api, session.factory, resource, text, etag);
     setBusy(false);
     if (r.ok) {
       setSaved(r.written);
@@ -239,7 +243,7 @@ export function Editor({
   return (
     <>
       <p>
-        <a href="#/factory">← Factory</a>
+        <a href={at(session.factory, "/factory")}>← Factory</a>
       </p>
       <h1>
         {resource} {item ? <code className="muted">{item.file}</code> : <span className="muted">(new file)</span>}

@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { describe, type Schemas } from "@/api/client";
 import type { Session } from "./App";
-import { Notice, When, usePoll } from "./ui";
+import { at, Notice, When, usePoll } from "./ui";
 
 /** `listRunners`: the machines that registered and the endpoints with tokens. `putRunnerEndpoint`
  * issues an endpoint's token, shown once. */
@@ -14,15 +14,16 @@ export default function Runners({ session }: { session: Session }) {
   const [files, setFiles] = useState<string[]>([]);
 
   const load = async () => {
-    const { data, error } = await api.GET("/runners");
+    const { data, error } = await api.GET("/runners", { params: { query: { factory: session.factory } } });
     if (data) {
       setList(data);
       setError(null);
     } else setError(describe(error));
   };
-  usePoll(load, 5000);
+  usePoll(load, 5000, true, [session.factory]);
+  const shared = new Set((list?.endpoints ?? []).filter((e) => e.shared).map((e) => `${e.factory}/${e.name}`));
   useEffect(() => {
-    void api.GET("/factory").then(({ data }) => setFiles((data?.runners ?? []).map((r) => r.id)));
+    void api.GET("/factories/{factory}/tree", { params: { path: { factory: session.factory } } }).then(({ data }) => setFiles((data?.runners ?? []).map((r) => r.id)));
   }, [api]);
 
   return (
@@ -42,7 +43,7 @@ export default function Runners({ session }: { session: Session }) {
             <thead>
               <tr>
                 <th>Machine</th>
-                <th>Runner names</th>
+                <th>Endpoints</th>
                 <th>Provider</th>
                 <th>Leases</th>
                 <th>Registered</th>
@@ -55,7 +56,11 @@ export default function Runners({ session }: { session: Session }) {
                   <td>
                     <code>{m.machine}</code>
                   </td>
-                  <td>{m.names.join(", ")}</td>
+                  <td>
+                    {m.endpoints
+                      .map((e) => `${e.factory}/${e.name}${shared.has(`${e.factory}/${e.name}`) ? " (shared)" : ""}`)
+                      .join(", ")}
+                  </td>
                   <td>{m.provider}</td>
                   <td>
                     {m.leases.length === 0
@@ -86,15 +91,17 @@ export default function Runners({ session }: { session: Session }) {
               <tr>
                 <th>Name</th>
                 <th>Provider</th>
+                <th>Shared</th>
                 <th>Token variable</th>
                 <th>Token issued</th>
               </tr>
             </thead>
             <tbody>
               {list.endpoints.map((e) => (
-                <tr key={e.name}>
+                <tr key={`${e.factory}/${e.name}`}>
                   <td>{e.name}</td>
                   <td>{e.provider}</td>
+                  <td>{e.shared ? "shared" : "this factory only"}</td>
                   <td>
                     <code>{e.tokenEnv}</code>
                   </td>
@@ -116,6 +123,7 @@ function EndpointForm({ session, files, onDone }: { session: Session; files: str
   const [name, setName] = useState("");
   const [provider, setProvider] = useState<"host" | "docker">("docker");
   const [tokenEnv, setTokenEnv] = useState("FORGE_RUNNER_TOKEN");
+  const [shared, setShared] = useState(false);
   const [issued, setIssued] = useState<Schemas["RunnerEndpointToken"] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -128,9 +136,9 @@ function EndpointForm({ session, files, onDone }: { session: Session; files: str
     }
     setConfirming(false);
     setError(null);
-    const { data, error } = await session.api.PUT("/runner-endpoints/{name}", {
-      params: { path: { name } },
-      body: { provider, tokenEnv },
+    const { data, error } = await session.api.PUT("/factories/{factory}/runner-endpoints/{name}", {
+      params: { path: { factory: session.factory, name } },
+      body: { provider, tokenEnv, shared },
     });
     if (data) {
       setIssued(data);
@@ -168,6 +176,10 @@ function EndpointForm({ session, files, onDone }: { session: Session; files: str
       </div>
       <label htmlFor="endpoint-env">Token variable</label>
       <input id="endpoint-env" value={tokenEnv} onChange={(e) => setTokenEnv(e.target.value)} />
+      <label className="check">
+        <input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} /> Shared: accept
+        runners that also serve other factories, through a token the admin makes
+      </label>
       {error ? <Notice tone="bad">{error}</Notice> : null}
       <p className="row">
         <button className="primary" type="submit" disabled={!name.trim()}>
@@ -182,7 +194,10 @@ function EndpointForm({ session, files, onDone }: { session: Session; files: str
       {issued ? (
         <Notice tone="good">
           <p>
-            New token for <strong>{issued.name}</strong> ({issued.provider}). It is shown only now; set it as{" "}
+            New token for <strong>
+              {issued.factory}/{issued.name}
+            </strong>{" "}
+            ({issued.provider}{issued.shared ? ", shared" : ""}). It is shown only now; set it as{" "}
             <code>{issued.tokenEnv}</code> where <code>forge agent</code> runs.
           </p>
           <pre className="code" aria-label="New runner token">

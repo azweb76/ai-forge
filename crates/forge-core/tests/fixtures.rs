@@ -84,7 +84,13 @@ async fn every_case_reports_what_it_expects() {
         }
 
         let app = app(tree.path());
-        let (resp, report) = send_json(&app, authed("POST", "/validate").body(Body::empty()).unwrap()).await;
+        let (resp, report) = send_json(
+            &app,
+            authed("POST", "/factories/default/validate")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
         assert_eq!(resp.status(), 200, "{case}");
 
         let expected = pairs(&spec["expect"]);

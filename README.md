@@ -32,7 +32,7 @@ Phase 1 accepts the whole factory tree and enforces every cross-file invariant. 
 
 ## Running it
 
-Phases 1 to 4 are built. `forge serve` validates and inspects a factory tree, opens runs, walks their blueprints, and stores every result. `forge agent` is a runner: it claims each session for its runner names, runs the executor on this machine (`--provider host`) or in a fresh container (`--provider docker`), and submits the result. `forge-runner` is the same runner as a binary of its own. The console at `/console/` shows runs, gates, logs and runners, and edits the factory tree. Operations from phase 5 on answer 501.
+Phases 1 to 4 and 4b are built. `forge serve` hosts one or more factory trees, validates and inspects them, opens runs, walks their blueprints, and stores every result. `forge agent` is a runner: it claims each session for its runner names, runs the executor on this machine (`--provider host`) or in a fresh container (`--provider docker`), and submits the result. `forge-runner` is the same runner as a binary of its own. The console at `/console/` shows runs, gates, logs and runners, and edits the factory tree. Operations from phase 5 on answer 501.
 
 You need Rust 1.88 or newer, Node 22 and pnpm 12, and Docker for the docker provider. `make` builds the console and the `forge` and `forge-runner` binaries, with the console embedded in `forge`, and `make check` runs everything CI runs except the browser test, which is `make e2e`.
 
@@ -41,7 +41,7 @@ make
 FORGE_FACTORY=path/to/factory ./target/release/forge serve
 ```
 
-On first start, `forge serve` creates `forge.sqlite` and prints an operator token and a host runner token, each once. Export the operator token in another shell:
+On first start, `forge serve` creates `forge.sqlite`, registers the tree in `FORGE_FACTORY` as the factory `default`, and prints an admin token and a host runner token for `default`, each once. Export the admin token in another shell:
 
 ```sh
 export FORGE_TOKEN=forge_op_...
@@ -50,7 +50,9 @@ export FORGE_TOKEN=forge_op_...
 ./target/release/forge validate --json   # the raw ValidationReport
 ```
 
-The console is at <http://127.0.0.1:8740/console/>; sign in with the operator token. It keeps the token in the page's memory only, so a reload asks again. Swagger UI is at `/docs` and the document is at `/openapi.json`. To replace a lost token, restart with `forge serve --rotate-operator-token` or `--rotate-host-runner-token`.
+The console is at <http://127.0.0.1:8740/console/>; sign in with the admin token or an operator token. It keeps the token in the page's memory only, so a reload asks again. Swagger UI is at `/docs` and the document is at `/openapi.json`. To replace a lost token, restart with `forge serve --rotate-admin-token` or `--rotate-host-runner-token`.
+
+The CLI picks the one factory your token can see. When it sees more than one, pass `--factory ID` or set `FORGE_FACTORY_ID`.
 
 ### A run on the host runner
 
@@ -88,7 +90,7 @@ In a third, start and steer the run:
 A runner file such as `examples/spec-driven/runners/linux.yaml` names an image, a size and setup commands. A docker runner on any machine serves that runner name with a token bound to it:
 
 ```sh
-./target/release/forge runner token linux          # prints a new token for `linux`, once
+./target/release/forge runner token linux          # prints a new token for `linux` in this factory, once
 ```
 
 On the runner's machine, with Docker running:
@@ -108,7 +110,7 @@ A registry credential for a private image is `user:password` in the runner's env
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `FORGE_FACTORY` | `.` | The factory tree to read. |
+| `FORGE_FACTORY` | unset | Server: the tree of the factory `default`. Without it, add factories with `forge factory add`. |
 | `FORGE_LISTEN` | `127.0.0.1:8740` | Address to bind. A non-loopback address requires TLS and `FORGE_API`. |
 | `FORGE_API` | `http://` plus `FORGE_LISTEN` | The URL clients use. The server answers only this `Host`, plus the loopback names when it is unset. |
 | `FORGE_DB` | `./forge.sqlite` | The runtime database. One `forge serve` holds it at a time. |
@@ -117,13 +119,30 @@ A registry credential for a private image is `user:password` in the runner's env
 | `FORGE_CONSOLE_DIR` | unset | Server: serve the console from this directory (a `next build` export) instead of the embedded one. |
 | `FORGE_CONSOLE_EMBED` | unset | Build time: the console export to embed in `forge`. Without it, `/console/` answers 503 with how to build it. |
 | `FORGE_LEASE_SECONDS` | `60` | Server: how long a claim lasts without a heartbeat. |
-| `FORGE_TOKEN` | unset | The operator token, for the CLI. |
-| `FORGE_RUNNER_TOKEN` | unset | Runner: the token for its runner names, from `forge serve` (host) or `forge runner token`. |
+| `FORGE_TOKEN` | unset | The admin or operator token, for the CLI. |
+| `FORGE_FACTORY_ID` | unset | CLI: the factory to act on, when the token sees more than one. Runner: set for the child to the session's factory. |
+| `FORGE_RUNNER_TOKEN` | unset | Runner: the token for its runner endpoints, from `forge serve` (host) or `forge runner token`. |
 | `FORGE_CA_CERT` | unset | CLI and runner: a PEM CA for a server certificate from your own CA. |
 | `FORGE_RUNNER_ALLOWED_EXECUTABLES` | unset | Runner: comma-separated programs it may run. Required. |
 | `FORGE_AGENT_REPO_URL` | `https://{host}/{owner}/{name}.git` | Runner: where to clone each repository from. |
 | `FORGE_DOCKER` | `docker` | Docker runner: the Docker CLI. |
 | `FORGE_LOG` | unset | Log filter, such as `info`. |
+
+### More than one factory
+
+One forge can host several factories. Each has an id, a directory and its own runs, runner endpoints and executor rows; secrets stay in the server's one environment. With the admin token:
+
+```sh
+./target/release/forge factory add payments /srv/factories/payments   # no restart needed
+./target/release/forge factory list
+./target/release/forge factory disable payments                      # new runs answer 409
+./target/release/forge factory remove payments                       # refused while a run is open
+./target/release/forge token create --factory payments               # an operator token for that factory only
+./target/release/forge token list
+./target/release/forge token revoke TOKEN_ID
+```
+
+Operator routes live under `/factories/{factory}/...`, and the console under `/console/f/{factory}/`. Runner routes are not per factory. A runner endpoint is a runner name in one factory, so `linux` in `default` and `linux` in `payments` are two endpoints with their own tokens. To let one machine serve both, mark each endpoint shared (`forge runner token linux --factory payments --share`, which also issues that endpoint a new token) and issue a token for all of them with `forge runner token linux --shared`. The `forge serve` admin token sees every factory; `forge serve --rotate-admin-token` replaces it.
 
 Secrets reach the child as files in `$FORGE_SECRETS_DIR`, never as environment variables, and the server replaces their values with `[secret:NAME]` in stored logs and results.
 

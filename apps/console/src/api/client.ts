@@ -37,13 +37,14 @@ export type PutResult =
  * client percent-encodes the `/` in `resource`, as the operation expects. */
 export async function putResource(
   api: Client,
+  factory: string,
   resource: string,
   content: string,
   etag: string | null,
 ): Promise<PutResult> {
   const header = etag === null ? { "If-None-Match": "*" as const } : { "If-Match": etag };
-  const res = await api.PUT("/factory/{resource}", {
-    params: { path: { resource }, header },
+  const res = await api.PUT("/factories/{factory}/tree/{resource}", {
+    params: { path: { factory, resource }, header },
     body: { content },
   });
   const status = res.response.status;

@@ -91,7 +91,7 @@ impl Forge {
     }
 
     async fn create(&self, intent: &str) -> Value {
-        let (status, run) = post_as(&self.app, TOKEN, "/runs", json!({ "intent": intent })).await;
+        let (status, run) = post_as(&self.app, TOKEN, "/factories/default/runs", json!({ "intent": intent })).await;
         assert_eq!(status, 201, "{run:#}");
         assert_matches_schema("Run", &run);
         run
@@ -100,7 +100,9 @@ impl Forge {
     async fn run(&self, id: &str) -> Value {
         let (resp, run) = send_json(
             &self.app,
-            authed("GET", &format!("/runs/{id}")).body(Body::empty()).unwrap(),
+            authed("GET", &format!("/factories/default/runs/{id}"))
+                .body(Body::empty())
+                .unwrap(),
         )
         .await;
         assert_eq!(resp.status(), 200, "{run:#}");
@@ -170,7 +172,7 @@ impl Forge {
         post_as(
             &self.app,
             TOKEN,
-            &format!("/runs/{run}/gates/{gate}"),
+            &format!("/factories/default/runs/{run}/gates/{gate}"),
             json!({ "answer": answer }),
         )
         .await
@@ -552,7 +554,13 @@ async fn cancel_revokes_the_lease() {
     let run = f.create("Add --dry-run").await;
     let id = run["id"].as_str().unwrap();
     let s = f.expect("stage", "intake").await;
-    let (status, run) = post_as(&f.app, TOKEN, &format!("/runs/{id}/cancel"), json!({})).await;
+    let (status, run) = post_as(
+        &f.app,
+        TOKEN,
+        &format!("/factories/default/runs/{id}/cancel"),
+        json!({}),
+    )
+    .await;
     assert_eq!(status, 200, "{run:#}");
     assert_eq!(run["status"], "cancelled");
     assert_eq!(run["sessions"][0]["status"], "cancelled");
@@ -576,7 +584,14 @@ async fn cancel_revokes_the_lease() {
         .await;
     assert_eq!(status, 409);
     assert_eq!(
-        post_as(&f.app, TOKEN, &format!("/runs/{id}/cancel"), json!({})).await.0,
+        post_as(
+            &f.app,
+            TOKEN,
+            &format!("/factories/default/runs/{id}/cancel"),
+            json!({})
+        )
+        .await
+        .0,
         409
     );
     assert!(f.claim().await.is_none());
@@ -644,13 +659,14 @@ async fn runs_are_read_back_from_sqlite() {
     let config = server::Config::build(None, None, None, Some(dir.path().to_str().unwrap()), None, None).unwrap();
     let ids: Vec<String> = {
         let db = Db::open(&db_path).unwrap();
+        server::bootstrap_default(&db, dir.path()).unwrap();
         db.add_operator_token(&forge_core::tokens::hash(TOKEN), "FORGE_TOKEN")
             .unwrap();
         db.put_executor("claude-code", &["claude".to_string()], "test").unwrap();
         let app = server::app(AppState::new(config.clone(), db).unwrap());
         let mut ids = Vec::new();
         for intent in ["first", "second"] {
-            let (status, run) = post_as(&app, TOKEN, "/runs", json!({ "intent": intent })).await;
+            let (status, run) = post_as(&app, TOKEN, "/factories/default/runs", json!({ "intent": intent })).await;
             assert_eq!(status, 201);
             ids.push(run["id"].as_str().unwrap().to_string());
         }
@@ -658,7 +674,11 @@ async fn runs_are_read_back_from_sqlite() {
     };
     // A new server over the same file sees both runs, newest first.
     let app = server::app(AppState::new(config, Db::open(&db_path).unwrap()).unwrap());
-    let (resp, list) = send_json(&app, authed("GET", "/runs").body(Body::empty()).unwrap()).await;
+    let (resp, list) = send_json(
+        &app,
+        authed("GET", "/factories/default/runs").body(Body::empty()).unwrap(),
+    )
+    .await;
     assert_eq!(resp.status(), 200);
     assert_matches_schema("RunList", &list);
     let got: Vec<&str> = list["runs"]
@@ -672,12 +692,20 @@ async fn runs_are_read_back_from_sqlite() {
     assert_eq!(list["runs"][0]["stage"], "intake");
     let (resp, run) = send_json(
         &app,
-        authed("GET", &format!("/runs/{}", ids[0])).body(Body::empty()).unwrap(),
+        authed("GET", &format!("/factories/default/runs/{}", ids[0]))
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(resp.status(), 200);
     assert_eq!(run["intent"], "first");
-    let (resp, _) = send_json(&app, authed("GET", "/runs/run_nope").body(Body::empty()).unwrap()).await;
+    let (resp, _) = send_json(
+        &app,
+        authed("GET", "/factories/default/runs/run_nope")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(resp.status(), 404);
 }
 
@@ -687,7 +715,7 @@ async fn create_run_refuses_what_it_cannot_run() {
     let dir = tempfile::tempdir().unwrap();
     copy_tree(&example(), dir.path());
     let app = server::app(state(dir.path()));
-    let (status, body) = post_as(&app, TOKEN, "/runs", json!({ "intent": "x" })).await;
+    let (status, body) = post_as(&app, TOKEN, "/factories/default/runs", json!({ "intent": "x" })).await;
     assert_eq!(status, 422, "{body:#}");
     assert!(
         body["diagnostics"]
@@ -707,26 +735,32 @@ async fn create_run_refuses_what_it_cannot_run() {
         std::fs::write(&p, text).unwrap();
     })
     .await;
-    let (status, body) = post_as(&f.app, TOKEN, "/runs", json!({ "intent": "x" })).await;
+    let (status, body) = post_as(&f.app, TOKEN, "/factories/default/runs", json!({ "intent": "x" })).await;
     assert_eq!(status, 422);
     assert!(body.to_string().contains("x-forge.budget.maxStageVisits"), "{body:#}");
     let f = Forge::new().await;
     let (status, body) = post_as(
         &f.app,
         TOKEN,
-        "/runs",
+        "/factories/default/runs",
         json!({ "intent": "x", "repositories": [{ "owner": "acme", "name": "gadgets" }] }),
     )
     .await;
     assert_eq!(status, 422);
     assert!(body.to_string().contains("acme/gadgets"));
-    let (status, _) = post_as(&f.app, TOKEN, "/runs", json!({ "intent": "x", "extra": 1 })).await;
+    let (status, _) = post_as(
+        &f.app,
+        TOKEN,
+        "/factories/default/runs",
+        json!({ "intent": "x", "extra": 1 }),
+    )
+    .await;
     assert_eq!(status, 400);
     // A deferred repository named by the request is prepared.
     let (status, run) = post_as(
         &f.app,
         TOKEN,
-        "/runs",
+        "/factories/default/runs",
         json!({ "intent": "docs too", "repositories": [{ "owner": "acme", "name": "widgets-docs" }] }),
     )
     .await;
@@ -740,7 +774,13 @@ async fn runner_tokens_and_operator_tokens_stay_apart() {
     // An operator token cannot claim, and a runner token cannot create runs or answer gates.
     let (status, _) = post_as(&f.app, TOKEN, "/sessions/claim", json!({ "machineId": f.machine })).await;
     assert_eq!(status, 401);
-    let (status, _) = post_as(&f.app, RUNNER_TOKEN, "/runs", json!({ "intent": "x" })).await;
+    let (status, _) = post_as(
+        &f.app,
+        RUNNER_TOKEN,
+        "/factories/default/runs",
+        json!({ "intent": "x" }),
+    )
+    .await;
     assert_eq!(status, 401);
     // A runner token cannot register a name it is not bound to.
     let (status, _) = post_as(
@@ -822,7 +862,7 @@ async fn max_wall_clock_minutes_fails_the_run() {
 #[tokio::test]
 async fn a_runner_token_on_an_operator_route_names_the_token_it_needs() {
     let f = Forge::new().await;
-    for uri in ["/runs", "/runners"] {
+    for uri in ["/factories/default/runs", "/runners"] {
         let req = request("GET", uri)
             .header("authorization", format!("Bearer {RUNNER_TOKEN}"))
             .body(Body::empty())
@@ -833,7 +873,7 @@ async fn a_runner_token_on_an_operator_route_names_the_token_it_needs() {
             body["detail"]
                 .as_str()
                 .unwrap()
-                .contains("the operator token (forge_op_...)"),
+                .contains("operator token (forge_op_...)"),
             "{uri}: {body}"
         );
     }

@@ -4,8 +4,16 @@ info:
   version: 0.1.0
   summary: Control plane for Open Factory Spec v0.1.
   description: |
-    Forge Factory loads one factory tree (`FORGE_FACTORY`), walks its blueprint, and places each
-    stage on a runner. The CLI, the console, and runners are clients of this API.
+    One Forge hosts several factories. Each factory has a short id and a tree on disk, and
+    Forge walks each run's blueprint and places each stage on a runner. The CLI, the console,
+    and runners are clients of this API.
+
+    Operator operations take the factory in the path, `/factories/{factory}/...`; runner
+    operations keep flat paths, because the runner token says which endpoints it serves. Run and
+    session ids are unique across the forge, and a run under another factory's path is 404. An
+    operator token bound to some factories gets 404 on every other factory's paths. The admin
+    token reaches every factory and manages factories and tokens. Operations marked phase 4 that
+    manage factories and tokens are phase 4b.
 
     Every operation is listed from the first release. An operation whose phase has not landed
     returns 501 with `application/problem+json` that echoes its `operationId`. The phase is in
@@ -26,8 +34,10 @@ servers:
   - url: http://127.0.0.1:8740
     description: Default loopback bind.
 tags:
+  - name: factories
+    description: Factories on this forge, and admin and operator tokens.
   - name: factory
-    description: Read and edit the factory tree in `FORGE_FACTORY`.
+    description: Read and edit one factory's tree.
   - name: runs
     description: Runs, stage visits, and gates.
   - name: runners
@@ -39,15 +49,221 @@ tags:
 security:
   - operatorToken: []
 paths:
-  /validate:
+  /factories:
+    get:
+      operationId: listFactories
+      x-forge-phase: 4
+      tags: [factories]
+      summary: List the factories the token can see.
+      description: |
+        Every factory that is not removed, for the admin token. An operator token sees only the
+        factories it is bound to. Phase 4b.
+      security:
+        - operatorToken: []
+        - adminToken: []
+      responses:
+        "200":
+          description: The factories.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FactoryList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /factories/{factory}:
+    put:
+      operationId: putFactory
+      x-forge-phase: 4
+      tags: [factories]
+      summary: Add a factory or change one.
+      description: |
+        Creates the factory, or changes its directory or `enabled` flag. The directory must exist
+        on the server's host. Two factories may not share a directory, and one factory's directory
+        may not sit inside another's (409). `enabled: false` refuses `createRun` and lets runs in
+        progress finish. A removed factory's id cannot be used again. Phase 4b.
+      security:
+        - adminToken: []
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FactoryRequest"
+      responses:
+        "200":
+          description: The factory, changed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FactoryRecord"
+        "201":
+          description: The factory, added.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FactoryRecord"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    delete:
+      operationId: deleteFactory
+      x-forge-phase: 4
+      tags: [factories]
+      summary: Remove a factory.
+      description: |
+        Marks the factory removed. Its runs, snapshots and logs stay for history; its runner
+        endpoints and their tokens stop working. Refused (409) while the factory has runs that are
+        not finished. Phase 4b.
+      security:
+        - adminToken: []
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+      responses:
+        "200":
+          description: The removed factory.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FactoryRecord"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /runner-tokens:
+    post:
+      operationId: createRunnerToken
+      x-forge-phase: 4
+      tags: [runners]
+      summary: Issue a runner token for shared endpoints in several factories.
+      description: |
+        Issues a token bound to every listed endpoint. Each endpoint must exist and have
+        `shared: true` (422 otherwise), and all must have the same provider. Turning `shared` off on
+        an endpoint removes it from every shared token. The token is shown once. Phase 4b.
+      security:
+        - adminToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RunnerTokenRequest"
+      responses:
+        "201":
+          description: The token and its endpoints. The answer is not cached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunnerTokenCreated"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /operator-tokens:
+    get:
+      operationId: listOperatorTokens
+      x-forge-phase: 4
+      tags: [factories]
+      summary: List admin and operator tokens.
+      description: Each active token's id, scope, and creation time; never the token. Phase 4b.
+      security:
+        - adminToken: []
+      responses:
+        "200":
+          description: The tokens.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperatorTokenList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    post:
+      operationId: createOperatorToken
+      x-forge-phase: 4
+      tags: [factories]
+      summary: Issue an operator token bound to listed factories.
+      description: |
+        Issues an operator token for the listed factories, or an admin token when `admin` is true.
+        The token is shown once. Phase 4b.
+      security:
+        - adminToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OperatorTokenRequest"
+      responses:
+        "201":
+          description: The token. The answer is not cached.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperatorTokenCreated"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /operator-tokens/{tokenId}:
+    delete:
+      operationId: revokeOperatorToken
+      x-forge-phase: 4
+      tags: [factories]
+      summary: Revoke an admin or operator token.
+      description: |
+        Revokes the token at once. Revoking the last admin token is refused (409); use
+        `forge serve --rotate-admin-token` to replace it. Phase 4b.
+      security:
+        - adminToken: []
+      parameters:
+        - name: tokenId
+          in: path
+          required: true
+          description: The token's id from `listOperatorTokens` or `createOperatorToken`.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: The revoked token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OperatorTokenView"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /factories/{factory}/validate:
     post:
       operationId: validateFactory
       x-forge-phase: 1
       tags: [factory]
       summary: Validate the factory tree.
       description: |
-        Loads `FORGE_FACTORY` and reports schema failures and the cross-file invariants of
+        Loads the factory's tree and reports schema failures and the cross-file invariants of
         Open Factory Spec v0.1 §5. A factory with errors still returns 200; `valid` is false.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
       responses:
         "200":
           description: Validation report.
@@ -56,10 +272,11 @@ paths:
               schema:
                 $ref: "#/components/schemas/ValidationReport"
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "500": { $ref: "#/components/responses/InternalError" }
-  /factory:
+  /factories/{factory}/tree:
     get:
       operationId: getFactory
       x-forge-phase: 1
@@ -72,6 +289,7 @@ paths:
         file's text, so an editor keeps comments and layout. When the factory root is in a git
         work tree, `git` reports uncommitted changes; Forge never commits.
       parameters:
+        - $ref: "#/components/parameters/FactoryId"
         - name: source
           in: query
           required: false
@@ -100,9 +318,10 @@ paths:
         "304":
           description: The tree's `ETag` matches `If-None-Match`.
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "500": { $ref: "#/components/responses/InternalError" }
-  /factory/{resource}:
+  /factories/{factory}/tree/{resource}:
     put:
       operationId: putFactoryResource
       x-forge-phase: 4
@@ -122,6 +341,7 @@ paths:
         The `blueprint` resource is the text of the `blueprint:` mapping in `factory.yaml`, without
         the `blueprint:` key; the rest of `factory.yaml` is kept byte for byte.
       parameters:
+        - $ref: "#/components/parameters/FactoryId"
         - $ref: "#/components/parameters/Resource"
         - name: If-Match
           in: header
@@ -167,6 +387,7 @@ paths:
                 $ref: "#/components/schemas/FactoryResourceWritten"
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
           description: The file changed on disk while the write was checked; read it again.
@@ -199,13 +420,15 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
         "500": { $ref: "#/components/responses/InternalError" }
-  /runs:
+  /factories/{factory}/runs:
     get:
       operationId: listRuns
       x-forge-phase: 2
       tags: [runs]
       summary: List recent runs.
-      description: The 100 most recent runs for the loaded factory, newest first.
+      description: The 100 most recent runs of this factory, newest first.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
       responses:
         "200":
           description: Recent runs.
@@ -214,6 +437,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/RunList"
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "500": { $ref: "#/components/responses/InternalError" }
     post:
@@ -222,9 +446,11 @@ paths:
       tags: [runs]
       summary: Start a run from an intent.
       description: |
-        Validates `FORGE_FACTORY`, stores a snapshot of the tree, inserts a run, and queues the
+        Validates the factory's tree, stores a snapshot of it, inserts a run, and queues the
         first session. A tree with errors, a factory without a blueprint, or a harness type with no
-        executor answers 422 with `diagnostics`.
+        executor answers 422 with `diagnostics`. A disabled factory answers 409.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
       security:
         - operatorToken: []
         - serviceCredential: []
@@ -250,14 +476,16 @@ paths:
             GetRun:
               operationId: getRun
               parameters:
+                factory: $response.body#/factory
                 runId: $response.body#/id
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "422": { $ref: "#/components/responses/Unprocessable" }
         "500": { $ref: "#/components/responses/InternalError" }
-  /runs/{runId}:
+  /factories/{factory}/runs/{runId}:
     get:
       operationId: getRun
       x-forge-phase: 2
@@ -265,6 +493,7 @@ paths:
       summary: Read one run.
       description: Status, visits, sessions, open gates, budget use, and the current packet.
       parameters:
+        - $ref: "#/components/parameters/FactoryId"
         - $ref: "#/components/parameters/RunId"
       responses:
         "200":
@@ -277,7 +506,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "500": { $ref: "#/components/responses/InternalError" }
-  /runs/{runId}/cancel:
+  /factories/{factory}/runs/{runId}/cancel:
     post:
       operationId: cancelRun
       x-forge-phase: 2
@@ -285,6 +514,7 @@ paths:
       summary: Cancel a run and revoke its leases.
       description: A late result or heartbeat for a revoked lease gets 409. A finished run gets 409.
       parameters:
+        - $ref: "#/components/parameters/FactoryId"
         - $ref: "#/components/parameters/RunId"
       responses:
         "200":
@@ -299,7 +529,7 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "500": { $ref: "#/components/responses/InternalError" }
-  /runs/{runId}/gates/{gate}:
+  /factories/{factory}/runs/{runId}/gates/{gate}:
     post:
       operationId: answerGate
       x-forge-phase: 2
@@ -310,6 +540,7 @@ paths:
         queues a routing session for the scope's worker, with the answers in its packet. A gate
         that is not open on the run's current visit gets 409.
       parameters:
+        - $ref: "#/components/parameters/FactoryId"
         - $ref: "#/components/parameters/RunId"
         - name: gate
           in: path
@@ -343,9 +574,11 @@ paths:
       tags: [runners]
       summary: Register a machine and the runner names it hosts.
       description: |
-        Records the machine, the runner names it hosts, and its provider (`host` or `docker`). The
-        token must be bound to every name, and each name's endpoint must have this provider. Registering the same machine and provider again updates
-        the record and keeps its id.
+        Records the machine, the runner endpoints it hosts, and its provider (`host` or `docker`).
+        A name is `name`, which means every endpoint of that name the token is bound to, or
+        `factory/name`, which means one. The token must be bound to each, and each endpoint must
+        have this provider. Registering the same machine and provider again updates the record and
+        keeps its id.
       security:
         - runnerToken: []
       requestBody:
@@ -373,7 +606,17 @@ paths:
       x-forge-phase: 2
       tags: [runners]
       summary: List registered machines.
-      description: Registered machines, advertised names, lease state, and the last session.
+      description: |
+        Registered machines, the endpoints (factory and name) each serves, lease state, and the last
+        session, and the runner endpoints. With `factory`, only that factory's endpoints and the
+        machines that serve one of them. An operator token sees only its factories.
+      parameters:
+        - name: factory
+          in: query
+          required: false
+          description: A factory id.
+          schema:
+            type: string
       responses:
         "200":
           description: Machines and runner endpoints.
@@ -382,6 +625,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/RunnerList"
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "500": { $ref: "#/components/responses/InternalError" }
   /sessions/claim:
@@ -496,6 +740,7 @@ paths:
       x-forge-phase: 2
       tags: [runners]
       summary: Read a session's stored log chunks.
+      description: Takes an operator token for the session's factory; any other session is 404.
       parameters:
         - $ref: "#/components/parameters/SessionId"
         - name: after
@@ -552,7 +797,7 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "500": { $ref: "#/components/responses/InternalError" }
-  /executors/{harness}:
+  /factories/{factory}/executors/{harness}:
     put:
       operationId: putExecutor
       x-forge-phase: 4
@@ -564,6 +809,7 @@ paths:
         start, `FORGE_EXECUTORS` sets only harness types that have no row yet or that it set
         itself, so a change made here survives a restart.
       parameters:
+        - $ref: "#/components/parameters/FactoryId"
         - name: harness
           in: path
           required: true
@@ -587,11 +833,12 @@ paths:
                 $ref: "#/components/schemas/Executor"
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "500": { $ref: "#/components/responses/InternalError" }
-  /runner-endpoints/{name}:
+  /factories/{factory}/runner-endpoints/{name}:
     put:
       operationId: putRunnerEndpoint
       x-forge-phase: 3
@@ -603,6 +850,7 @@ paths:
         this name only, so it can claim only sessions whose runner is this name. The `host`
         endpoint keeps the `host` provider.
       parameters:
+        - $ref: "#/components/parameters/FactoryId"
         - name: name
           in: path
           required: true
@@ -633,7 +881,7 @@ paths:
         "422": { $ref: "#/components/responses/Unprocessable" }
         "500": { $ref: "#/components/responses/InternalError" }
         "501": { $ref: "#/components/responses/NotImplemented" }
-  /webhooks/{name}:
+  /factories/{factory}/webhooks/{name}:
     post:
       operationId: ingestWebhook
       x-forge-phase: 5
@@ -642,6 +890,7 @@ paths:
       description: Authenticated by the webhook's own secret, not a Forge credential.
       security: []
       parameters:
+        - $ref: "#/components/parameters/FactoryId"
         - name: name
           in: path
           required: true
@@ -657,7 +906,7 @@ paths:
         "202": { $ref: "#/components/responses/LaterPhaseOk" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "501": { $ref: "#/components/responses/NotImplemented" }
-  /providers/{provider}/events:
+  /factories/{factory}/providers/{provider}/events:
     post:
       operationId: ingestProviderEvent
       x-forge-phase: 5
@@ -666,6 +915,7 @@ paths:
       description: Authenticated by the provider's signature, not a Forge credential.
       security: []
       parameters:
+        - $ref: "#/components/parameters/FactoryId"
         - name: provider
           in: path
           required: true
@@ -681,7 +931,7 @@ paths:
         "202": { $ref: "#/components/responses/LaterPhaseOk" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "501": { $ref: "#/components/responses/NotImplemented" }
-  /runs/{runId}/scores:
+  /factories/{factory}/runs/{runId}/scores:
     post:
       operationId: scoreRun
       x-forge-phase: 6
@@ -691,6 +941,7 @@ paths:
         - operatorToken: []
         - serviceCredential: []
       parameters:
+        - $ref: "#/components/parameters/FactoryId"
         - $ref: "#/components/parameters/RunId"
       requestBody:
         required: true
@@ -703,13 +954,14 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "501": { $ref: "#/components/responses/NotImplemented" }
-  /benchmarks/{suite}/trials:
+  /factories/{factory}/benchmarks/{suite}/trials:
     post:
       operationId: createBenchmarkTrial
       x-forge-phase: 7
       tags: [scoring]
       summary: Start a benchmark trial.
       parameters:
+        - $ref: "#/components/parameters/FactoryId"
         - name: suite
           in: path
           required: true
@@ -731,7 +983,15 @@ components:
     operatorToken:
       type: http
       scheme: bearer
-      description: Printed once by `forge serve` on first start. Held by the CLI and the console.
+      description: |
+        An operator token, bound to listed factories, from `createOperatorToken`, or the admin
+        token, which reaches every factory. Held by the CLI and the console.
+    adminToken:
+      type: http
+      scheme: bearer
+      description: |
+        The admin token, printed once by `forge serve` on first start. Manages factories and
+        tokens. Held by the CLI and the console.
     runnerToken:
       type: http
       scheme: bearer
@@ -741,6 +1001,13 @@ components:
       scheme: bearer
       description: Held by the scheduler and scorer clients inside `forge serve`.
   parameters:
+    FactoryId:
+      name: factory
+      in: path
+      required: true
+      description: The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`.
+      schema:
+        type: string
     RunId:
       name: runId
       in: path
@@ -1404,10 +1671,13 @@ components:
           format: int64
     RunSummary:
       type: object
-      required: [id, status, intent, stageVisits, createdAt, updatedAt]
+      required: [id, factory, status, intent, stageVisits, createdAt, updatedAt]
       properties:
         id:
           type: string
+        factory:
+          type: string
+          description: The run's factory id.
         status:
           $ref: "#/components/schemas/RunStatus"
         reason:
@@ -1613,6 +1883,7 @@ components:
       type: object
       required:
         - id
+        - factory
         - status
         - intent
         - stageVisits
@@ -1627,6 +1898,9 @@ components:
       properties:
         id:
           type: string
+        factory:
+          type: string
+          description: The run's factory id.
         status:
           $ref: "#/components/schemas/RunStatus"
         reason:
@@ -1909,7 +2183,9 @@ components:
         names:
           type: array
           minItems: 1
-          description: Runner names this machine serves. `host` serves stages with no runner.
+          description: |
+            Runner names this machine serves, as `name` or `factory/name`. `host` serves stages
+            with no runner.
           items:
             type: string
             minLength: 1
@@ -1920,9 +2196,17 @@ components:
         capabilities:
           type: object
           additionalProperties: true
+    EndpointRef:
+      type: object
+      required: [factory, name]
+      properties:
+        factory:
+          type: string
+        name:
+          type: string
     RunnerRegistration:
       type: object
-      required: [machineId, machine, names, provider, leaseSeconds]
+      required: [machineId, machine, names, endpoints, provider, leaseSeconds]
       properties:
         machineId:
           type: string
@@ -1930,8 +2214,13 @@ components:
           type: string
         names:
           type: array
+          description: The endpoints as `factory/name`.
           items:
             type: string
+        endpoints:
+          type: array
+          items:
+            $ref: "#/components/schemas/EndpointRef"
         provider:
           type: string
         leaseSeconds:
@@ -1949,7 +2238,7 @@ components:
           format: date-time
     MachineView:
       type: object
-      required: [id, machine, provider, names, registeredAt, lastSeenAt, leases]
+      required: [id, machine, provider, names, endpoints, registeredAt, lastSeenAt, leases]
       properties:
         id:
           type: string
@@ -1959,8 +2248,13 @@ components:
           type: string
         names:
           type: array
+          description: The endpoints as `factory/name`.
           items:
             type: string
+        endpoints:
+          type: array
+          items:
+            $ref: "#/components/schemas/EndpointRef"
         capabilities:
           type: object
           additionalProperties: true
@@ -1978,10 +2272,15 @@ components:
           type: string
     EndpointView:
       type: object
-      required: [name, provider, tokenEnv, createdAt]
+      required: [factory, name, provider, shared, tokenEnv, createdAt]
       properties:
+        factory:
+          type: string
         name:
           type: string
+        shared:
+          type: boolean
+          description: Whether runners that also serve other factories may serve this endpoint.
         provider:
           type: string
         tokenEnv:
@@ -2018,6 +2317,7 @@ components:
         - leaseExpiresAt
         - kind
         - runId
+        - factory
         - stage
         - attempt
         - packet
@@ -2040,6 +2340,9 @@ components:
           enum: [stage, routing]
         runId:
           type: string
+        factory:
+          type: string
+          description: The id of the run's factory. The runner sets `FORGE_FACTORY_ID` to it.
         stage:
           type: string
         attempt:
@@ -2119,6 +2422,12 @@ components:
         provider:
           type: string
           enum: [host, docker]
+        shared:
+          type: boolean
+          default: false
+          description: |
+            Accept runners that also serve other factories, through `createRunnerToken`. Setting it
+            to false removes this endpoint from every shared token.
         tokenEnv:
           type: string
           minLength: 1
@@ -2128,10 +2437,14 @@ components:
             starting with a digit. Defaults to `FORGE_RUNNER_TOKEN`.
     RunnerEndpointToken:
       type: object
-      required: [name, provider, tokenEnv, token, createdAt]
+      required: [factory, name, provider, shared, tokenEnv, token, createdAt]
       properties:
+        factory:
+          type: string
         name:
           type: string
+        shared:
+          type: boolean
         provider:
           type: string
         tokenEnv:
@@ -2144,10 +2457,10 @@ components:
           format: date-time
         runnerFile:
           type: boolean
-          description: Whether the loaded factory has `runners/<name>.yaml` (always true for `host`).
+          description: Whether the factory has `runners/<name>.yaml` (always true for `host`).
         warning:
           type: string
-          description: Set when the loaded factory has no runner file with this name.
+          description: Set when the factory has no runner file with this name.
     SessionRunner:
       type: object
       required: [name]
@@ -2314,8 +2627,10 @@ components:
             maxLength: 4096
     Executor:
       type: object
-      required: [harness, argv, updatedBy, updatedAt]
+      required: [factory, harness, argv, updatedBy, updatedAt]
       properties:
+        factory:
+          type: string
         harness:
           type: string
         argv:
@@ -2328,3 +2643,154 @@ components:
         updatedAt:
           type: string
           format: date-time
+    FactoryRequest:
+      type: object
+      additionalProperties: false
+      required: [source]
+      properties:
+        source:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: The factory's directory on the server's host. A relative path is resolved against the server's working directory.
+        enabled:
+          type: boolean
+          default: true
+    FactoryRecord:
+      type: object
+      required: [id, displayName, sourceKind, source, enabled, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        displayName:
+          type: string
+          description: The `name` in the factory's `factory.yaml`, when it has one, or the id.
+        sourceKind:
+          type: string
+          enum: [dir]
+        source:
+          type: string
+          description: The directory, as an absolute path.
+        enabled:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        removedAt:
+          type: string
+          format: date-time
+    FactoryList:
+      type: object
+      required: [factories, admin]
+      properties:
+        factories:
+          type: array
+          items:
+            $ref: "#/components/schemas/FactoryRecord"
+        admin:
+          type: boolean
+          description: Whether the caller holds the admin token.
+    RunnerTokenRequest:
+      type: object
+      additionalProperties: false
+      required: [endpoints]
+      properties:
+        endpoints:
+          type: array
+          minItems: 1
+          maxItems: 256
+          description: Endpoints as `factory/name`.
+          items:
+            type: string
+            minLength: 3
+        tokenEnv:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: The variable the runner reads its token from. Defaults to `FORGE_RUNNER_TOKEN`.
+    RunnerTokenCreated:
+      type: object
+      required: [endpoints, provider, tokenEnv, token, createdAt]
+      properties:
+        endpoints:
+          type: array
+          items:
+            $ref: "#/components/schemas/EndpointRef"
+        provider:
+          type: string
+        tokenEnv:
+          type: string
+        token:
+          type: string
+          description: The new runner token. It is not stored and is shown only here.
+        createdAt:
+          type: string
+          format: date-time
+    OperatorTokenRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        admin:
+          type: boolean
+          default: false
+          description: Issue an admin token instead of an operator token.
+        factories:
+          type: array
+          maxItems: 256
+          description: The factories an operator token reaches. Required unless `admin` is true.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 40
+    OperatorTokenView:
+      type: object
+      required: [id, admin, factories, createdAt]
+      properties:
+        id:
+          type: string
+          description: The first 12 hex digits of the token's hash.
+        admin:
+          type: boolean
+        factories:
+          type: array
+          description: The factories an operator token reaches; empty for an admin token.
+          items:
+            type: string
+        createdAt:
+          type: string
+          format: date-time
+        revokedAt:
+          type: string
+          format: date-time
+    OperatorTokenList:
+      type: object
+      required: [tokens]
+      properties:
+        tokens:
+          type: array
+          items:
+            $ref: "#/components/schemas/OperatorTokenView"
+    OperatorTokenCreated:
+      type: object
+      required: [id, admin, factories, createdAt, token, tokenEnv]
+      properties:
+        id:
+          type: string
+        admin:
+          type: boolean
+        factories:
+          type: array
+          items:
+            type: string
+        createdAt:
+          type: string
+          format: date-time
+        token:
+          type: string
+          description: The new token. It is not stored and is shown only here.
+        tokenEnv:
+          type: string
+          description: The variable the CLI reads it from (`FORGE_TOKEN`).

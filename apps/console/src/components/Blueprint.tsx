@@ -5,7 +5,7 @@ import YAML from "yaml";
 import { describe, putResource, type Schemas } from "@/api/client";
 import type { Session } from "./App";
 import { loadFactory } from "./Factory";
-import { Diagnostics, Notice } from "./ui";
+import { at, Diagnostics, Notice } from "./ui";
 
 type Edge = { stage: string; when?: string; [k: string]: unknown };
 type Gate = { prompt?: string; outputs?: string; [k: string]: unknown };
@@ -71,7 +71,7 @@ export default function Blueprint({ session }: { session: Session }) {
   if (!view.factory) {
     return (
       <Notice tone="warn">
-        There is no <code>factory.yaml</code> yet. <a href="#/setup">Set up the factory</a> first.
+        There is no <code>factory.yaml</code> yet. <a href={at(session.factory, "/setup")}>Set up the factory</a> first.
       </Notice>
     );
   }
@@ -89,7 +89,7 @@ export default function Blueprint({ session }: { session: Session }) {
     setProblem(null);
     setSaved(null);
     const text = mode === "yaml" ? raw : YAML.stringify(bp, { lineWidth: 100 });
-    const r = await putResource(session.api, "blueprint", text, etag);
+    const r = await putResource(session.api, session.factory, "blueprint", text, etag);
     if (r.ok) {
       setSaved(r.written);
       await load();
@@ -159,6 +159,7 @@ export default function Blueprint({ session }: { session: Session }) {
           {names.map((name) => (
             <StageForm
               key={name}
+              factory={session.factory}
               name={name}
               stage={stages[name]}
               workers={workers}
@@ -207,6 +208,7 @@ export default function Blueprint({ session }: { session: Session }) {
 }
 
 function StageForm({
+  factory,
   name,
   stage,
   workers,
@@ -214,6 +216,7 @@ function StageForm({
   onChange,
   onRemove,
 }: {
+  factory: string;
   name: string;
   stage: Stage;
   workers: string[];
@@ -268,7 +271,7 @@ function StageForm({
               value={promptFile ?? ""}
               onChange={(e) => onChange({ ...stage, prompt: { ...(stage.prompt ?? {}), file: e.target.value } })}
             />
-            {promptFile ? <a href={`#/factory/prompts/${promptFile}`}>Edit prompt</a> : null}
+            {promptFile ? <a href={at(factory, `/factory/prompts/${promptFile}`)}>Edit prompt</a> : null}
           </div>
         </div>
         {text("description", "Description")}

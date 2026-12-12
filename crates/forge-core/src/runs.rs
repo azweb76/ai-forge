@@ -202,6 +202,7 @@ impl Redactor {
 #[derive(Debug, Clone)]
 struct RunRow {
     id: String,
+    factory: String,
     intent: String,
     status: String,
     repositories: Value,
@@ -260,22 +261,27 @@ fn load_visit(tx: &Transaction, id: i64) -> R<VisitRow> {
     )?)
 }
 
-fn load_executors(tx: &Transaction) -> R<BTreeMap<String, Vec<String>>> {
-    let mut st = tx.prepare("SELECT harness, argv FROM executors")?;
+/// The executors a factory's sessions use: the forge-wide defaults, with the factory's own
+/// rows in their place.
+fn load_executors(tx: &Transaction, factory: &str) -> R<BTreeMap<String, Vec<String>>> {
+    let mut st = tx.prepare(
+        "SELECT harness, argv FROM executors WHERE factory_id IS NULL OR factory_id = ?1
+         ORDER BY factory_id IS NOT NULL",
+    )?;
     let rows = st
-        .query_map([], |r| {
+        .query_map([factory], |r| {
             let argv: String = r.get(1)?;
             Ok((r.get::<_, String>(0)?, serde_json::from_str(&argv).unwrap_or_default()))
         })?
-        .collect::<Result<_, _>>()?;
-    Ok(rows)
+        .collect::<Result<Vec<(String, Vec<String>)>, _>>()?;
+    Ok(rows.into_iter().collect())
 }
 
 fn load_ctx(tx: &Transaction, run_id: &str) -> R<Ctx> {
     let (run, tree): (RunRow, String) = tx
         .query_row(
             "SELECT r.id, r.intent, r.status, r.repositories, r.stage_visits, r.max_stage_visits,
-                    r.max_attempts_per_visit, s.tree
+                    r.max_attempts_per_visit, s.tree, ifnull(r.factory_id, '')
              FROM runs r JOIN factory_snapshots s ON s.id = r.snapshot_id WHERE r.id = ?1",
             [run_id],
             |r| {
@@ -283,6 +289,7 @@ fn load_ctx(tx: &Transaction, run_id: &str) -> R<Ctx> {
                 Ok((
                     RunRow {
                         id: r.get(0)?,
+                        factory: r.get(8)?,
                         intent: r.get(1)?,
                         status: r.get(2)?,
                         repositories: serde_json::from_str(&repos).unwrap_or(json!([])),
@@ -301,11 +308,12 @@ fn load_ctx(tx: &Transaction, run_id: &str) -> R<Ctx> {
     let bp = snap
         .blueprint()
         .ok_or_else(|| EngineError::Conflict("the run's snapshot has no blueprint".into()))?;
+    let executors = load_executors(tx, &run.factory)?;
     Ok(Ctx {
         run,
         snap,
         bp,
-        executors: load_executors(tx)?,
+        executors,
     })
 }
 
@@ -485,7 +493,7 @@ fn repositories(
 }
 
 /// Validates the factory, stores the snapshot and the run, and queues the first session.
-pub fn create_run(tx: &Transaction, env: &Env, checked: &Checked, req: &CreateRun) -> R<String> {
+pub fn create_run(tx: &Transaction, env: &Env, factory: &str, checked: &Checked, req: &CreateRun) -> R<String> {
     if req.intent.trim().is_empty() {
         return Err(EngineError::BadRequest("intent must not be empty".into()));
     }
@@ -519,7 +527,7 @@ pub fn create_run(tx: &Transaction, env: &Env, checked: &Checked, req: &CreateRu
             )],
         )
     })?;
-    let executors = load_executors(tx)?;
+    let executors = load_executors(tx, factory)?;
     let mut diags = Vec::new();
     let mut workers: Vec<&str> = bp.scopes.iter().map(|s| s.worker.as_str()).collect();
     workers.extend(bp.stages.iter().map(|s| s.worker.as_str()));
@@ -572,26 +580,27 @@ pub fn create_run(tx: &Transaction, env: &Env, checked: &Checked, req: &CreateRu
     let hash = Snapshot::hash(&tree);
     let root = checked.tree.root.to_string_lossy().to_string();
     tx.execute(
-        "INSERT OR IGNORE INTO factory_snapshots (content_hash, root, git_commit, tree, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT OR IGNORE INTO factory_snapshots (factory_id, content_hash, root, git_commit, tree, created_at)
+         VALUES (?6, ?1, ?2, ?3, ?4, ?5)",
         params![
             hash,
             root,
             crate::snapshot::git_commit(&checked.tree.root),
             tree,
-            env.now
+            env.now,
+            factory
         ],
     )?;
     let snapshot_id: i64 = tx.query_row(
-        "SELECT id FROM factory_snapshots WHERE content_hash = ?1",
-        [&hash],
+        "SELECT id FROM factory_snapshots WHERE factory_id = ?2 AND content_hash = ?1",
+        params![hash, factory],
         |r| r.get(0),
     )?;
     let id = new_id("run");
     tx.execute(
         "INSERT INTO runs (id, snapshot_id, factory_root, intent, status, repositories, max_stage_visits,
-                           max_attempts_per_visit, max_wall_clock_minutes, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7, ?8, ?9, ?9)",
+                           max_attempts_per_visit, max_wall_clock_minutes, created_at, updated_at, factory_id)
+         VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
         params![
             id,
             snapshot_id,
@@ -601,7 +610,8 @@ pub fn create_run(tx: &Transaction, env: &Env, checked: &Checked, req: &CreateRu
             max_visits,
             max_attempts,
             max_minutes,
-            env.now
+            env.now,
+            factory
         ],
     )?;
     let mut ctx = load_ctx(tx, &id)?;
@@ -1108,8 +1118,9 @@ fn queue_session(tx: &Transaction, env: &Env, ctx: &mut Ctx, visit: &VisitRow, k
         .and_then(|r| ctx.snap.runners.get(r))
         .map(Value::to_string);
     tx.execute(
-        "INSERT INTO sessions (id, run_id, visit_id, kind, runner, status, packet, secrets, created_at, runner_spec)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?7, ?8, ?9)",
+        "INSERT INTO sessions (id, run_id, visit_id, kind, runner, status, packet, secrets, created_at, runner_spec,
+                               factory_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, ?7, ?8, ?9, ?10)",
         params![
             id,
             ctx.run.id,
@@ -1119,7 +1130,8 @@ fn queue_session(tx: &Transaction, env: &Env, ctx: &mut Ctx, visit: &VisitRow, k
             packet.to_string(),
             json!(secrets).to_string(),
             env.now,
-            spec
+            spec,
+            ctx.run.factory
         ],
     )?;
     touch(tx, &ctx.run.id, env.now)
@@ -1275,6 +1287,8 @@ pub struct Claim {
     pub lease_expires_at: i64,
     pub kind: String,
     pub run_id: String,
+    /// The factory the session's run belongs to.
+    pub factory: String,
     pub stage: String,
     pub attempt: i64,
     pub packet: Value,
@@ -1345,19 +1359,30 @@ pub fn provider_refuses(provider: &str, runner: &str, spec: Option<&Value>) -> O
 /// Gives the oldest ready session for one of `names` to `machine`, whose provider is
 /// `provider`. The name `host` also serves sessions whose resolved runner is unset. The session
 /// starts in `preparing`; the runner moves it to `running` with `heartbeatSession`.
-pub fn claim(tx: &Transaction, env: &Env, names: &[String], machine: &str, provider: &str) -> R<ClaimOutcome> {
-    let host = names.iter().any(|n| n == crate::runs::HOST_RUNNER);
-    let row: Option<(String, Option<String>, Option<String>)> = tx
+pub fn claim(
+    tx: &Transaction,
+    env: &Env,
+    names: &[(String, String)],
+    machine: &str,
+    provider: &str,
+) -> R<ClaimOutcome> {
+    let pairs: Vec<Value> = names.iter().map(|(f, n)| json!([f, n])).collect();
+    // Sessions of removed or disabled factories stay where they are; disabled factories finish
+    // their running runs, so only removal stops claims.
+    let row: Option<(String, Option<String>, Option<String>, String)> = tx
         .query_row(
-            "SELECT s.id, s.runner, s.runner_spec FROM sessions s JOIN runs r ON r.id = s.run_id
-             WHERE s.status = 'ready' AND r.status = 'running'
-               AND (s.runner IN (SELECT value FROM json_each(?1)) OR (s.runner IS NULL AND ?2))
+            "SELECT s.id, s.runner, s.runner_spec, s.factory_id FROM sessions s
+             JOIN runs r ON r.id = s.run_id JOIN factories f ON f.id = s.factory_id
+             WHERE s.status = 'ready' AND r.status = 'running' AND f.removed_at IS NULL
+               AND EXISTS (SELECT 1 FROM json_each(?1) p
+                           WHERE json_extract(p.value, '$[0]') = s.factory_id
+                             AND json_extract(p.value, '$[1]') = COALESCE(s.runner, 'host'))
              ORDER BY s.created_at, s.rowid LIMIT 1",
-            params![json!(names).to_string(), host],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            params![Value::Array(pairs).to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    let Some((id, runner, spec)) = row else {
+    let Some((id, runner, spec, factory)) = row else {
         return Ok(ClaimOutcome::Empty);
     };
     let runner = runner.unwrap_or_else(|| HOST_RUNNER.to_string());
@@ -1404,6 +1429,7 @@ pub fn claim(tx: &Transaction, env: &Env, names: &[String], machine: &str, provi
         lease_expires_at: expires,
         kind: s.kind.clone(),
         run_id: s.run_id.clone(),
+        factory,
         stage: s.packet.get("stage").and_then(Value::as_str).unwrap_or("").into(),
         attempt: s.attempt,
         packet: s.packet,
@@ -1763,12 +1789,13 @@ fn summary(tx: &rusqlite::Connection, run: &str) -> R<Map<String, Value>> {
         .query_row(
             "SELECT id, status, reason, intent, stage_visits, pull_request, created_at, updated_at, finished_at,
                     (SELECT stage FROM stage_visits v WHERE v.run_id = runs.id AND v.mode != 'start'
-                     ORDER BY seq DESC LIMIT 1)
+                     ORDER BY seq DESC LIMIT 1), ifnull(factory_id, '')
              FROM runs WHERE id = ?1",
             [run],
             |r| {
                 let mut m = Map::new();
                 m.insert("id".into(), Value::String(r.get(0)?));
+                m.insert("factory".into(), Value::String(r.get(10)?));
                 m.insert("status".into(), Value::String(r.get(1)?));
                 put(&mut m, "reason", r.get::<_, Option<String>>(2)?);
                 m.insert("intent".into(), Value::String(r.get(3)?));
@@ -1785,12 +1812,12 @@ fn summary(tx: &rusqlite::Connection, run: &str) -> R<Map<String, Value>> {
     row.ok_or_else(|| EngineError::NotFound(format!("no run {run}")))
 }
 
-/// The `RunList` view: the newest runs of the factory at `root`.
-pub fn list_runs(conn: &rusqlite::Connection, root: &str, limit: i64) -> R<Value> {
+/// The `RunList` view: the newest runs of `factory`.
+pub fn list_runs(conn: &rusqlite::Connection, factory: &str, limit: i64) -> R<Value> {
     let ids: Vec<String> = {
         let mut st =
-            conn.prepare("SELECT id FROM runs WHERE factory_root = ?1 ORDER BY created_at DESC, rowid DESC LIMIT ?2")?;
-        st.query_map(params![root, limit], |r| r.get(0))?
+            conn.prepare("SELECT id FROM runs WHERE factory_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT ?2")?;
+        st.query_map(params![factory, limit], |r| r.get(0))?
             .collect::<Result<_, _>>()?
     };
     let runs = ids

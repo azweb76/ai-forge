@@ -455,6 +455,7 @@ impl Docker {
         let mut env: Vec<(String, String)> = vec![
             ("FORGE_SESSION_ID".into(), s.session_id.clone()),
             ("FORGE_RUN_ID".into(), s.run_id.clone()),
+            ("FORGE_FACTORY_ID".into(), s.factory.clone()),
             ("FORGE_STAGE".into(), s.stage.clone()),
             ("FORGE_SESSION_KIND".into(), kind(s)),
             ("FORGE_WORKER".into(), s.packet.worker.clone()),

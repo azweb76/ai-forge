@@ -80,6 +80,9 @@ Operator operations take the factory in the path, `/factories/{factory}/...`. Ru
 | `putExecutor` | `PUT /factories/{factory}/executors/{harness}` | 4 |
 | `putRunnerEndpoint` | `PUT /factories/{factory}/runner-endpoints/{name}` | 3 |
 | `createRunnerToken` | `POST /runner-tokens` | 4b |
+| `listOperatorTokens` | `GET /operator-tokens` | 4b |
+| `createOperatorToken` | `POST /operator-tokens` | 4b |
+| `revokeOperatorToken` | `DELETE /operator-tokens/{tokenId}` | 4b |
 | `ingestWebhook` | `POST /factories/{factory}/webhooks/{name}` | 5 |
 | `ingestProviderEvent` | `POST /factories/{factory}/providers/{provider}/events` | 5 |
 | `scoreRun` | `POST /factories/{factory}/runs/{runId}/scores` | 6 |

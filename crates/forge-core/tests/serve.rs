@@ -27,7 +27,7 @@ fn a_second_open_of_the_database_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("forge.sqlite");
     let db = Db::open(&path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 3);
+    assert_eq!(db.schema_version().unwrap(), 4);
     let tables = db.tables().unwrap();
     for t in [
         "operator_tokens",
@@ -40,6 +40,9 @@ fn a_second_open_of_the_database_is_refused() {
         "runner_endpoints",
         "runner_machines",
         "executors",
+        "factories",
+        "runner_tokens",
+        "runner_token_endpoints",
     ] {
         assert!(tables.contains(&t.to_string()), "missing table {t}");
     }
@@ -51,7 +54,7 @@ fn a_second_open_of_the_database_is_refused() {
     drop(db);
     // Once the first holder closes, the file opens again and migrations do not rerun.
     let db = Db::open(&path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 3);
+    assert_eq!(db.schema_version().unwrap(), 4);
 }
 
 #[test]
@@ -62,7 +65,14 @@ fn operator_tokens_rotate() {
     let first = tokens::new_operator_token();
     db.add_operator_token(&tokens::hash(&first), tokens::OPERATOR_ENV)
         .unwrap();
-    assert_eq!(db.active_operator_tokens().unwrap(), vec![tokens::hash(&first)]);
+    assert_eq!(
+        db.active_operator_tokens()
+            .unwrap()
+            .iter()
+            .map(|t| t.hash.clone())
+            .collect::<Vec<_>>(),
+        vec![tokens::hash(&first)]
+    );
     assert_eq!(db.revoke_operator_tokens().unwrap(), 1);
     assert!(db.active_operator_tokens().unwrap().is_empty());
     // A revoked hash cannot be added back.
@@ -105,7 +115,7 @@ async fn serves_over_tls_and_holds_the_database() {
     let server = tokio::spawn(server::serve(
         config,
         ServeOptions {
-            rotate_operator_token: false,
+            rotate_admin_token: false,
             rotate_host_runner_token: false,
         },
     ));
@@ -117,7 +127,12 @@ async fn serves_over_tls_and_holds_the_database() {
         .unwrap();
     let mut resp = None;
     for _ in 0..100 {
-        match client.post(format!("{api}/validate")).bearer_auth(TOKEN).send().await {
+        match client
+            .post(format!("{api}/factories/default/validate"))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+        {
             Ok(r) => {
                 resp = Some(r);
                 break;
@@ -177,7 +192,7 @@ async fn rotation_revokes_the_old_token() {
     let server = tokio::spawn(server::serve(
         config,
         ServeOptions {
-            rotate_operator_token: true,
+            rotate_admin_token: true,
             rotate_host_runner_token: false,
         },
     ));
@@ -185,7 +200,7 @@ async fn rotation_revokes_the_old_token() {
     let mut status = None;
     for _ in 0..100 {
         match client
-            .post(format!("http://{listen}/validate"))
+            .post(format!("http://{listen}/factories/default/validate"))
             .bearer_auth(TOKEN)
             .send()
             .await
@@ -217,5 +232,5 @@ async fn rotation_revokes_the_old_token() {
     let db = db.expect("the server released the database");
     let active = db.active_operator_tokens().unwrap();
     assert_eq!(active.len(), 1);
-    assert_ne!(active[0], tokens::hash(TOKEN));
+    assert_ne!(active[0].hash, tokens::hash(TOKEN));
 }

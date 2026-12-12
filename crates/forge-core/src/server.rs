@@ -5,8 +5,8 @@
 
 use crate::api_doc::{self, Operation};
 use crate::console::{self, Console};
-use crate::db::Db;
-use crate::{api_factory, api_runs, git, inspect, runs, schemas, tokens, validate};
+use crate::db::{Db, OperatorToken};
+use crate::{api_factories, api_factory, api_runs, factories, git, inspect, runs, schemas, tokens, validate};
 use anyhow::{Context, bail};
 use axum::Router;
 use axum::body::Body;
@@ -44,8 +44,8 @@ pub struct Config {
     pub api_explicit: bool,
     /// `FORGE_DB`.
     pub db: PathBuf,
-    /// `FORGE_FACTORY`.
-    pub factory: PathBuf,
+    /// `FORGE_FACTORY`: the directory registered as the factory `default` on start.
+    pub factory: Option<PathBuf>,
     /// `FORGE_TLS_CERT` and `FORGE_TLS_KEY`.
     pub tls: Option<Tls>,
 }
@@ -173,7 +173,7 @@ impl Config {
             api,
             api_explicit,
             db: db.unwrap_or("forge.sqlite").into(),
-            factory: factory.unwrap_or(".").into(),
+            factory: factory.map(PathBuf::from),
             tls,
         })
     }
@@ -240,21 +240,49 @@ impl Default for Options {
 /// Who called. `dispatch` puts it in the request's extensions.
 #[derive(Debug, Clone)]
 pub enum Caller {
+    /// An admin token (`factories` is `None`) or an operator token bound to `factories`.
     Operator {
         hash: String,
+        factories: Option<Vec<String>>,
     },
-    /// A runner token, with the endpoints it is bound to as `(name, provider)`.
+    /// A runner token, with the endpoints it is bound to as `(factory, name, provider)`.
     Runner {
         hash: String,
-        endpoints: Vec<(String, String)>,
+        endpoints: Vec<(String, String, String)>,
     },
+}
+
+impl Caller {
+    pub fn is_admin(&self) -> bool {
+        matches!(self, Caller::Operator { factories: None, .. })
+    }
+
+    /// Whether an admin or operator token reaches `factory`.
+    pub fn sees(&self, factory: &str) -> bool {
+        match self {
+            Caller::Operator { factories: None, .. } => true,
+            Caller::Operator {
+                factories: Some(list), ..
+            } => list.iter().any(|f| f == factory),
+            Caller::Runner { .. } => false,
+        }
+    }
+}
+
+/// The factory named in a `/factories/{factory}/...` path. `dispatch` checks that it exists, is
+/// not removed, and that the caller reaches it, and puts it in the request's extensions.
+#[derive(Debug, Clone)]
+pub struct FactoryCtx {
+    pub id: String,
+    pub root: PathBuf,
+    pub enabled: bool,
 }
 
 pub struct AppState {
     pub config: Config,
-    /// Hashes of active operator tokens. `forge serve` is the only writer of the token table,
-    /// so this copy stays current.
-    operator_tokens: RwLock<Vec<String>>,
+    /// Active admin and operator tokens. `forge serve` is the only writer of the token table,
+    /// and every change reloads this copy.
+    operator_tokens: RwLock<Vec<OperatorToken>>,
     hosts: Vec<(String, u16)>,
     origins: Vec<String>,
     /// `/openapi.json` with `servers` pointing at `FORGE_API`.
@@ -294,13 +322,27 @@ impl AppState {
         }))
     }
 
-    fn operator_token_ok(&self, token: &str) -> Option<String> {
+    fn operator_token_ok(&self, token: &str) -> Option<Caller> {
         let h = tokens::hash(token);
-        let list = self.operator_tokens.read().unwrap();
+        let list = self.operator_tokens.read().unwrap_or_else(|e| e.into_inner());
         // Check every entry so timing does not reveal which one matched.
-        list.iter()
-            .fold(false, |acc, k| tokens::hashes_equal(k, &h) | acc)
-            .then_some(h)
+        let mut found: Option<&OperatorToken> = None;
+        for t in list.iter() {
+            if tokens::hashes_equal(&t.hash, &h) {
+                found = Some(t);
+            }
+        }
+        found.map(|t| Caller::Operator {
+            hash: h,
+            factories: t.factories.clone(),
+        })
+    }
+
+    /// Reloads the token copy after a change to `operator_tokens`.
+    pub fn reload_operator_tokens(&self, db: &Db) -> anyhow::Result<()> {
+        let list = db.active_operator_tokens()?;
+        *self.operator_tokens.write().unwrap_or_else(|e| e.into_inner()) = list;
+        Ok(())
     }
 
     /// One spec-file write at a time.
@@ -336,16 +378,6 @@ impl AppState {
             lease_ms: self.lease_ms,
             secret: self.secrets.as_ref(),
         }
-    }
-
-    /// `FORGE_FACTORY`.
-    pub fn config_factory(&self) -> std::path::PathBuf {
-        self.config.factory.clone()
-    }
-
-    /// How runs record the loaded factory.
-    pub fn factory_root(&self) -> String {
-        self.config.factory.to_string_lossy().into_owned()
     }
 
     /// Expires leases and wall-clock budgets now.
@@ -417,11 +449,33 @@ pub fn handlers() -> BTreeMap<&'static str, Handler> {
         Box::pin(api_factory::put_factory_resource(s, r))
     });
     m.insert("putExecutor", |s, r| Box::pin(api_factory::put_executor(s, r)));
+    m.insert("listFactories", |s, r| Box::pin(api_factories::list_factories(s, r)));
+    m.insert("putFactory", |s, r| Box::pin(api_factories::put_factory(s, r)));
+    m.insert("deleteFactory", |s, r| Box::pin(api_factories::delete_factory(s, r)));
+    m.insert("createRunnerToken", |s, r| {
+        Box::pin(api_factories::create_runner_token(s, r))
+    });
+    m.insert("listOperatorTokens", |s, r| {
+        Box::pin(api_factories::list_operator_tokens(s, r))
+    });
+    m.insert("createOperatorToken", |s, r| {
+        Box::pin(api_factories::create_operator_token(s, r))
+    });
+    m.insert("revokeOperatorToken", |s, r| {
+        Box::pin(api_factories::revoke_operator_token(s, r))
+    });
     m
 }
 
-async fn checked(state: &AppState) -> Result<validate::Checked, Response> {
-    let root = state.config.factory.clone();
+/// The factory `dispatch` resolved for this request.
+pub fn factory_ctx(req: &Request) -> FactoryCtx {
+    req.extensions()
+        .get::<FactoryCtx>()
+        .cloned()
+        .expect("dispatch resolves the factory")
+}
+
+pub(crate) async fn checked(root: PathBuf) -> Result<validate::Checked, Response> {
     tokio::task::spawn_blocking(move || validate::check(&root))
         .await
         .map_err(|e| {
@@ -434,21 +488,21 @@ async fn checked(state: &AppState) -> Result<validate::Checked, Response> {
         })
 }
 
-async fn validate_factory(state: Arc<AppState>, _req: Request) -> Response {
-    match checked(&state).await {
+async fn validate_factory(_state: Arc<AppState>, req: Request) -> Response {
+    match checked(factory_ctx(&req).root).await {
         Ok(c) => axum::Json(c.report).into_response(),
         Err(r) => r,
     }
 }
 
-async fn get_factory(state: Arc<AppState>, req: Request) -> Response {
-    let c = match checked(&state).await {
+async fn get_factory(_state: Arc<AppState>, req: Request) -> Response {
+    let root = factory_ctx(&req).root;
+    let c = match checked(root.clone()).await {
         Ok(c) => c,
         Err(r) => return r,
     };
     let (mut body, etag) = inspect::view(&c);
     let with_source = api_runs::query(&req, "source").is_some_and(|v| v == "true" || v == "1");
-    let root = state.config_factory();
     let filled = tokio::task::spawn_blocking(move || {
         if with_source {
             api_factory::add_sources(&mut body, &root);
@@ -494,32 +548,65 @@ async fn dispatch(state: Arc<AppState>, op: &'static Operation, mut req: Request
         };
         // An operation that has not landed answers 501 to an operator, whatever credential it
         // will take when it lands.
-        let operator_route = op.accepts("operatorToken") || handler.is_none();
-        let caller = if let Some(hash) = operator_route.then(|| state.operator_token_ok(&token)).flatten() {
-            Some(Caller::Operator { hash })
+        let operator_route = op.accepts("operatorToken") || op.accepts("adminToken") || handler.is_none();
+        let caller = if let Some(c) = operator_route.then(|| state.operator_token_ok(&token)).flatten() {
+            Some(c)
         } else if op.accepts("runnerToken") && handler.is_some() {
             let hash = tokens::hash(&token);
-            let endpoints = state.db().runner_names_for(&hash).unwrap_or_default();
+            let endpoints = state.db().runner_endpoints_for(&hash).unwrap_or_default();
             (!endpoints.is_empty()).then_some(Caller::Runner { hash, endpoints })
         } else {
             None
         };
-        match caller {
-            Some(c) => {
-                req.extensions_mut().insert(c);
-            }
+        let caller = match caller {
+            Some(c) => c,
             None => {
                 let wanted = match (operator_route, op.accepts("runnerToken") && handler.is_some()) {
-                    (true, false) => "the operator token (forge_op_...)",
-                    (false, true) => "a runner token (forge_rn_...) bound to the session's runner",
-                    _ => "the operator token (forge_op_...) or a runner token (forge_rn_...)",
+                    (true, false) => "an admin or operator token (forge_op_...)",
+                    (false, true) => "a runner token (forge_rn_...) bound to the session's runner endpoint",
+                    _ => "an admin or operator token (forge_op_...) or a runner token (forge_rn_...)",
                 };
                 return unauthorized(
                     op,
                     &format!("the bearer token is not valid for this operation; it takes {wanted}"),
                 );
             }
+        };
+        if handler.is_some() && op.accepts("adminToken") && !op.accepts("operatorToken") && !caller.is_admin() {
+            return problem(
+                StatusCode::FORBIDDEN,
+                format!("{} takes the admin token", op.id),
+                json!({ "operationId": op.id }),
+            );
         }
+        // Operations under a factory: the factory must exist and the token must reach it. A
+        // factory the token does not reach looks the same as one that does not exist.
+        if handler.is_some() && op.path.starts_with("/factories/{factory}/") {
+            let id = api_runs::segment(&req, 2);
+            let row = if caller.sees(&id) && factories::id_ok(&id) {
+                state
+                    .db()
+                    .factory(&id)
+                    .ok()
+                    .flatten()
+                    .filter(|f| f.removed_at.is_none())
+            } else {
+                None
+            };
+            let Some(row) = row else {
+                return problem(
+                    StatusCode::NOT_FOUND,
+                    format!("no factory `{id}`"),
+                    json!({ "operationId": op.id }),
+                );
+            };
+            req.extensions_mut().insert(FactoryCtx {
+                id: row.id,
+                root: PathBuf::from(row.source),
+                enabled: row.enabled,
+            });
+        }
+        req.extensions_mut().insert(caller);
     }
     match handler {
         Some(h) => h(state, req).await,
@@ -768,20 +855,20 @@ pub fn app(state: Arc<AppState>) -> Router {
 }
 
 pub struct ServeOptions {
-    pub rotate_operator_token: bool,
+    pub rotate_admin_token: bool,
     pub rotate_host_runner_token: bool,
 }
 
-const EXECUTORS_ENV: &str = "FORGE_EXECUTORS";
+const EXECUTORS_ENV: &str = crate::db::EXECUTORS_ENV;
 
-/// Writes `FORGE_EXECUTORS` rows for harness types that have none or that it set itself, so a
-/// change made with `putExecutor` survives a restart. Returns the rows it kept, with who set them.
+/// Writes forge-wide `FORGE_EXECUTORS` rows for harness types that have none or that it set
+/// itself. Returns the rows it kept, with who set them.
 pub fn seed_executors(db: &Db, executors: &[(String, Vec<String>)]) -> anyhow::Result<Vec<(String, String)>> {
     let mut kept = Vec::new();
     for (harness, argv) in executors {
         match db.executor_updated_by(harness)? {
             Some(by) if by != EXECUTORS_ENV => kept.push((harness.clone(), by)),
-            _ => db.put_executor(harness, argv, EXECUTORS_ENV)?,
+            _ => db.put_executor_at(None, harness, argv, EXECUTORS_ENV, crate::db::now_ms())?,
         }
     }
     Ok(kept)
@@ -799,33 +886,72 @@ pub fn parse_executors(text: &str) -> anyhow::Result<Vec<(String, Vec<String>)>>
     Ok(map.into_iter().collect())
 }
 
+/// Registers `FORGE_FACTORY` as the factory `default`, or moves `default` to it. Refuses a
+/// directory that overlaps another factory's.
+pub fn bootstrap_default(db: &Db, dir: &std::path::Path) -> anyhow::Result<()> {
+    let source = factories::absolute(dir);
+    for f in db.factories()? {
+        if f.id != crate::db::DEFAULT_FACTORY && factories::overlaps(&source, std::path::Path::new(&f.source)) {
+            bail!(
+                "FORGE_FACTORY {} overlaps factory `{}` at {}; two factories may not share a directory",
+                source.display(),
+                f.id,
+                f.source
+            );
+        }
+    }
+    if db
+        .factory(crate::db::DEFAULT_FACTORY)?
+        .is_some_and(|f| f.removed_at.is_some())
+    {
+        bail!("the factory `default` was removed; unset FORGE_FACTORY, or add the tree with forge factory add");
+    }
+    let name = factories::display_name(&source).unwrap_or_else(|| crate::db::DEFAULT_FACTORY.into());
+    db.upsert_factory(crate::db::DEFAULT_FACTORY, &name, &source.to_string_lossy())?;
+    Ok(())
+}
+
 /// Opens the database, issues tokens on first start, and serves until Ctrl-C.
 pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
     schemas::init();
-    let factory = config.factory.clone();
-    if !factory.is_dir() {
-        bail!("FORGE_FACTORY {} is not a directory", factory.display());
+    if let Some(dir) = &config.factory
+        && !dir.is_dir()
+    {
+        bail!("FORGE_FACTORY {} is not a directory", dir.display());
     }
-    let db = Db::open(&config.db)?;
-    if opts.rotate_operator_token {
+    let mut db = Db::open_with(&config.db, config.factory.as_deref())?;
+    if let Some(dir) = &config.factory {
+        bootstrap_default(&db, dir)?;
+    }
+    if opts.rotate_admin_token {
         let n = db.revoke_operator_tokens()?;
-        eprintln!("forge serve: revoked {n} operator token(s)");
+        eprintln!("forge serve: revoked {n} admin token(s)");
     }
-    if db.active_operator_tokens()?.is_empty() {
+    if !db.active_operator_tokens()?.iter().any(|t| t.factories.is_none()) {
         let token = tokens::new_operator_token();
         db.add_operator_token(&tokens::hash(&token), tokens::OPERATOR_ENV)?;
         eprintln!(
-            "forge serve: new operator token (shown once; export it as {}):\n{token}",
+            "forge serve: new admin token (shown once; export it as {}):\n{token}",
             tokens::OPERATOR_ENV
         );
     }
-    if opts.rotate_host_runner_token || !db.has_runner_endpoint(runs::HOST_RUNNER)? {
+    if config.factory.is_some()
+        && (opts.rotate_host_runner_token || !db.has_runner_endpoint(crate::db::DEFAULT_FACTORY, runs::HOST_RUNNER)?)
+    {
         let token = tokens::new_runner_token();
-        db.put_runner_endpoint(runs::HOST_RUNNER, "host", &tokens::hash(&token), tokens::RUNNER_ENV)?;
+        db.put_runner_endpoint(
+            crate::db::DEFAULT_FACTORY,
+            runs::HOST_RUNNER,
+            "host",
+            &tokens::hash(&token),
+            tokens::RUNNER_ENV,
+        )?;
         eprintln!(
-            "forge serve: new token for the `host` runner (shown once; export it as {} for forge agent):\n{token}",
+            "forge serve: new token for the `host` runner of factory `default` (shown once; export it as {} for forge agent):\n{token}",
             tokens::RUNNER_ENV
         );
+    } else if opts.rotate_host_runner_token {
+        bail!("--rotate-host-runner-token rotates the `host` runner of `default`; set FORGE_FACTORY");
     }
     if let Some(text) = std::env::var("FORGE_EXECUTORS").ok().filter(|v| !v.trim().is_empty()) {
         for (harness, by) in seed_executors(&db, &parse_executors(&text)?)? {
@@ -834,7 +960,9 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
     }
     let executors = db.executors()?;
     if executors.is_empty() {
-        eprintln!("forge serve: no executors are set; createRun answers 422 until FORGE_EXECUTORS names one");
+        eprintln!(
+            "forge serve: no forge-wide executors are set; a factory needs FORGE_EXECUTORS or putExecutor before createRun"
+        );
     }
     let mut options = Options::default();
     if let Some(dir) = std::env::var_os("FORGE_CONSOLE_DIR").filter(|v| !v.is_empty()) {
@@ -855,6 +983,7 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
             .filter(|n: &i64| *n > 0)
             .context("FORGE_LEASE_SECONDS must be a positive whole number")?;
     }
+    let factory_list = db.factories()?;
     let state = AppState::with_options(config.clone(), db, options)?;
     // A weak reference, so the database (and its lock) closes when the server stops.
     let ticker = Arc::downgrade(&state);
@@ -872,10 +1001,14 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
     });
     let app = app(state);
     eprintln!(
-        "forge serve: {} (listening on {}), factory {}, database {}, executors [{}]",
+        "forge serve: {} (listening on {}), factories [{}], database {}, forge-wide executors [{}]",
         config.api,
         config.listen,
-        factory.display(),
+        factory_list
+            .iter()
+            .map(|f| format!("{} {}", f.id, f.source))
+            .collect::<Vec<_>>()
+            .join(", "),
         config.db.display(),
         executors.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", ")
     );

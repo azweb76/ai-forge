@@ -1,7 +1,7 @@
 //! Handlers for runs, gates, runners and sessions (phase 2), and runner endpoints (phase 3).
 
 use crate::runs::{self, EngineError, Env};
-use crate::server::{AppState, Caller, problem};
+use crate::server::{AppState, Caller, factory_ctx, problem};
 use crate::{packet, tokens, validate};
 use axum::extract::Request;
 use axum::http::{HeaderValue, StatusCode, header};
@@ -108,7 +108,7 @@ pub(crate) fn caller(req: &Request) -> Caller {
 }
 
 /// Runs `f` on a blocking thread with the database, inside one transaction that commits on `Ok`.
-async fn tx<T: Send + 'static>(
+pub(crate) async fn tx<T: Send + 'static>(
     state: &Arc<AppState>,
     f: impl FnOnce(&rusqlite::Transaction, &Env) -> Result<T, EngineError> + Send + 'static,
 ) -> Result<T, Response> {
@@ -144,15 +144,37 @@ async fn tx<T: Send + 'static>(
 
 // ---- runs ----------------------------------------------------------------------------------
 
-pub async fn list_runs(state: Arc<AppState>, _req: Request) -> Response {
-    let root = state.factory_root();
-    match tx(&state, move |tx, _| runs::list_runs(tx, &root, 100)).await {
+/// 404 unless `run` belongs to `factory`, so a run id under another factory's path is not found.
+fn run_in_factory(tx: &rusqlite::Transaction, run: &str, factory: &str) -> Result<(), EngineError> {
+    let f: Option<Option<String>> = tx
+        .query_row("SELECT factory_id FROM runs WHERE id = ?1", [run], |r| r.get(0))
+        .optional()?;
+    match f {
+        Some(Some(f)) if f == factory => Ok(()),
+        _ => Err(EngineError::NotFound(format!("no run {run} in factory `{factory}`"))),
+    }
+}
+
+pub async fn list_runs(state: Arc<AppState>, req: Request) -> Response {
+    let factory = factory_ctx(&req).id;
+    match tx(&state, move |tx, _| runs::list_runs(tx, &factory, 100)).await {
         Ok(v) => json_ok(v),
         Err(r) => r,
     }
 }
 
 pub async fn create_run(state: Arc<AppState>, req: Request) -> Response {
+    let ctx = factory_ctx(&req);
+    if !ctx.enabled {
+        return problem(
+            StatusCode::CONFLICT,
+            format!(
+                "factory `{}` is disabled; enable it with putFactory to start runs",
+                ctx.id
+            ),
+            json!({}),
+        );
+    }
     let request: runs::CreateRun = match body(req).await {
         Ok(b) => b,
         Err(r) => return r,
@@ -164,7 +186,7 @@ pub async fn create_run(state: Arc<AppState>, req: Request) -> Response {
             json!({}),
         );
     }
-    let root = state.config.factory.clone();
+    let root = ctx.root.clone();
     let checked = match tokio::task::spawn_blocking(move || validate::check(&root)).await {
         Ok(c) => c,
         Err(_) => {
@@ -176,15 +198,16 @@ pub async fn create_run(state: Arc<AppState>, req: Request) -> Response {
         }
     };
     let result = tx(&state, move |tx, env| {
-        let id = runs::create_run(tx, env, &checked, &request)?;
+        let id = runs::create_run(tx, env, &ctx.id, &checked, &request)?;
         let view = runs::run_view(tx, &id, env.now)?;
         Ok((id, view))
     })
     .await;
     match result {
         Ok((id, view)) => {
+            let f = view["factory"].as_str().unwrap_or_default().to_string();
             let mut r = (StatusCode::CREATED, axum::Json(view)).into_response();
-            if let Ok(v) = HeaderValue::from_str(&format!("/runs/{id}")) {
+            if let Ok(v) = HeaderValue::from_str(&format!("/factories/{f}/runs/{id}")) {
                 r.headers_mut().insert(header::LOCATION, v);
             }
             r
@@ -194,16 +217,24 @@ pub async fn create_run(state: Arc<AppState>, req: Request) -> Response {
 }
 
 pub async fn get_run(state: Arc<AppState>, req: Request) -> Response {
-    let id = segment(&req, 2);
-    match tx(&state, move |tx, env| runs::run_view(tx, &id, env.now)).await {
+    let id = segment(&req, 4);
+    let factory = factory_ctx(&req).id;
+    match tx(&state, move |tx, env| {
+        run_in_factory(tx, &id, &factory)?;
+        runs::run_view(tx, &id, env.now)
+    })
+    .await
+    {
         Ok(v) => json_ok(v),
         Err(r) => r,
     }
 }
 
 pub async fn cancel_run(state: Arc<AppState>, req: Request) -> Response {
-    let id = segment(&req, 2);
+    let id = segment(&req, 4);
+    let factory = factory_ctx(&req).id;
     match tx(&state, move |tx, env| {
+        run_in_factory(tx, &id, &factory)?;
         runs::cancel_run(tx, env, &id)?;
         runs::run_view(tx, &id, env.now)
     })
@@ -221,10 +252,11 @@ struct Answer {
 }
 
 pub async fn answer_gate(state: Arc<AppState>, req: Request) -> Response {
-    let id = segment(&req, 2);
-    let gate = segment(&req, 4);
+    let id = segment(&req, 4);
+    let gate = segment(&req, 6);
+    let factory = factory_ctx(&req).id;
     let who = match caller(&req) {
-        Caller::Operator { hash } => format!("operator:{}", &hash[..8]),
+        Caller::Operator { hash, .. } => format!("operator:{}", &hash[..8]),
         Caller::Runner { .. } => return forbidden("runner tokens cannot answer gates"),
     };
     let Answer { answer } = match body(req).await {
@@ -239,6 +271,7 @@ pub async fn answer_gate(state: Arc<AppState>, req: Request) -> Response {
         );
     }
     match tx(&state, move |tx, env| {
+        run_in_factory(tx, &id, &factory)?;
         runs::answer_gate(tx, env, &id, &gate, &answer, &who)?;
         runs::run_view(tx, &id, env.now)
     })
@@ -295,24 +328,35 @@ pub async fn register_runner(state: Arc<AppState>, req: Request) -> Response {
             json!({}),
         );
     }
+    // `name` means every endpoint of that name the token is bound to; `factory/name` one.
+    let mut pairs: Vec<(String, String)> = Vec::new();
     for n in &r.names {
-        match endpoints.iter().find(|(name, _)| name == n) {
-            None => return forbidden(format!("the token is not bound to runner `{n}`")),
-            Some((_, p)) if *p != r.provider => {
+        let hits: Vec<&(String, String, String)> = match n.split_once('/') {
+            Some((f, name)) => endpoints.iter().filter(|(ef, en, _)| ef == f && en == name).collect(),
+            None => endpoints.iter().filter(|(_, en, _)| en == n).collect(),
+        };
+        if hits.is_empty() {
+            return forbidden(format!("the token is not bound to runner `{n}`"));
+        }
+        for (f, name, p) in hits {
+            if *p != r.provider {
                 return problem(
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    format!("runner `{n}` is a `{p}` endpoint, not `{}`", r.provider),
+                    format!("runner `{f}/{name}` is a `{p}` endpoint, not `{}`", r.provider),
                     json!({ "diagnostics": [] }),
                 );
             }
-            _ => {}
+            let pair = (f.clone(), name.clone());
+            if !pairs.contains(&pair) {
+                pairs.push(pair);
+            }
         }
     }
+    pairs.sort();
     let lease_seconds = state.lease_ms() / 1000;
     let res = tx(&state, move |tx, env| {
-        let mut names = r.names.clone();
-        names.sort();
-        names.dedup();
+        let stored: Vec<Value> = pairs.iter().map(|(f, n)| json!({ "factory": f, "name": n })).collect();
+        let names: Vec<String> = pairs.iter().map(|(f, n)| format!("{f}/{n}")).collect();
         let caps = Value::Object(r.capabilities.clone().unwrap_or_default()).to_string();
         let existing: Option<String> = tx
             .query_row(
@@ -325,7 +369,7 @@ pub async fn register_runner(state: Arc<AppState>, req: Request) -> Response {
             Some(id) => {
                 tx.execute(
                     "UPDATE runner_machines SET names = ?2, capabilities = ?3, token_hash = ?4, last_seen_at = ?5 WHERE id = ?1",
-                    params![id, json!(names).to_string(), caps, hash, env.now],
+                    params![id, json!(stored).to_string(), caps, hash, env.now],
                 )?;
                 id
             }
@@ -334,7 +378,7 @@ pub async fn register_runner(state: Arc<AppState>, req: Request) -> Response {
                 tx.execute(
                     "INSERT INTO runner_machines (id, machine, provider, names, capabilities, token_hash, registered_at, last_seen_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-                    params![id, r.machine, r.provider, json!(names).to_string(), caps, hash, env.now],
+                    params![id, r.machine, r.provider, json!(stored).to_string(), caps, hash, env.now],
                 )?;
                 id
             }
@@ -343,6 +387,7 @@ pub async fn register_runner(state: Arc<AppState>, req: Request) -> Response {
             "machineId": id,
             "machine": r.machine,
             "names": names,
+            "endpoints": stored,
             "provider": r.provider,
             "leaseSeconds": lease_seconds,
         }))
@@ -354,8 +399,35 @@ pub async fn register_runner(state: Arc<AppState>, req: Request) -> Response {
     }
 }
 
-pub async fn list_runners(state: Arc<AppState>, _req: Request) -> Response {
-    let res = tx(&state, |tx, _| {
+/// A machine's stored endpoints, `[{factory, name}]`.
+pub(crate) fn machine_endpoints(names: &str) -> Vec<(String, String)> {
+    serde_json::from_str::<Vec<Value>>(names)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|v| {
+            Some((
+                v.get("factory")?.as_str()?.to_string(),
+                v.get("name")?.as_str()?.to_string(),
+            ))
+        })
+        .collect()
+}
+
+pub async fn list_runners(state: Arc<AppState>, req: Request) -> Response {
+    let c = caller(&req);
+    let only = query(&req, "factory").filter(|f| !f.is_empty());
+    if let Some(f) = &only
+        && !c.sees(f)
+    {
+        return problem(StatusCode::NOT_FOUND, format!("no factory `{f}`"), json!({}));
+    }
+    let wanted = move |f: &str| c.sees(f) && only.as_deref().is_none_or(|o| o == f);
+    let res = tx(&state, move |tx, _| {
+        let live: Vec<String> = {
+            let mut st = tx.prepare("SELECT id FROM factories WHERE removed_at IS NULL")?;
+            st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
+        };
+        let shown = |f: &str| wanted(f) && live.iter().any(|l| l == f);
         let mut machines = Vec::new();
         {
             let mut st = tx.prepare(
@@ -376,44 +448,82 @@ pub async fn list_runners(state: Arc<AppState>, _req: Request) -> Response {
             })?;
             for row in rows {
                 let (id, machine, provider, names, caps, reg, seen, last) = row?;
+                // A machine shows the endpoints the caller may see, and only if it serves one.
+                let eps: Vec<(String, String)> = machine_endpoints(&names)
+                    .into_iter()
+                    .filter(|(f, _)| shown(f))
+                    .collect();
+                if eps.is_empty() {
+                    continue;
+                }
                 let mut lst = tx.prepare(
-                    "SELECT id, lease_expires_at FROM sessions WHERE machine_id = ?1 AND status IN ('preparing', 'running')
-                     ORDER BY claimed_at",
+                    "SELECT id, lease_expires_at, factory_id FROM sessions
+                     WHERE machine_id = ?1 AND status IN ('preparing', 'running') ORDER BY claimed_at",
                 )?;
                 let leases: Vec<Value> = lst
                     .query_map([&id], |r| {
-                        Ok(json!({ "sessionId": r.get::<_, String>(0)?, "leaseExpiresAt": runs::time(r.get(1)?) }))
+                        Ok((
+                            json!({ "sessionId": r.get::<_, String>(0)?, "leaseExpiresAt": runs::time(r.get(1)?) }),
+                            r.get::<_, Option<String>>(2)?,
+                        ))
                     })?
-                    .collect::<Result<_, _>>()?;
+                    .filter_map(|x| x.ok())
+                    .filter(|(_, f)| f.as_deref().is_some_and(&shown))
+                    .map(|(v, _)| v)
+                    .collect();
+                let last_visible: Option<String> = match last {
+                    Some(l) => tx
+                        .query_row("SELECT factory_id FROM sessions WHERE id = ?1", [&l], |r| {
+                            r.get::<_, Option<String>>(0)
+                        })
+                        .optional()?
+                        .flatten()
+                        .filter(|f| shown(f))
+                        .map(|_| l),
+                    None => None,
+                };
                 let mut m = json!({
                     "id": id,
                     "machine": machine,
                     "provider": provider,
-                    "names": serde_json::from_str::<Value>(&names).unwrap_or(json!([])),
+                    "names": eps.iter().map(|(f, n)| format!("{f}/{n}")).collect::<Vec<_>>(),
+                    "endpoints": eps.iter().map(|(f, n)| json!({ "factory": f, "name": n })).collect::<Vec<_>>(),
                     "capabilities": serde_json::from_str::<Value>(&caps).unwrap_or(json!({})),
                     "registeredAt": runs::time(reg),
                     "lastSeenAt": runs::time(seen),
                     "leases": leases,
                 });
-                if let Some(l) = last {
+                if let Some(l) = last_visible {
                     m["lastSession"] = Value::String(l);
                 }
                 machines.push(m);
             }
         }
         let mut st = tx.prepare(
-            "SELECT name, provider, env_name, created_at FROM runner_endpoints WHERE revoked_at IS NULL ORDER BY name",
+            "SELECT e.factory_id, e.name, e.provider, e.shared, e.created_at,
+                    (SELECT t.env_name FROM runner_token_endpoints b JOIN runner_tokens t ON t.id = b.token_id
+                     WHERE b.factory_id = e.factory_id AND b.name = e.name AND t.kind = 'endpoint'
+                       AND t.revoked_at IS NULL ORDER BY t.id DESC LIMIT 1)
+             FROM runner_endpoints e ORDER BY e.factory_id, e.name",
         )?;
         let endpoints: Vec<Value> = st
             .query_map([], |r| {
-                Ok(json!({
-                    "name": r.get::<_, String>(0)?,
-                    "provider": r.get::<_, String>(1)?,
-                    "tokenEnv": r.get::<_, String>(2)?,
-                    "createdAt": runs::time(r.get(3)?),
-                }))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    json!({
+                        "factory": r.get::<_, String>(0)?,
+                        "name": r.get::<_, String>(1)?,
+                        "provider": r.get::<_, String>(2)?,
+                        "shared": r.get::<_, bool>(3)?,
+                        "createdAt": runs::time(r.get(4)?),
+                        "tokenEnv": r.get::<_, Option<String>>(5)?.unwrap_or_else(|| tokens::RUNNER_ENV.to_string()),
+                    }),
+                ))
             })?
-            .collect::<Result<_, _>>()?;
+            .filter_map(|x| x.ok())
+            .filter(|(f, _)| shown(f))
+            .map(|(_, v)| v)
+            .collect();
         Ok(json!({ "machines": machines, "endpoints": endpoints }))
     })
     .await;
@@ -425,28 +535,35 @@ pub async fn list_runners(state: Arc<AppState>, _req: Request) -> Response {
 
 // ---- sessions ------------------------------------------------------------------------------
 
-/// The runner names a runner token serves, or a 403 for anything else.
-fn runner_names(req: &Request) -> Result<(String, Vec<String>), Response> {
+/// The endpoints `(factory, name)` a runner token serves, or a 403 for anything else.
+type Endpoints = Vec<(String, String)>;
+
+fn runner_names(req: &Request) -> Result<(String, Endpoints), Response> {
     match caller(req) {
-        Caller::Runner { hash, endpoints } => Ok((hash, endpoints.into_iter().map(|(n, _)| n).collect())),
+        Caller::Runner { hash, endpoints } => Ok((hash, endpoints.into_iter().map(|(f, n, _)| (f, n)).collect())),
         Caller::Operator { .. } => Err(forbidden("this operation takes a runner token")),
     }
 }
 
-/// A session may be touched only by a token bound to its runner (`host` for none).
-fn check_session_runner(tx: &rusqlite::Transaction, session: &str, names: &[String]) -> Result<(), EngineError> {
-    let runner: Option<Option<String>> = tx
-        .query_row("SELECT runner FROM sessions WHERE id = ?1", [session], |r| r.get(0))
+/// A session may be touched only by a token bound to its factory and runner (`host` for none).
+fn check_session_runner(tx: &rusqlite::Transaction, session: &str, names: &Endpoints) -> Result<(), EngineError> {
+    let row: Option<(Option<String>, Option<String>)> = tx
+        .query_row(
+            "SELECT factory_id, runner FROM sessions WHERE id = ?1",
+            [session],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()?;
-    let Some(runner) = runner else {
+    let Some((factory, runner)) = row else {
         return Err(EngineError::NotFound(format!("no session {session}")));
     };
+    let factory = factory.unwrap_or_default();
     let name = runner.unwrap_or_else(|| runs::HOST_RUNNER.to_string());
-    if names.contains(&name) {
+    if names.iter().any(|(f, n)| *f == factory && *n == name) {
         Ok(())
     } else {
         Err(EngineError::Forbidden(format!(
-            "the token is not bound to runner `{name}`"
+            "the token is not bound to runner `{factory}/{name}`"
         )))
     }
 }
@@ -479,8 +596,12 @@ pub async fn claim_session(state: Arc<AppState>, req: Request) -> Response {
                 "no machine {machine_id}; register first"
             )));
         };
-        let machine_names: Vec<String> = serde_json::from_str(&machine_names).unwrap_or_default();
-        if !tokens::hashes_equal(&machine_hash, &hash) || machine_names.iter().any(|n| !names.contains(n)) {
+        // The machine claims for the endpoints it registered that the token still serves.
+        let machine_names: Endpoints = machine_endpoints(&machine_names)
+            .into_iter()
+            .filter(|p| names.contains(p))
+            .collect();
+        if !tokens::hashes_equal(&machine_hash, &hash) || machine_names.is_empty() {
             return Ok(Err(()));
         }
         Ok(Ok(runs::claim(tx, env, &machine_names, &machine_id, &provider)?))
@@ -520,6 +641,7 @@ pub async fn claim_session(state: Arc<AppState>, req: Request) -> Response {
         "leaseExpiresAt": runs::time(c.lease_expires_at),
         "kind": c.kind,
         "runId": c.run_id,
+        "factory": c.factory,
         "stage": c.stage,
         "attempt": c.attempt,
         "prompt": prompt,
@@ -547,7 +669,7 @@ fn runner_view(name: &str, spec: Option<&Value>) -> Value {
 async fn session_op<T: Send + 'static>(
     state: &Arc<AppState>,
     session: String,
-    names: Vec<String>,
+    names: Endpoints,
     f: impl FnOnce(&rusqlite::Transaction, &Env, &str) -> Result<T, EngineError> + Send + 'static,
 ) -> Result<T, Response> {
     tx(state, move |tx, env| {
@@ -627,6 +749,7 @@ pub async fn append_session_log(state: Arc<AppState>, req: Request) -> Response 
 
 pub async fn get_session_log(state: Arc<AppState>, req: Request) -> Response {
     let id = segment(&req, 2);
+    let c = caller(&req);
     let after = match query(&req, "after").map(|a| a.parse::<i64>()) {
         None => 0,
         Some(Ok(n)) if n >= 0 => n,
@@ -638,7 +761,18 @@ pub async fn get_session_log(state: Arc<AppState>, req: Request) -> Response {
             );
         }
     };
-    match tx(&state, move |tx, _| runs::session_log(tx, &id, after)).await {
+    match tx(&state, move |tx, _| {
+        // An operator token sees the logs of its own factories only; others are not found.
+        let f: Option<Option<String>> = tx
+            .query_row("SELECT factory_id FROM sessions WHERE id = ?1", [&id], |r| r.get(0))
+            .optional()?;
+        if !f.flatten().is_some_and(|f| c.sees(&f)) {
+            return Err(EngineError::NotFound(format!("no session {id}")));
+        }
+        runs::session_log(tx, &id, after)
+    })
+    .await
+    {
         Ok(v) => json_ok(v),
         Err(r) => r,
     }
@@ -678,6 +812,8 @@ pub async fn submit_session_result(state: Arc<AppState>, req: Request) -> Respon
 struct PutEndpoint {
     provider: String,
     #[serde(default)]
+    shared: Option<bool>,
+    #[serde(default)]
     token_env: Option<String>,
 }
 
@@ -690,7 +826,7 @@ pub fn runner_name_ok(n: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-fn env_name_ok(n: &str) -> bool {
+pub(crate) fn env_name_ok(n: &str) -> bool {
     !n.is_empty()
         && n.len() <= 128
         && !n.starts_with(|c: char| c.is_ascii_digit())
@@ -701,9 +837,10 @@ fn env_name_ok(n: &str) -> bool {
 /// token bound to it. The old token stops working at once. The token is in the response only.
 pub async fn put_runner_endpoint(state: Arc<AppState>, req: Request) -> Response {
     let Caller::Operator { .. } = caller(&req) else {
-        return forbidden("putRunnerEndpoint takes the operator token");
+        return forbidden("putRunnerEndpoint takes an operator token");
     };
-    let name = segment(&req, 2);
+    let ctx = factory_ctx(&req);
+    let name = segment(&req, 4);
     let b: PutEndpoint = match body(req).await {
         Ok(b) => b,
         Err(r) => return r,
@@ -743,28 +880,27 @@ pub async fn put_runner_endpoint(state: Arc<AppState>, req: Request) -> Response
     }
     // A name with no runner file is allowed, so a runner can be set up before the file lands,
     // but the response says so.
-    let file = state.config_factory().join("runners").join(format!("{name}.yaml"));
+    let file = ctx.root.join("runners").join(format!("{name}.yaml"));
     let has_file = name == runs::HOST_RUNNER || file.is_file();
     let token = tokens::new_runner_token();
     let hash = tokens::hash(&token);
     let provider = b.provider.clone();
     let env_for_db = env_name.clone();
     let n = name.clone();
+    let factory = ctx.id.clone();
+    let shared = b.shared;
     let res = tx(&state, move |tx, env| {
-        tx.execute(
-            "INSERT INTO runner_endpoints (name, provider, token_hash, env_name, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (name) DO UPDATE SET provider = excluded.provider, token_hash = excluded.token_hash,
-                 env_name = excluded.env_name, created_at = excluded.created_at, revoked_at = NULL",
-            params![n, provider, hash, env_for_db, env.now],
-        )?;
-        Ok(env.now)
+        let shared =
+            crate::db::put_runner_endpoint_tx(tx, &factory, &n, &provider, shared, &hash, &env_for_db, env.now)?;
+        Ok((env.now, shared))
     })
     .await;
     match res {
-        Ok(at) => {
+        Ok((at, shared)) => {
             let mut v = json!({
+                "factory": ctx.id,
                 "name": name,
+                "shared": shared,
                 "provider": b.provider,
                 "tokenEnv": env_name,
                 "token": token,
@@ -773,7 +909,8 @@ pub async fn put_runner_endpoint(state: Arc<AppState>, req: Request) -> Response
             });
             if !has_file {
                 v["warning"] = Value::String(format!(
-                    "runners/{name}.yaml does not exist in FORGE_FACTORY; no stage resolves to this runner yet"
+                    "runners/{name}.yaml does not exist in factory `{}`; no stage resolves to this runner yet",
+                    ctx.id
                 ));
             }
             let mut resp = json_ok(v);

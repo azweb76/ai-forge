@@ -151,7 +151,7 @@ impl Console {
     }
 
     /// The file for a request path below `/console/`: `x/` is `x/index.html`, and `x` may also be
-    /// `x.html` or `x/index.html`.
+    /// `x.html` or `x/index.html`. A path under `f/` is the app's `index.html`.
     pub fn lookup(&self, path: &str) -> Option<&Asset> {
         let path = path.trim_start_matches('/');
         if path.split('/').any(|s| s == ".." || s == ".") {
@@ -164,6 +164,8 @@ impl Console {
             .get(path)
             .or_else(|| self.files.get(&format!("{path}.html")))
             .or_else(|| self.files.get(&format!("{path}/index.html")))
+            // `f/{factory}/...` is a link into one factory; the app moves it into the hash.
+            .or_else(|| path.starts_with("f/").then(|| self.files.get("index.html")).flatten())
     }
 
     /// The export's own not-found page.
@@ -199,5 +201,7 @@ mod tests {
         assert!(c.lookup("_next/static/a.js").unwrap().immutable);
         assert!(c.lookup("../index.html").is_none());
         assert!(c.lookup("missing").is_none());
+        assert!(c.lookup("f/payments/runs").is_some());
+        assert!(c.lookup("f/../index.html").is_none());
     }
 }

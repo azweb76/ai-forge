@@ -22,7 +22,7 @@ try {
     'import type { operations, paths } from "./forge";',
     "type Op = keyof operations;",
     ...ids.map((id, i) => `const op${i}: Op = ${JSON.stringify(id)};`),
-    'type Report = paths["/validate"]["post"]["responses"][200]["content"]["application/json"];',
+    'type Report = paths["/factories/{factory}/validate"]["post"]["responses"][200]["content"]["application/json"];',
     "const valid: Report[\"valid\"] = true;",
     `export const all = [${ids.map((_, i) => `op${i}`).join(", ")}, valid];`,
     "",

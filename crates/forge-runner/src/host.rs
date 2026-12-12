@@ -35,6 +35,7 @@ pub async fn execute(_ctx: &Ctx, s: &types::ClaimedSession, ws: &Path, lease: &L
         .env_remove(ALLOWED_ENV)
         .env("FORGE_SESSION_ID", &s.session_id)
         .env("FORGE_RUN_ID", &s.run_id)
+        .env("FORGE_FACTORY_ID", &s.factory)
         .env("FORGE_STAGE", &s.stage)
         .env("FORGE_SESSION_KIND", kind(s))
         .env("FORGE_WORKER", &s.packet.worker)

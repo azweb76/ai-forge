@@ -5,7 +5,8 @@ import YAML from "yaml";
 import { describe, putResource, type Schemas } from "@/api/client";
 import type { Session } from "./App";
 import { loadFactory } from "./Factory";
-import { Diagnostics, Notice } from "./ui";
+import { at, Diagnostics, Notice } from "./ui";
+import { AddFactory } from "./App";
 
 type Step = { label: string; state: "waiting" | "done" | "skipped" | "failed"; detail?: string; problem?: Schemas["Problem"] };
 
@@ -30,7 +31,13 @@ function argv(text: string): string[] {
 /** The setup wizard: the factory's name and repositories, the foreman, a first stage, the linux
  * runner, and the agent command. Each file goes through `putFactoryResource`, so Forge validates
  * every step; the agent command goes through `putExecutor`. Forge never commits. */
-export default function Setup({ session }: { session: Session }) {
+export default function Setup({
+  session,
+  onFactoriesChanged,
+}: {
+  session: Session;
+  onFactoriesChanged: () => Promise<void>;
+}) {
   const [view, setView] = useState<Schemas["FactoryView"] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
@@ -50,6 +57,7 @@ export default function Setup({ session }: { session: Session }) {
       <h1>Setup</h1>
       {view.factory ? <EditFactory session={session} view={view} onDone={load} /> : <NewFactory session={session} view={view} onDone={load} />}
       <Executor session={session} />
+      {session.admin ? <AddFactory api={session.api} onAdded={onFactoriesChanged} /> : null}
     </>
   );
 }
@@ -117,7 +125,7 @@ function NewFactory({ session, view, onDone }: { session: Session; view: Schemas
         setSteps([...out]);
         continue;
       }
-      const r = await putResource(session.api, resource, content, null);
+      const r = await putResource(session.api, session.factory, resource, content, null);
       out[i] = r.ok
         ? { ...out[i], state: "done", detail: r.written.file }
         : { ...out[i], state: "failed", detail: r.problem.detail, problem: r.problem };
@@ -184,7 +192,7 @@ function EditFactory({ session, view, onDone }: { session: Session; view: Schema
     const existing = (current.repositories ?? []) as Record<string, unknown>[];
     const next = repos(repoText).map((r) => existing.find((x) => x.owner === r.owner && x.name === r.name) ?? r);
     d.set("repositories", d.createNode(next));
-    const r = await putResource(session.api, "factory", d.toString(), view.factory?.etag ?? null);
+    const r = await putResource(session.api, session.factory, "factory", d.toString(), view.factory?.etag ?? null);
     setResult(
       r.ok
         ? { label: "factory.yaml", state: "done", detail: "saved" }
@@ -214,8 +222,8 @@ function EditFactory({ session, view, onDone }: { session: Session; view: Schema
       </form>
       {result ? <StepList steps={[result]} /> : null}
       <p className="muted">
-        Workers, prompts and runners are on the <a href="#/factory">Factory</a> page; stages on the{" "}
-        <a href="#/blueprint">Blueprint</a> page.
+        Workers, prompts and runners are on the <a href={at(session.factory, "/factory")}>Factory</a> page; stages on the{" "}
+        <a href={at(session.factory, "/blueprint")}>Blueprint</a> page.
       </p>
     </section>
   );
@@ -231,8 +239,8 @@ function Executor({ session }: { session: Session }) {
     e.preventDefault();
     setError(null);
     setResult(null);
-    const { data, error } = await session.api.PUT("/executors/{harness}", {
-      params: { path: { harness } },
+    const { data, error } = await session.api.PUT("/factories/{factory}/executors/{harness}", {
+      params: { path: { factory: session.factory, harness } },
       body: { argv: argv(text) },
     });
     if (data) setResult(data);
@@ -245,7 +253,8 @@ function Executor({ session }: { session: Session }) {
       <p className="muted">
         The command <code>forge agent</code> runs for workers of one harness type, one argument per line, run without a
         shell. Forge fills in <code>{"{model}"}</code>, <code>{"{reasoningLevel}"}</code>, <code>{"{packet}"}</code>,{" "}
-        <code>{"{result}"}</code> and <code>{"{workspace}"}</code>. It replaces the current command for that type.
+        <code>{"{result}"}</code> and <code>{"{workspace}"}</code>. It replaces this factory&apos;s command for that type; a factory with none uses the forge-wide default from{" "}
+        <code>FORGE_EXECUTORS</code>.
       </p>
       <form onSubmit={submit}>
         <label htmlFor="exec-harness">Harness type</label>

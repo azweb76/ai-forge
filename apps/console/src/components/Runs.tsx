@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { describe, type Schemas } from "@/api/client";
 import type { Session } from "./App";
-import { Diagnostics, Notice, Status, When, usePoll } from "./ui";
+import { at, Diagnostics, Notice, Status, When, usePoll } from "./ui";
 
 type Repo = { owner: string; name: string; codeForge?: string; deferred?: boolean };
 
@@ -14,7 +14,7 @@ export default function Runs({ session }: { session: Session }) {
   const [error, setError] = useState<string | null>(null);
 
   usePoll(async () => {
-    const { data, error } = await api.GET("/runs");
+    const { data, error } = await api.GET("/factories/{factory}/runs", { params: { path: { factory: session.factory } } });
     if (data) {
       setRuns(data.runs);
       setError(null);
@@ -48,7 +48,7 @@ export default function Runs({ session }: { session: Session }) {
               {runs.map((r) => (
                 <tr key={r.id}>
                   <td>
-                    <a href={`#/runs/${encodeURIComponent(r.id)}`}>
+                    <a href={at(session.factory, `/runs/${encodeURIComponent(r.id)}`)}>
                       <code>{r.id}</code>
                     </a>
                   </td>
@@ -80,7 +80,7 @@ function NewRun({ session }: { session: Session }) {
   const [problem, setProblem] = useState<Schemas["Problem"] | null>(null);
 
   useEffect(() => {
-    void api.GET("/factory").then(({ data }) => {
+    void api.GET("/factories/{factory}/tree", { params: { path: { factory: session.factory } } }).then(({ data }) => {
       const repos = ((data?.factory?.document as { repositories?: Repo[] } | undefined)?.repositories ?? []).filter(
         (r) => r.deferred,
       );
@@ -95,13 +95,14 @@ function NewRun({ session }: { session: Session }) {
     const repositories = deferred
       .filter((r) => picked.has(`${r.owner}/${r.name}`))
       .map((r) => ({ owner: r.owner, name: r.name, ...(r.codeForge ? { codeForge: r.codeForge } : {}) }));
-    const { data, error } = await api.POST("/runs", {
+    const { data, error } = await api.POST("/factories/{factory}/runs", {
+      params: { path: { factory: session.factory } },
       body: { intent, ...(repositories.length ? { repositories } : {}) },
     });
     setBusy(false);
     if (data) {
       setIntent("");
-      window.location.hash = `#/runs/${encodeURIComponent(data.id)}`;
+      window.location.hash = at(session.factory, `/runs/${encodeURIComponent(data.id)}`);
     } else setProblem((error as Schemas["Problem"]) ?? null);
   }
 

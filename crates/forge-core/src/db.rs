@@ -159,6 +159,240 @@ pub enum DbError {
     Locked(String),
     #[error("{0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error("{0}")]
+    Migration(String),
+}
+
+/// Phase 4b: factories. Every factory-scoped row moves under a factory. The rows themselves move
+/// in [`migrate_4`]; this is the schema part.
+const MIGRATION_4: &str = "
+    CREATE TABLE factories (
+        id            TEXT PRIMARY KEY,
+        display_name  TEXT NOT NULL,
+        source_kind   TEXT NOT NULL DEFAULT 'dir' CHECK (source_kind IN ('dir')),
+        source        TEXT NOT NULL,
+        enabled       INTEGER NOT NULL DEFAULT 1,
+        created_at    INTEGER NOT NULL,
+        updated_at    INTEGER NOT NULL,
+        removed_at    INTEGER
+    );
+    ALTER TABLE operator_tokens ADD COLUMN factories TEXT;
+    ALTER TABLE runs ADD COLUMN factory_id TEXT REFERENCES factories(id);
+    DROP INDEX runs_by_factory;
+    CREATE INDEX runs_by_factory ON runs (factory_id, created_at);
+    ALTER TABLE sessions ADD COLUMN factory_id TEXT REFERENCES factories(id);
+    CREATE INDEX sessions_ready_by_factory ON sessions (status, factory_id, created_at);
+    CREATE TABLE factory_snapshots_4 (
+        id            INTEGER PRIMARY KEY,
+        factory_id    TEXT NOT NULL REFERENCES factories(id),
+        content_hash  TEXT NOT NULL,
+        root          TEXT NOT NULL,
+        git_commit    TEXT,
+        tree          TEXT NOT NULL,
+        created_at    INTEGER NOT NULL,
+        UNIQUE (factory_id, content_hash)
+    );
+    CREATE TABLE runner_endpoints_4 (
+        factory_id    TEXT NOT NULL REFERENCES factories(id),
+        name          TEXT NOT NULL,
+        provider      TEXT NOT NULL,
+        capabilities  TEXT NOT NULL DEFAULT '{}',
+        shared        INTEGER NOT NULL DEFAULT 0,
+        created_at    INTEGER NOT NULL,
+        PRIMARY KEY (factory_id, name)
+    );
+    CREATE TABLE runner_tokens (
+        id          INTEGER PRIMARY KEY,
+        token_hash  TEXT NOT NULL UNIQUE,
+        env_name    TEXT NOT NULL,
+        kind        TEXT NOT NULL CHECK (kind IN ('endpoint', 'shared')),
+        created_at  INTEGER NOT NULL,
+        revoked_at  INTEGER
+    );
+    CREATE TABLE runner_token_endpoints (
+        token_id    INTEGER NOT NULL REFERENCES runner_tokens(id),
+        factory_id  TEXT NOT NULL,
+        name        TEXT NOT NULL,
+        PRIMARY KEY (token_id, factory_id, name),
+        FOREIGN KEY (factory_id, name) REFERENCES runner_endpoints(factory_id, name)
+    );
+    CREATE INDEX runner_token_endpoints_by_endpoint ON runner_token_endpoints (factory_id, name);
+    CREATE TABLE executors_4 (
+        factory_id  TEXT REFERENCES factories(id),
+        harness     TEXT NOT NULL,
+        argv        TEXT NOT NULL,
+        updated_by  TEXT NOT NULL,
+        updated_at  INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX executors_key ON executors_4 (ifnull(factory_id, ''), harness);
+";
+
+/// The factory id an existing install's rows move under.
+pub const DEFAULT_FACTORY: &str = "default";
+
+/// Who sets forge-wide executor rows from the environment.
+pub const EXECUTORS_ENV: &str = "FORGE_EXECUTORS";
+
+/// Moves a phase 4 database under factories. `bootstrap` is `FORGE_FACTORY`, used as the
+/// `default` factory's directory when no run records one.
+fn migrate_4(tx: &rusqlite::Transaction, bootstrap: Option<&Path>) -> Result<(), DbError> {
+    let had_data: i64 = tx.query_row(
+        "SELECT (SELECT COUNT(*) FROM operator_tokens) + (SELECT COUNT(*) FROM runner_endpoints)
+              + (SELECT COUNT(*) FROM runs) + (SELECT COUNT(*) FROM executors)",
+        [],
+        |r| r.get(0),
+    )?;
+    tx.execute_batch(MIGRATION_4)?;
+    let now = now_ms();
+    // Each distinct root that runs recorded, oldest first.
+    let roots: Vec<String> = {
+        let mut st = tx.prepare("SELECT factory_root FROM runs GROUP BY factory_root ORDER BY MIN(created_at)")?;
+        st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
+    };
+    let mut ids: Vec<(String, String)> = Vec::new();
+    if roots.is_empty() {
+        if had_data > 0 {
+            let source = bootstrap
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| ".".into());
+            ids.push((DEFAULT_FACTORY.to_string(), source));
+        }
+    } else {
+        for (i, root) in roots.iter().enumerate() {
+            let id = if i == 0 {
+                DEFAULT_FACTORY.to_string()
+            } else {
+                format!("{DEFAULT_FACTORY}-{}", i + 1)
+            };
+            if i > 0 {
+                tracing::warn!("migration 4: runs used more than one factory root; {root} becomes factory `{id}`");
+                eprintln!("forge serve: runs used more than one factory root; {root} becomes factory `{id}`");
+            }
+            ids.push((id, root.clone()));
+        }
+    }
+    for (id, root) in &ids {
+        let source = crate::factories::absolute(Path::new(root))
+            .to_string_lossy()
+            .into_owned();
+        let name = crate::factories::display_name(Path::new(&source)).unwrap_or_else(|| id.clone());
+        tx.execute(
+            "INSERT INTO factories (id, display_name, source, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![id, name, source, now],
+        )?;
+        tx.execute(
+            "UPDATE runs SET factory_id = ?1 WHERE factory_root = ?2",
+            params![id, root],
+        )?;
+    }
+    tx.execute_batch(
+        "UPDATE sessions SET factory_id = (SELECT factory_id FROM runs WHERE runs.id = sessions.run_id);",
+    )?;
+    if let Some((first, _)) = ids.first() {
+        // A snapshot belongs to the factory of the runs that use it; one with no run to the first.
+        tx.execute(
+            "INSERT INTO factory_snapshots_4 (id, factory_id, content_hash, root, git_commit, tree, created_at)
+             SELECT s.id, COALESCE((SELECT r.factory_id FROM runs r WHERE r.snapshot_id = s.id LIMIT 1), ?1),
+                    s.content_hash, s.root, s.git_commit, s.tree, s.created_at
+             FROM factory_snapshots s",
+            [first],
+        )?;
+        tx.execute(
+            "INSERT INTO runner_endpoints_4 (factory_id, name, provider, capabilities, created_at)
+             SELECT ?1, name, provider, capabilities, created_at FROM runner_endpoints",
+            [first],
+        )?;
+        tx.execute(
+            "INSERT INTO runner_tokens (token_hash, env_name, kind, created_at)
+             SELECT token_hash, env_name, 'endpoint', created_at FROM runner_endpoints
+             WHERE token_hash IS NOT NULL AND revoked_at IS NULL",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO runner_token_endpoints (token_id, factory_id, name)
+             SELECT t.id, ?1, e.name FROM runner_endpoints e JOIN runner_tokens t ON t.token_hash = e.token_hash
+             WHERE e.revoked_at IS NULL",
+            [first],
+        )?;
+        // Rows FORGE_EXECUTORS set become forge-wide defaults; rows an operator set stay with
+        // the factory they were set for.
+        tx.execute(
+            "INSERT INTO executors_4 (factory_id, harness, argv, updated_by, updated_at)
+             SELECT CASE WHEN updated_by = ?2 THEN NULL ELSE ?1 END, harness, argv, updated_by, updated_at
+             FROM executors",
+            params![first, EXECUTORS_ENV],
+        )?;
+        let machines: Vec<(String, String)> = {
+            let mut st = tx.prepare("SELECT id, names FROM runner_machines")?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?
+        };
+        for (id, names) in machines {
+            let names: Vec<String> = serde_json::from_str(&names).unwrap_or_default();
+            let pairs: Vec<serde_json::Value> = names
+                .iter()
+                .map(|n| serde_json::json!({ "factory": first, "name": n }))
+                .collect();
+            tx.execute(
+                "UPDATE runner_machines SET names = ?2 WHERE id = ?1",
+                params![id, serde_json::Value::Array(pairs).to_string()],
+            )?;
+        }
+    } else {
+        tx.execute_batch("INSERT INTO executors_4 (factory_id, harness, argv, updated_by, updated_at) SELECT NULL, harness, argv, updated_by, updated_at FROM executors;")?;
+    }
+    tx.execute_batch(
+        "DROP TABLE factory_snapshots;
+         ALTER TABLE factory_snapshots_4 RENAME TO factory_snapshots;
+         DROP TABLE runner_endpoints;
+         ALTER TABLE runner_endpoints_4 RENAME TO runner_endpoints;
+         DROP TABLE executors;
+         ALTER TABLE executors_4 RENAME TO executors;",
+    )?;
+    Ok(())
+}
+
+/// An admin or operator token row.
+#[derive(Debug, Clone)]
+pub struct OperatorToken {
+    pub hash: String,
+    /// `None` for the admin token.
+    pub factories: Option<Vec<String>>,
+    pub created_at: String,
+    pub revoked_at: Option<String>,
+}
+
+impl OperatorToken {
+    /// The id shown to people: the first 12 hex digits of the hash.
+    pub fn id(&self) -> &str {
+        &self.hash[..self.hash.len().min(12)]
+    }
+}
+
+/// A row of `factories`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FactoryRow {
+    pub id: String,
+    pub display_name: String,
+    pub source: String,
+    pub enabled: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub removed_at: Option<i64>,
+}
+
+pub const FACTORY_COLS: &str = "id, display_name, source, enabled, created_at, updated_at, removed_at";
+
+pub fn factory_row(r: &rusqlite::Row) -> rusqlite::Result<FactoryRow> {
+    Ok(FactoryRow {
+        id: r.get(0)?,
+        display_name: r.get(1)?,
+        source: r.get(2)?,
+        enabled: r.get(3)?,
+        created_at: r.get(4)?,
+        updated_at: r.get(5)?,
+        removed_at: r.get(6)?,
+    })
 }
 
 pub struct Db {
@@ -167,13 +401,20 @@ pub struct Db {
 
 impl Db {
     pub fn open(path: &Path) -> Result<Db, DbError> {
+        Db::open_with(path, None)
+    }
+
+    /// Opens the database. `bootstrap` is `FORGE_FACTORY`, which migration 4 uses when a phase 4
+    /// database has no run that records its factory's directory.
+    pub fn open_with(path: &Path, bootstrap: Option<&Path>) -> Result<Db, DbError> {
         let conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.busy_timeout(std::time::Duration::ZERO)?;
         conn.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
-        conn.pragma_update(None, "foreign_keys", "ON")?;
+        // Off while migrating, so a table can be rebuilt under its references; checked after.
+        conn.pragma_update(None, "foreign_keys", "OFF")?;
         // The first write transaction takes the exclusive lock; locking_mode keeps it.
         match conn.execute_batch("BEGIN EXCLUSIVE; CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))); COMMIT;") {
             Ok(()) => {}
@@ -185,11 +426,24 @@ impl Db {
             Err(e) => return Err(e.into()),
         }
         let mut db = Db { conn };
-        db.migrate()?;
+        db.migrate(bootstrap)?;
+        db.conn.pragma_update(None, "foreign_keys", "ON")?;
         Ok(db)
     }
 
-    fn migrate(&mut self) -> Result<(), DbError> {
+    /// Writes a database at the phase 4 schema (version 3), for tests of migration 4.
+    #[doc(hidden)]
+    pub fn create_phase_4(path: &Path) -> Result<Connection, DbError> {
+        let conn = Connection::open(path)?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')));")?;
+        for (version, sql) in MIGRATIONS {
+            conn.execute_batch(sql)?;
+            conn.execute("INSERT INTO schema_migrations (version) VALUES (?1)", params![version])?;
+        }
+        Ok(conn)
+    }
+
+    fn migrate(&mut self, bootstrap: Option<&Path>) -> Result<(), DbError> {
         let tx = self.conn.transaction()?;
         let current: i64 = tx.query_row("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [], |r| {
             r.get(0)
@@ -199,6 +453,20 @@ impl Db {
                 tx.execute_batch(sql)?;
                 tx.execute("INSERT INTO schema_migrations (version) VALUES (?1)", params![version])?;
             }
+        }
+        if current < 4 {
+            migrate_4(&tx, bootstrap)?;
+            tx.execute("INSERT INTO schema_migrations (version) VALUES (4)", [])?;
+        }
+        let broken: Option<String> = tx
+            .query_row("SELECT \"table\" FROM pragma_foreign_key_check LIMIT 1", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if let Some(t) = broken {
+            return Err(DbError::Migration(format!(
+                "a migration left a broken reference in `{t}`"
+            )));
         }
         tx.commit()?;
         Ok(())
@@ -220,107 +488,281 @@ impl Db {
         Ok(names)
     }
 
-    /// Hashes of operator tokens that are not revoked.
-    pub fn active_operator_tokens(&self) -> Result<Vec<String>, DbError> {
-        let mut st = self
-            .conn
-            .prepare("SELECT token_hash FROM operator_tokens WHERE revoked_at IS NULL ORDER BY id")?;
-        let hashes = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-        Ok(hashes)
+    // ---- operator and admin tokens --------------------------------------------------------
+
+    /// Active admin and operator tokens.
+    pub fn active_operator_tokens(&self) -> Result<Vec<OperatorToken>, DbError> {
+        self.operator_tokens(false)
     }
 
+    /// Admin and operator tokens, with revoked ones when `all`.
+    pub fn operator_tokens(&self, all: bool) -> Result<Vec<OperatorToken>, DbError> {
+        let mut st = self.conn.prepare(
+            "SELECT token_hash, factories, created_at, revoked_at FROM operator_tokens
+             WHERE ?1 OR revoked_at IS NULL ORDER BY id",
+        )?;
+        let rows = st
+            .query_map([all], |r| {
+                let f: Option<String> = r.get(1)?;
+                Ok(OperatorToken {
+                    hash: r.get(0)?,
+                    factories: f.map(|f| serde_json::from_str(&f).unwrap_or_default()),
+                    created_at: r.get(2)?,
+                    revoked_at: r.get(3)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// Adds an admin token.
     pub fn add_operator_token(&self, hash: &str, env_name: &str) -> Result<(), DbError> {
+        self.add_scoped_token(hash, env_name, None)
+    }
+
+    /// Adds an operator token for `factories`, or an admin token for `None`.
+    pub fn add_scoped_token(&self, hash: &str, env_name: &str, factories: Option<&[String]>) -> Result<(), DbError> {
         self.conn.execute(
-            "INSERT INTO operator_tokens (token_hash, env_name) VALUES (?1, ?2)",
-            params![hash, env_name],
+            "INSERT INTO operator_tokens (token_hash, env_name, factories) VALUES (?1, ?2, ?3)",
+            params![hash, env_name, factories.map(|f| serde_json::json!(f).to_string())],
         )?;
         Ok(())
     }
 
+    /// Revokes every admin token. Operator tokens stay.
     pub fn revoke_operator_tokens(&self) -> Result<usize, DbError> {
         Ok(self.conn.execute(
-            "UPDATE operator_tokens SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE revoked_at IS NULL",
+            "UPDATE operator_tokens SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE revoked_at IS NULL AND factories IS NULL",
             [],
         )?)
     }
+
+    /// Revokes the one active token whose hash starts with `id`.
+    pub fn revoke_operator_token(&self, hash: &str) -> Result<usize, DbError> {
+        Ok(self.conn.execute(
+            "UPDATE operator_tokens SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE revoked_at IS NULL AND token_hash = ?1",
+            [hash],
+        )?)
+    }
+
     /// The connection, for the run engine. Callers keep `forge serve` the only writer.
     pub fn conn(&mut self) -> &mut Connection {
         &mut self.conn
     }
 
-    /// Runner endpoint names whose token hash matches, with their provider.
-    pub fn runner_names_for(&self, hash: &str) -> Result<Vec<(String, String)>, DbError> {
+    // ---- factories -----------------------------------------------------------------------
+
+    pub fn factory(&self, id: &str) -> Result<Option<FactoryRow>, DbError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("SELECT {FACTORY_COLS} FROM factories WHERE id = ?1"),
+                [id],
+                factory_row,
+            )
+            .optional()?)
+    }
+
+    /// Factories that are not removed, by id.
+    pub fn factories(&self) -> Result<Vec<FactoryRow>, DbError> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {FACTORY_COLS} FROM factories WHERE removed_at IS NULL ORDER BY id"
+        ))?;
+        let rows = st.query_map([], factory_row)?.collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// Inserts or updates a factory's directory and display name, and sets it enabled.
+    pub fn upsert_factory(&self, id: &str, display_name: &str, source: &str) -> Result<(), DbError> {
+        let now = now_ms();
+        self.conn.execute(
+            "INSERT INTO factories (id, display_name, source, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)
+             ON CONFLICT (id) DO UPDATE SET display_name = excluded.display_name, source = excluded.source,
+                 updated_at = excluded.updated_at",
+            params![id, display_name, source, now],
+        )?;
+        Ok(())
+    }
+
+    // ---- runner endpoints and tokens ---------------------------------------------------------
+
+    /// The endpoints a runner token is bound to, as `(factory, name, provider)`. Endpoints of a
+    /// removed factory do not count.
+    pub fn runner_endpoints_for(&self, hash: &str) -> Result<Vec<(String, String, String)>, DbError> {
         let mut st = self.conn.prepare(
-            "SELECT name, provider FROM runner_endpoints WHERE token_hash = ?1 AND revoked_at IS NULL ORDER BY name",
+            "SELECT b.factory_id, b.name, e.provider
+             FROM runner_tokens t
+             JOIN runner_token_endpoints b ON b.token_id = t.id
+             JOIN runner_endpoints e ON e.factory_id = b.factory_id AND e.name = b.name
+             JOIN factories f ON f.id = b.factory_id
+             WHERE t.token_hash = ?1 AND t.revoked_at IS NULL AND f.removed_at IS NULL
+             ORDER BY b.factory_id, b.name",
         )?;
         let rows = st
-            .query_map([hash], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map([hash], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<Result<_, _>>()?;
         Ok(rows)
     }
 
-    /// Whether a runner endpoint exists and holds a token.
-    pub fn has_runner_endpoint(&self, name: &str) -> Result<bool, DbError> {
+    /// Whether an endpoint exists and has its own active token.
+    pub fn has_runner_endpoint(&self, factory: &str, name: &str) -> Result<bool, DbError> {
         Ok(self.conn.query_row(
-            "SELECT COUNT(*) FROM runner_endpoints WHERE name = ?1 AND revoked_at IS NULL AND token_hash IS NOT NULL",
-            [name],
+            "SELECT COUNT(*) FROM runner_token_endpoints b JOIN runner_tokens t ON t.id = b.token_id
+             WHERE b.factory_id = ?1 AND b.name = ?2 AND t.kind = 'endpoint' AND t.revoked_at IS NULL",
+            params![factory, name],
             |r| r.get::<_, i64>(0),
         )? > 0)
     }
 
-    /// Creates or replaces a runner endpoint and binds `hash` to it.
-    pub fn put_runner_endpoint(&self, name: &str, provider: &str, hash: &str, env_name: &str) -> Result<(), DbError> {
-        self.conn.execute(
-            "INSERT INTO runner_endpoints (name, provider, token_hash, env_name, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT (name) DO UPDATE SET provider = excluded.provider, token_hash = excluded.token_hash,
-                 env_name = excluded.env_name, created_at = excluded.created_at, revoked_at = NULL",
-            params![name, provider, hash, env_name, now_ms()],
-        )?;
+    /// Creates or replaces an endpoint's own token. See [`put_runner_endpoint_tx`].
+    pub fn put_runner_endpoint(
+        &mut self,
+        factory: &str,
+        name: &str,
+        provider: &str,
+        hash: &str,
+        env_name: &str,
+    ) -> Result<(), DbError> {
+        let tx = self.conn.transaction()?;
+        put_runner_endpoint_tx(&tx, factory, name, provider, None, hash, env_name, now_ms())?;
+        tx.commit()?;
         Ok(())
     }
 
-    /// Sets the argv for a harness type, or `default`.
+    // ---- executors -------------------------------------------------------------------------
+
+    /// Sets the forge-wide argv for a harness type now.
     pub fn put_executor(&self, harness: &str, argv: &[String], updated_by: &str) -> Result<(), DbError> {
-        self.put_executor_at(harness, argv, updated_by, now_ms())
+        self.put_executor_at(None, harness, argv, updated_by, now_ms())
     }
 
-    /// Sets the argv for a harness type, recording who changed it and when (Unix milliseconds).
-    pub fn put_executor_at(&self, harness: &str, argv: &[String], updated_by: &str, at: i64) -> Result<(), DbError> {
+    /// Sets the argv for a harness type, or `default`, in one factory or forge-wide (`None`).
+    pub fn put_executor_at(
+        &self,
+        factory: Option<&str>,
+        harness: &str,
+        argv: &[String],
+        updated_by: &str,
+        at: i64,
+    ) -> Result<(), DbError> {
         self.conn.execute(
-            "INSERT INTO executors (harness, argv, updated_by, updated_at) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (harness) DO UPDATE SET argv = excluded.argv, updated_by = excluded.updated_by,
-                 updated_at = excluded.updated_at",
-            params![harness, serde_json::to_string(argv).unwrap(), updated_by, at],
+            "DELETE FROM executors WHERE ifnull(factory_id, '') = ifnull(?1, '') AND harness = ?2",
+            params![factory, harness],
+        )?;
+        self.conn.execute(
+            "INSERT INTO executors (factory_id, harness, argv, updated_by, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![factory, harness, serde_json::to_string(argv).unwrap(), updated_by, at],
         )?;
         Ok(())
     }
 
-    /// Who last set a harness type's argv, when it has a row.
+    /// Who last set a harness type's forge-wide argv, when it has a row.
     pub fn executor_updated_by(&self, harness: &str) -> Result<Option<String>, DbError> {
         Ok(self
             .conn
             .query_row(
-                "SELECT updated_by FROM executors WHERE harness = ?1",
+                "SELECT updated_by FROM executors WHERE factory_id IS NULL AND harness = ?1",
                 params![harness],
                 |r| r.get(0),
             )
             .optional()?)
     }
 
-    /// Every executor row, by harness type.
+    /// Forge-wide executor rows, by harness type.
     pub fn executors(&self) -> Result<Vec<(String, Vec<String>)>, DbError> {
-        let mut st = self
-            .conn
-            .prepare("SELECT harness, argv FROM executors ORDER BY harness")?;
+        self.executors_in(None)
+    }
+
+    /// One factory's own executor rows, or the forge-wide ones for `None`, by harness type.
+    pub fn executors_in(&self, factory: Option<&str>) -> Result<Vec<(String, Vec<String>)>, DbError> {
+        let mut st = self.conn.prepare(
+            "SELECT harness, argv FROM executors WHERE ifnull(factory_id, '') = ifnull(?1, '') ORDER BY harness",
+        )?;
         let rows = st
-            .query_map([], |r| {
+            .query_map([factory], |r| {
                 let argv: String = r.get(1)?;
                 Ok((r.get(0)?, serde_json::from_str(&argv).unwrap_or_default()))
             })?
             .collect::<Result<_, _>>()?;
         Ok(rows)
     }
+}
+
+/// Creates or replaces the endpoint `(factory, name)` and gives it a new token of its own; the old
+/// one stops working. `shared` is kept when `None`. Turning `shared` off removes the endpoint from
+/// every shared token.
+#[allow(clippy::too_many_arguments)]
+pub fn put_runner_endpoint_tx(
+    tx: &rusqlite::Transaction,
+    factory: &str,
+    name: &str,
+    provider: &str,
+    shared: Option<bool>,
+    hash: &str,
+    env_name: &str,
+    now: i64,
+) -> Result<bool, rusqlite::Error> {
+    tx.execute(
+        "INSERT INTO runner_endpoints (factory_id, name, provider, shared, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (factory_id, name) DO UPDATE SET provider = excluded.provider,
+             shared = CASE WHEN ?6 THEN excluded.shared ELSE runner_endpoints.shared END,
+             created_at = excluded.created_at",
+        params![factory, name, provider, shared.unwrap_or(false), now, shared.is_some()],
+    )?;
+    // The endpoint's own token, and any shared token whose endpoints no longer agree with it.
+    tx.execute(
+        "UPDATE runner_tokens SET revoked_at = ?3
+         WHERE revoked_at IS NULL AND kind = 'endpoint'
+           AND id IN (SELECT token_id FROM runner_token_endpoints WHERE factory_id = ?1 AND name = ?2)",
+        params![factory, name, now],
+    )?;
+    let shared_now: bool = tx.query_row(
+        "SELECT shared FROM runner_endpoints WHERE factory_id = ?1 AND name = ?2",
+        params![factory, name],
+        |r| r.get(0),
+    )?;
+    if !shared_now {
+        unshare_endpoint(tx, factory, name)?;
+    } else {
+        // A shared token serves one provider; a provider change takes the endpoint out of it.
+        tx.execute(
+            "DELETE FROM runner_token_endpoints
+             WHERE factory_id = ?1 AND name = ?2
+               AND token_id IN (SELECT t.id FROM runner_tokens t WHERE t.kind = 'shared' AND EXISTS (
+                   SELECT 1 FROM runner_token_endpoints b2 JOIN runner_endpoints e2
+                     ON e2.factory_id = b2.factory_id AND e2.name = b2.name
+                   WHERE b2.token_id = t.id AND e2.provider <> ?3))",
+            params![factory, name, provider],
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO runner_tokens (token_hash, env_name, kind, created_at) VALUES (?1, ?2, 'endpoint', ?3)",
+        params![hash, env_name, now],
+    )?;
+    let id = tx.last_insert_rowid();
+    tx.execute(
+        "INSERT INTO runner_token_endpoints (token_id, factory_id, name) VALUES (?1, ?2, ?3)",
+        params![id, factory, name],
+    )?;
+    Ok(shared_now)
+}
+
+/// Takes an endpoint out of every shared token. A shared token left with no endpoint is revoked.
+pub fn unshare_endpoint(tx: &rusqlite::Transaction, factory: &str, name: &str) -> Result<(), rusqlite::Error> {
+    tx.execute(
+        "DELETE FROM runner_token_endpoints WHERE factory_id = ?1 AND name = ?2
+           AND token_id IN (SELECT id FROM runner_tokens WHERE kind = 'shared')",
+        params![factory, name],
+    )?;
+    tx.execute(
+        "UPDATE runner_tokens SET revoked_at = ?1
+         WHERE kind = 'shared' AND revoked_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM runner_token_endpoints b WHERE b.token_id = runner_tokens.id)",
+        [now_ms()],
+    )?;
+    Ok(())
 }
 
 pub fn now_ms() -> i64 {

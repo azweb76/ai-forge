@@ -3,7 +3,7 @@
 use crate::api_runs::{body, caller, json_ok, segment};
 use crate::factory_write::{self, Preconditions, WriteError};
 use crate::runs;
-use crate::server::{AppState, Caller, problem};
+use crate::server::{AppState, Caller, factory_ctx, problem};
 use axum::extract::Request;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -71,11 +71,12 @@ pub async fn put_factory_resource(state: Arc<AppState>, req: Request) -> Respons
     let Caller::Operator { .. } = caller(&req) else {
         return problem(
             StatusCode::FORBIDDEN,
-            "putFactoryResource takes the operator token",
+            "putFactoryResource takes an operator token",
             json!({}),
         );
     };
-    let resource = segment(&req, 2);
+    let resource = segment(&req, 4);
+    let root = factory_ctx(&req).root;
     let pre = Preconditions {
         if_match: header_text(&req, header::IF_MATCH),
         if_none_match: header_text(&req, header::IF_NONE_MATCH),
@@ -84,7 +85,6 @@ pub async fn put_factory_resource(state: Arc<AppState>, req: Request) -> Respons
         Ok(b) => b,
         Err(r) => return r,
     };
-    let root = state.config_factory();
     let st = state.clone();
     let res_name = resource.clone();
     let result = tokio::task::spawn_blocking(move || {
@@ -135,10 +135,11 @@ pub fn operator_label(hash: &str) -> String {
 
 /// `putExecutor`: replaces the agent argv for one harness type, recording who changed it.
 pub async fn put_executor(state: Arc<AppState>, req: Request) -> Response {
-    let Caller::Operator { hash } = caller(&req) else {
-        return problem(StatusCode::FORBIDDEN, "putExecutor takes the operator token", json!({}));
+    let Caller::Operator { hash, .. } = caller(&req) else {
+        return problem(StatusCode::FORBIDDEN, "putExecutor takes an operator token", json!({}));
     };
-    let harness = segment(&req, 2);
+    let factory = factory_ctx(&req).id;
+    let harness = segment(&req, 4);
     if !harness_name_ok(&harness) {
         return problem(
             StatusCode::BAD_REQUEST,
@@ -165,14 +166,15 @@ pub async fn put_executor(state: Arc<AppState>, req: Request) -> Response {
     let res = tokio::task::spawn_blocking(move || {
         let now = st.now();
         st.db()
-            .put_executor_at(&harness, &b.argv, &by, now)
-            .map(|_| (harness, b.argv, by, now))
+            .put_executor_at(Some(&factory), &harness, &b.argv, &by, now)
+            .map(|_| (factory, harness, b.argv, by, now))
     })
     .await;
     match res {
-        Ok(Ok((harness, argv, by, at))) => {
-            tracing::info!("putExecutor {harness} by {by}");
+        Ok(Ok((factory, harness, argv, by, at))) => {
+            tracing::info!("putExecutor {factory}/{harness} by {by}");
             json_ok(json!({
+                "factory": factory,
                 "harness": harness,
                 "argv": argv,
                 "updatedBy": by,

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { describe, type Schemas } from "@/api/client";
 import type { Session } from "./App";
-import { Notice, Status, When, usePoll } from "./ui";
+import { at, Notice, Status, When, usePoll } from "./ui";
 
 const FINISHED = new Set(["done", "failed", "cancelled"]);
 const SESSION_FINISHED = new Set(["finished", "failed", "cancelled"]);
@@ -17,7 +17,7 @@ export default function RunView({ session, runId }: { session: Session; runId: s
   const [picked, setPicked] = useState<string | null>(null);
 
   const load = async () => {
-    const { data, error } = await api.GET("/runs/{runId}", { params: { path: { runId } } });
+    const { data, error } = await api.GET("/factories/{factory}/runs/{runId}", { params: { path: { factory: session.factory, runId } } });
     if (data) {
       setRun(data);
       setError(null);
@@ -35,7 +35,7 @@ export default function RunView({ session, runId }: { session: Session; runId: s
   return (
     <>
       <p>
-        <a href="#/runs">← Runs</a>
+        <a href={at(session.factory, "/runs")}>← Runs</a>
       </p>
       <h1>
         Run <code>{run.id}</code> <Status value={run.status} />
@@ -197,8 +197,8 @@ function GateForm({
     e.preventDefault();
     setBusy(true);
     setError(null);
-    const { error } = await session.api.POST("/runs/{runId}/gates/{gate}", {
-      params: { path: { runId, gate: gate.name } },
+    const { error } = await session.api.POST("/factories/{factory}/runs/{runId}/gates/{gate}", {
+      params: { path: { factory: session.factory, runId, gate: gate.name } },
       body: { answer },
     });
     setBusy(false);
@@ -240,7 +240,9 @@ function CancelRun({ session, runId, onDone }: { session: Session; runId: string
       <button
         className="primary"
         onClick={async () => {
-          const { error } = await session.api.POST("/runs/{runId}/cancel", { params: { path: { runId } } });
+          const { error } = await session.api.POST("/factories/{factory}/runs/{runId}/cancel", {
+            params: { path: { factory: session.factory, runId } },
+          });
           if (error) setError(describe(error));
           setConfirming(false);
           await onDone();

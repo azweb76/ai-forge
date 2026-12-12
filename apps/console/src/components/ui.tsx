@@ -16,6 +16,11 @@ export function useHash(): string {
   return hash;
 }
 
+/** The hash of a view inside one factory, such as `at("payments", "/runs")`. */
+export function at(factory: string, path: string): string {
+  return `#/f/${encodeURIComponent(factory)}${path}`;
+}
+
 /** Calls `fn` now and every `ms` while `active` holds. */
 export function usePoll(fn: () => Promise<void> | void, ms: number, active = true, deps: unknown[] = []) {
   const saved = useRef(fn);

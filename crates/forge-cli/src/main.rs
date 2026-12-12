@@ -28,7 +28,7 @@ struct Api {
     /// Base URL of `forge serve`.
     #[arg(long, env = "FORGE_API", default_value = "http://127.0.0.1:8740")]
     api: String,
-    /// Operator token, as `forge serve` printed it on first start.
+    /// Operator or admin token, as `forge serve` printed it on first start or `forge token create` made it.
     #[arg(long, env = "FORGE_TOKEN", hide_env_values = true)]
     token: Option<String>,
     /// A PEM file with the CA that signed the server's TLS certificate, when it is not a public CA.
@@ -36,32 +36,43 @@ struct Api {
     ca_cert: Option<std::path::PathBuf>,
 }
 
+/// The API options plus the factory a factory-scoped command works on.
+#[derive(clap::Args)]
+struct FactoryApi {
+    #[command(flatten)]
+    api: Api,
+    /// The factory's id. With neither this nor FORGE_FACTORY_ID, the only factory the token sees.
+    #[arg(long, env = "FORGE_FACTORY_ID")]
+    factory: Option<String>,
+}
+
 #[derive(Subcommand)]
 enum Command {
-    /// Serve the API for the factory tree in FORGE_FACTORY.
+    /// Serve the API for every factory in the database.
     ///
     /// Reads FORGE_LISTEN (default 127.0.0.1:8740), FORGE_API, FORGE_DB (default
-    /// ./forge.sqlite), FORGE_FACTORY (default .), FORGE_TLS_CERT and FORGE_TLS_KEY.
+    /// ./forge.sqlite), FORGE_FACTORY (optional: the directory of the factory `default`),
+    /// FORGE_TLS_CERT and FORGE_TLS_KEY.
     Serve {
-        /// Revoke every operator token and print a new one.
-        #[arg(long)]
-        rotate_operator_token: bool,
-        /// Revoke the `host` runner token and print a new one.
+        /// Revoke every admin token and print a new one.
+        #[arg(long, alias = "rotate-operator-token")]
+        rotate_admin_token: bool,
+        /// Revoke the `host` runner token of the factory `default` and print a new one.
         #[arg(long)]
         rotate_host_runner_token: bool,
     },
-    /// Validate the factory tree the server reads (validateFactory).
+    /// Validate a factory's tree (validateFactory).
     Validate {
         #[command(flatten)]
-        api: Api,
+        api: FactoryApi,
         /// Print the report as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// List the factory's resources and the phase that executes each (getFactory).
+    /// List a factory's resources and the phase that executes each (getFactory).
     Inspect {
         #[command(flatten)]
-        api: Api,
+        api: FactoryApi,
         /// Print the view as JSON.
         #[arg(long)]
         json: bool,
@@ -82,19 +93,43 @@ enum Command {
         #[command(subcommand)]
         command: RunnerCommand,
     },
+    /// List, add, change and remove factories (listFactories, putFactory, deleteFactory).
+    Factory {
+        #[command(subcommand)]
+        command: FactoryCommand,
+    },
+    /// Make, list and revoke admin and operator tokens (admin token).
+    Token {
+        #[command(subcommand)]
+        command: TokenCommand,
+    },
 }
 
 #[derive(Subcommand)]
 enum RunnerCommand {
-    /// Bind a runner name to a provider and print a new token for it (putRunnerEndpoint).
+    /// Print a new runner token.
     ///
-    /// The token replaces the name's old token, and is printed only once. Give it to the runner
-    /// as FORGE_RUNNER_TOKEN.
+    /// `forge runner token <name> --factory <id>` binds a runner name in one factory to a
+    /// provider and prints a token for that endpoint (putRunnerEndpoint); it replaces the
+    /// endpoint's old token. `forge runner token --shared <factory/name>...` prints one token for
+    /// several shared endpoints (createRunnerToken, admin token). Tokens are printed only once.
+    /// Give one to the runner as FORGE_RUNNER_TOKEN.
     Token {
         #[command(flatten)]
-        api: Api,
-        /// The runner name: the runner file's name without `.yaml`.
-        name: String,
+        api: FactoryApi,
+        /// The runner name (the runner file's name without `.yaml`), or with --shared, endpoints
+        /// as factory/name.
+        #[arg(required = true)]
+        names: Vec<String>,
+        /// Make one token for the listed shared endpoints.
+        #[arg(long)]
+        shared: bool,
+        /// Mark the endpoint shared, so runners that also serve other factories may claim its sessions.
+        #[arg(long, conflicts_with_all = ["no_share", "shared"])]
+        share: bool,
+        /// Mark the endpoint not shared, and take it out of every shared token.
+        #[arg(long, conflicts_with = "shared")]
+        no_share: bool,
         /// How the runner for this name runs sessions.
         #[arg(long, value_parser = ["docker", "host"], default_value = "docker")]
         provider: String,
@@ -107,11 +142,96 @@ enum RunnerCommand {
 }
 
 #[derive(Subcommand)]
+enum FactoryCommand {
+    /// List the factories the token sees (listFactories).
+    List {
+        #[command(flatten)]
+        api: Api,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add a factory whose tree is a directory on the server's host (putFactory, admin token).
+    Add {
+        #[command(flatten)]
+        api: Api,
+        /// The new factory's id: lower-case letters, digits and `-`.
+        id: String,
+        /// The factory's directory. A path that exists here is sent as an absolute path.
+        path: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change a factory's directory, or enable it again (putFactory, admin token).
+    Set {
+        #[command(flatten)]
+        api: Api,
+        id: String,
+        /// The factory's new directory.
+        #[arg(long)]
+        path: Option<String>,
+        /// Enable the factory.
+        #[arg(long, conflicts_with = "disable")]
+        enable: bool,
+        /// Disable the factory: no new runs; runs in progress finish.
+        #[arg(long)]
+        disable: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Disable a factory: no new runs; runs in progress finish (putFactory, admin token).
+    Disable {
+        #[command(flatten)]
+        api: Api,
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a factory once no run is in progress; its history stays (deleteFactory, admin token).
+    Remove {
+        #[command(flatten)]
+        api: Api,
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum TokenCommand {
+    /// Make an operator token for some factories, or an admin token (createOperatorToken).
+    Create {
+        #[command(flatten)]
+        api: Api,
+        /// A factory the token reaches. Repeatable.
+        #[arg(long = "factory", required_unless_present = "admin")]
+        factories: Vec<String>,
+        /// Make an admin token, which reaches every factory and the admin operations.
+        #[arg(long, conflicts_with = "factories")]
+        admin: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the active admin and operator tokens, by id (listOperatorTokens).
+    List {
+        #[command(flatten)]
+        api: Api,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Revoke a token by its id, as `forge token list` shows it (revokeOperatorToken).
+    Revoke {
+        #[command(flatten)]
+        api: Api,
+        id: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum RunCommand {
     /// Start a run of the factory's blueprint (createRun).
     Start {
         #[command(flatten)]
-        api: Api,
+        api: FactoryApi,
         /// What the run should do.
         intent: String,
         /// A deferred repository to prepare, as owner/name. Repeatable.
@@ -123,14 +243,14 @@ enum RunCommand {
     /// List recent runs (listRuns).
     List {
         #[command(flatten)]
-        api: Api,
+        api: FactoryApi,
         #[arg(long)]
         json: bool,
     },
     /// Show a run: its visits, sessions and open gates (getRun).
     Show {
         #[command(flatten)]
-        api: Api,
+        api: FactoryApi,
         run: String,
         #[arg(long)]
         json: bool,
@@ -138,7 +258,7 @@ enum RunCommand {
     /// Answer an open gate (answerGate).
     Answer {
         #[command(flatten)]
-        api: Api,
+        api: FactoryApi,
         run: String,
         gate: String,
         answer: String,
@@ -146,7 +266,7 @@ enum RunCommand {
     /// Cancel a run (cancelRun).
     Cancel {
         #[command(flatten)]
-        api: Api,
+        api: FactoryApi,
         run: String,
     },
     /// Print a session's log (getSessionLog).
@@ -183,14 +303,14 @@ fn main() -> ExitCode {
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
         Command::Serve {
-            rotate_operator_token,
+            rotate_admin_token,
             rotate_host_runner_token,
         } => {
             let config = forge_core::server::Config::from_env()?;
             forge_core::server::serve(
                 config,
                 forge_core::server::ServeOptions {
-                    rotate_operator_token,
+                    rotate_admin_token,
                     rotate_host_runner_token,
                 },
             )
@@ -198,7 +318,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Validate { api, json } => {
-            let report = call(&api, |c| async move { c.validate_factory().await }).await?;
+            let (api, f) = factory(api).await?;
+            let report = call(&api, |c| async move { c.validate_factory(&f).await }).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -215,21 +336,60 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             command:
                 RunnerCommand::Token {
                     api,
-                    name,
+                    names,
+                    shared,
+                    share,
+                    no_share,
                     provider,
                     token_env,
                     json,
                 },
         } => {
+            if shared {
+                let mut req = serde_json::json!({ "endpoints": names });
+                if let Some(t) = token_env {
+                    req["tokenEnv"] = t.into();
+                }
+                let req: types::RunnerTokenRequest = serde_json::from_value(req)?;
+                let t = call(&api.api, |c| async move { c.create_runner_token(&req).await }).await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&t)?);
+                } else {
+                    let eps: Vec<String> = t
+                        .endpoints
+                        .iter()
+                        .map(|e| format!("{}/{}", e.factory, e.name))
+                        .collect();
+                    eprintln!(
+                        "shared token for {} ({}): give it to the runner as {}; it is not shown again",
+                        eps.join(", "),
+                        t.provider,
+                        t.token_env
+                    );
+                    println!("{}", t.token);
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let [name] = names.as_slice() else {
+                bail!("name one runner, or pass --shared with endpoints as factory/name");
+            };
+            if name.contains('/') {
+                bail!("`{name}` names a factory; pass --factory and the runner name, or --shared for a shared token");
+            }
+            let name = name.clone();
+            let (api, f) = factory(api).await?;
             let mut req = serde_json::json!({ "provider": provider });
             if let Some(t) = token_env {
                 req["tokenEnv"] = t.into();
+            }
+            if share || no_share {
+                req["shared"] = share.into();
             }
             let req: types::RunnerEndpointRequest = serde_json::from_value(req)?;
             let name: types::PutRunnerEndpointName = name
                 .parse()
                 .map_err(|e| anyhow::anyhow!("`{name}` is not a runner name: {e}"))?;
-            let t = call(&api, |c| async move { c.put_runner_endpoint(&name, &req).await }).await?;
+            let t = call(&api, |c| async move { c.put_runner_endpoint(&f, &name, &req).await }).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&t)?);
             } else {
@@ -237,16 +397,23 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     eprintln!("warning: {w}");
                 }
                 eprintln!(
-                    "runner `{}` ({}): give this token to its runner as {}; it is not shown again",
-                    t.name, t.provider, t.token_env
+                    "runner `{}/{}` ({}{}): give this token to its runner as {}; it is not shown again",
+                    t.factory,
+                    t.name,
+                    t.provider,
+                    if t.shared { ", shared" } else { "" },
+                    t.token_env
                 );
                 println!("{}", t.token);
             }
             Ok(ExitCode::SUCCESS)
         }
+        Command::Factory { command } => factory_command(command).await,
+        Command::Token { command } => token_command(command).await,
         Command::Run { command } => run_command(command).await,
         Command::Inspect { api, json } => {
-            let view = call(&api, |c| async move { c.get_factory(None, None).await }).await?;
+            let (api, f) = factory(api).await?;
+            let view = call(&api, |c| async move { c.get_factory(&f, None, None).await }).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&view)?);
             } else {
@@ -276,11 +443,13 @@ async fn run_command(cmd: RunCommand) -> anyhow::Result<ExitCode> {
                 req["repositories"] = serde_json::Value::Array(repositories);
             }
             let req: types::CreateRunRequest = serde_json::from_value(req).context("build the request")?;
-            let run = call(&api, |c| async move { c.create_run(&req).await }).await?;
+            let (api, f) = factory(api).await?;
+            let run = call(&api, |c| async move { c.create_run(&f, &req).await }).await?;
             print_run(&value(&run), json);
         }
         RunCommand::List { api, json } => {
-            let list = value(&call(&api, |c| async move { c.list_runs().await }).await?);
+            let (api, f) = factory(api).await?;
+            let list = value(&call(&api, |c| async move { c.list_runs(&f).await }).await?);
             if json {
                 println!("{}", serde_json::to_string_pretty(&list)?);
             } else {
@@ -296,17 +465,20 @@ async fn run_command(cmd: RunCommand) -> anyhow::Result<ExitCode> {
             }
         }
         RunCommand::Show { api, run, json } => {
-            let run = call(&api, |c| async move { c.get_run(&run).await }).await?;
+            let (api, f) = factory(api).await?;
+            let run = call(&api, |c| async move { c.get_run(&f, &run).await }).await?;
             print_run(&value(&run), json);
         }
         RunCommand::Answer { api, run, gate, answer } => {
             let req: types::AnswerGateRequest =
                 serde_json::from_value(serde_json::json!({ "answer": answer })).context("build the request")?;
-            let run = call(&api, |c| async move { c.answer_gate(&run, &gate, &req).await }).await?;
+            let (api, f) = factory(api).await?;
+            let run = call(&api, |c| async move { c.answer_gate(&f, &run, &gate, &req).await }).await?;
             print_run(&value(&run), false);
         }
         RunCommand::Cancel { api, run } => {
-            let run = call(&api, |c| async move { c.cancel_run(&run).await }).await?;
+            let (api, f) = factory(api).await?;
+            let run = call(&api, |c| async move { c.cancel_run(&f, &run).await }).await?;
             print_run(&value(&run), false);
         }
         RunCommand::Log { api, session, after } => {
@@ -319,6 +491,183 @@ async fn run_command(cmd: RunCommand) -> anyhow::Result<ExitCode> {
                 log["status"].as_str().unwrap_or(""),
                 log["last"]
             );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The factory a command works on: `--factory`, FORGE_FACTORY_ID, or the only one the token sees.
+async fn factory(fa: FactoryApi) -> anyhow::Result<(Api, String)> {
+    if let Some(f) = fa.factory.filter(|f| !f.trim().is_empty()) {
+        return Ok((fa.api, f.trim().to_string()));
+    }
+    let list = call(&fa.api, |c| async move { c.list_factories().await }).await?;
+    match list.factories.as_slice() {
+        [one] => Ok((fa.api, one.id.clone())),
+        [] => bail!("the token sees no factory; add one with `forge factory add` (admin token)"),
+        many => {
+            let ids: Vec<&str> = many.iter().map(|f| f.id.as_str()).collect();
+            bail!(
+                "the token sees {} factories ({}); pass --factory or set FORGE_FACTORY_ID",
+                ids.len(),
+                ids.join(", ")
+            )
+        }
+    }
+}
+
+fn print_factory(f: &types::FactoryRecord) {
+    println!(
+        "{:<20} {:<8} {}  ({})",
+        f.id,
+        if f.enabled { "enabled" } else { "disabled" },
+        f.source,
+        f.display_name
+    );
+}
+
+/// A path that exists on this machine is sent as an absolute path; anything else as given,
+/// since the server reads it on its own host.
+fn source_path(p: &str) -> String {
+    std::fs::canonicalize(p)
+        .map(|a| a.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| p.to_string())
+}
+
+async fn put_factory(
+    api: &Api,
+    id: &str,
+    source: String,
+    enabled: Option<bool>,
+) -> anyhow::Result<types::FactoryRecord> {
+    let mut req = serde_json::json!({ "source": source });
+    if let Some(e) = enabled {
+        req["enabled"] = e.into();
+    }
+    let req: types::FactoryRequest = serde_json::from_value(req).context("build the request")?;
+    let id = id.to_string();
+    call(api, |c| async move { c.put_factory(&id, &req).await }).await
+}
+
+async fn current_source(api: &Api, id: &str) -> anyhow::Result<String> {
+    let list = call(api, |c| async move { c.list_factories().await }).await?;
+    list.factories
+        .iter()
+        .find(|f| f.id == id)
+        .map(|f| f.source.clone())
+        .with_context(|| format!("the token sees no factory `{id}`"))
+}
+
+async fn factory_command(cmd: FactoryCommand) -> anyhow::Result<ExitCode> {
+    let show = |f: &types::FactoryRecord, json: bool| {
+        if json {
+            println!("{}", serde_json::to_string_pretty(f).unwrap_or_default());
+        } else {
+            print_factory(f);
+        }
+    };
+    match cmd {
+        FactoryCommand::List { api, json } => {
+            let list = call(&api, |c| async move { c.list_factories().await }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                for f in &list.factories {
+                    print_factory(f);
+                }
+            }
+        }
+        FactoryCommand::Add { api, id, path, json } => {
+            let f = put_factory(&api, &id, source_path(&path), None).await?;
+            show(&f, json);
+        }
+        FactoryCommand::Set {
+            api,
+            id,
+            path,
+            enable,
+            disable,
+            json,
+        } => {
+            let source = match path {
+                Some(p) => source_path(&p),
+                None => current_source(&api, &id).await?,
+            };
+            let enabled = if enable {
+                Some(true)
+            } else if disable {
+                Some(false)
+            } else {
+                None
+            };
+            let f = put_factory(&api, &id, source, enabled).await?;
+            show(&f, json);
+        }
+        FactoryCommand::Disable { api, id, json } => {
+            let source = current_source(&api, &id).await?;
+            let f = put_factory(&api, &id, source, Some(false)).await?;
+            show(&f, json);
+        }
+        FactoryCommand::Remove { api, id, json } => {
+            let f = call(&api, |c| async move { c.delete_factory(&id).await }).await?;
+            show(&f, json);
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn print_token(t: &types::OperatorTokenView) {
+    let scope = if t.admin {
+        "admin".to_string()
+    } else {
+        t.factories.join(", ")
+    };
+    println!("{}  {}  {}", t.id, t.created_at, scope);
+}
+
+async fn token_command(cmd: TokenCommand) -> anyhow::Result<ExitCode> {
+    match cmd {
+        TokenCommand::Create {
+            api,
+            factories,
+            admin,
+            json,
+        } => {
+            let req: types::OperatorTokenRequest =
+                serde_json::from_value(serde_json::json!({ "admin": admin, "factories": factories }))
+                    .context("build the request")?;
+            let t = call(&api, |c| async move { c.create_operator_token(&req).await }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&t)?);
+            } else {
+                let scope = if t.admin {
+                    "an admin token".to_string()
+                } else {
+                    format!("an operator token for {}", t.factories.join(", "))
+                };
+                eprintln!(
+                    "{scope}, id {}: give it to the operator as {}; it is not shown again",
+                    t.id, t.token_env
+                );
+                println!("{}", t.token);
+            }
+        }
+        TokenCommand::List { api, json } => {
+            let list = call(&api, |c| async move { c.list_operator_tokens().await }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                for t in &list.tokens {
+                    print_token(t);
+                }
+            }
+        }
+        TokenCommand::Revoke { api, id } => {
+            let id: types::RevokeOperatorTokenTokenId = id
+                .parse()
+                .map_err(|e| anyhow::anyhow!("`{id}` is not a token id: {e}"))?;
+            let t = call(&api, |c| async move { c.revoke_operator_token(&id).await }).await?;
+            eprintln!("revoked {}", t.id);
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -452,6 +801,9 @@ where
                     "; FORGE_TOKEN holds the runner token, which is only for `forge agent`"
                 }
                 401 => "; FORGE_TOKEN is not an active operator token",
+                403 if api.token.as_deref().is_some_and(|t| !t.starts_with("forge_rn_")) => {
+                    "; this needs the admin token"
+                }
                 421 => "; FORGE_API must be the URL the server was started with",
                 _ => "",
             };

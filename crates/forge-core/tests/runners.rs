@@ -65,7 +65,7 @@ impl Forge {
             &self.app,
             "PUT",
             TOKEN,
-            &format!("/runner-endpoints/{name}"),
+            &format!("/factories/default/runner-endpoints/{name}"),
             Some(json!({ "provider": provider })),
         )
         .await;
@@ -110,7 +110,7 @@ impl Forge {
             &self.app,
             "POST",
             TOKEN,
-            "/runs",
+            "/factories/default/runs",
             Some(json!({ "intent": "Add --dry-run" })),
         )
         .await;
@@ -119,7 +119,7 @@ impl Forge {
     }
 
     async fn run(&self, id: &str) -> Value {
-        let (s, run, _) = call(&self.app, "GET", TOKEN, &format!("/runs/{id}"), None).await;
+        let (s, run, _) = call(&self.app, "GET", TOKEN, &format!("/factories/default/runs/{id}"), None).await;
         assert_eq!(s, 200, "{run:#}");
         assert_matches_schema("Run", &run);
         run
@@ -134,7 +134,7 @@ impl Forge {
 #[tokio::test]
 async fn the_example_runs_its_workers_on_the_linux_runner() {
     let f = Forge::with(|_| {}).await;
-    let (s, report, _) = call(&f.app, "POST", TOKEN, "/validate", None).await;
+    let (s, report, _) = call(&f.app, "POST", TOKEN, "/factories/default/validate", None).await;
     assert_eq!(s, 200);
     assert_eq!(report["valid"], true, "{report:#}");
     let id = f.start().await;
@@ -150,7 +150,7 @@ async fn runner_endpoints_bind_one_token_to_one_name() {
         &f.app,
         "PUT",
         RUNNER_TOKEN,
-        "/runner-endpoints/linux",
+        "/factories/default/runner-endpoints/linux",
         Some(json!({ "provider": "docker" })),
     )
     .await;
@@ -160,7 +160,7 @@ async fn runner_endpoints_bind_one_token_to_one_name() {
         &f.app,
         "PUT",
         TOKEN,
-        "/runner-endpoints/host",
+        "/factories/default/runner-endpoints/host",
         Some(json!({ "provider": "docker" })),
     )
     .await;
@@ -169,7 +169,7 @@ async fn runner_endpoints_bind_one_token_to_one_name() {
         &f.app,
         "PUT",
         TOKEN,
-        "/runner-endpoints/.hidden",
+        "/factories/default/runner-endpoints/.hidden",
         Some(json!({ "provider": "docker" })),
     )
     .await;
@@ -178,7 +178,7 @@ async fn runner_endpoints_bind_one_token_to_one_name() {
         &f.app,
         "PUT",
         TOKEN,
-        "/runner-endpoints/linux",
+        "/factories/default/runner-endpoints/linux",
         Some(json!({ "provider": "k8s" })),
     )
     .await;
@@ -188,7 +188,7 @@ async fn runner_endpoints_bind_one_token_to_one_name() {
         &f.app,
         "PUT",
         TOKEN,
-        "/runner-endpoints/gpu",
+        "/factories/default/runner-endpoints/gpu",
         Some(json!({ "provider": "docker" })),
     )
     .await;
@@ -406,7 +406,7 @@ async fn a_macos_runner_validates_and_the_docker_provider_refuses_it() {
         std::fs::write(&p, text.replace("  runner: linux\n", "  runner: mac\n")).unwrap();
     })
     .await;
-    let (s, report, _) = call(&f.app, "POST", TOKEN, "/validate", None).await;
+    let (s, report, _) = call(&f.app, "POST", TOKEN, "/factories/default/validate", None).await;
     assert_eq!(s, 200);
     assert_eq!(report["valid"], true, "{report:#}");
 

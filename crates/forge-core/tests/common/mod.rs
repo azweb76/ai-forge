@@ -14,6 +14,8 @@ use std::sync::Arc;
 use tower::ServiceExt;
 
 pub const TOKEN: &str = "forge_op_test-token-0123456789";
+/// The factory [`state`] registers.
+pub const DEFAULT: &str = "default";
 /// The `host` runner token in [`state`].
 pub const RUNNER_TOKEN: &str = "forge_rn_test-token-0123456789";
 
@@ -35,15 +37,16 @@ pub fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// State for `factory` on the default loopback config, with an in-memory database, [`TOKEN`] as
-/// its operator token and [`RUNNER_TOKEN`] bound to the `host` runner.
+/// State with `factory` as the factory `default`, on the default loopback config, with an
+/// in-memory database, [`TOKEN`] as its admin token and [`RUNNER_TOKEN`] bound to `default/host`.
 pub fn state_with(factory: &Path, opts: server::Options) -> Arc<AppState> {
     forge_core::schemas::init();
     let config = Config::build(None, None, None, Some(factory.to_str().unwrap()), None, None).unwrap();
-    let db = Db::open(Path::new(":memory:")).unwrap();
+    let mut db = Db::open(Path::new(":memory:")).unwrap();
+    server::bootstrap_default(&db, factory).unwrap();
     db.add_operator_token(&tokens::hash(TOKEN), tokens::OPERATOR_ENV)
         .unwrap();
-    db.put_runner_endpoint("host", "host", &tokens::hash(RUNNER_TOKEN), tokens::RUNNER_ENV)
+    db.put_runner_endpoint(DEFAULT, "host", "host", &tokens::hash(RUNNER_TOKEN), tokens::RUNNER_ENV)
         .unwrap();
     AppState::with_options(config, db, opts).unwrap()
 }

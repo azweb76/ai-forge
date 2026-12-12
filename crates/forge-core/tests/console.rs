@@ -49,7 +49,9 @@ impl Forge {
     async fn factory(&self) -> Value {
         let (resp, v) = send_json(
             &self.app,
-            authed("GET", "/factory?source=true").body(Body::empty()).unwrap(),
+            authed("GET", "/factories/default/tree?source=true")
+                .body(Body::empty())
+                .unwrap(),
         )
         .await;
         assert_eq!(resp.status(), 200, "{v}");
@@ -58,7 +60,7 @@ impl Forge {
 
     /// PUT a resource: `(status, body, ETag header)`.
     async fn put(&self, resource: &str, content: &str, headers: &[(&str, &str)]) -> (u16, Value, Option<String>) {
-        let uri = format!("/factory/{}", resource.replace('/', "%2F"));
+        let uri = format!("/factories/default/tree/{}", resource.replace('/', "%2F"));
         let mut req = authed("PUT", &uri).header("content-type", "application/json");
         for (k, v) in headers {
             req = req.header(*k, *v);
@@ -283,7 +285,7 @@ async fn get_factory_reports_git_status() {
 #[tokio::test]
 async fn put_executor_sets_the_argv_and_records_who() {
     let f = Forge::new();
-    let req = authed("PUT", "/executors/claude-code")
+    let req = authed("PUT", "/factories/default/executors/claude-code")
         .header("content-type", "application/json")
         .body(Body::from(
             json!({ "argv": ["claude", "-p", "--model", "{model}"] }).to_string(),
@@ -294,8 +296,10 @@ async fn put_executor_sets_the_argv_and_records_who() {
     assert_matches_schema("Executor", &body);
     let fingerprint = &forge_core::tokens::hash(TOKEN)[..12];
     assert_eq!(body["updatedBy"], format!("operator token {fingerprint}"));
+    assert_eq!(body["factory"], "default");
+    assert!(f.state.db().executors().unwrap().is_empty());
     assert_eq!(
-        f.state.db().executors().unwrap(),
+        f.state.db().executors_in(Some("default")).unwrap(),
         vec![(
             "claude-code".to_string(),
             vec!["claude".into(), "-p".into(), "--model".into(), "{model}".into()]
@@ -303,10 +307,13 @@ async fn put_executor_sets_the_argv_and_records_who() {
     );
 
     for (uri, b) in [
-        ("/executors/claude-code", json!({ "argv": [] })),
-        ("/executors/claude-code", json!({ "argv": [""] })),
-        ("/executors/claude-code", json!({ "argv": ["x"], "extra": 1 })),
-        ("/executors/..", json!({ "argv": ["x"] })),
+        ("/factories/default/executors/claude-code", json!({ "argv": [] })),
+        ("/factories/default/executors/claude-code", json!({ "argv": [""] })),
+        (
+            "/factories/default/executors/claude-code",
+            json!({ "argv": ["x"], "extra": 1 }),
+        ),
+        ("/factories/default/executors/..", json!({ "argv": ["x"] })),
     ] {
         let req = authed("PUT", uri)
             .header("content-type", "application/json")
@@ -317,7 +324,7 @@ async fn put_executor_sets_the_argv_and_records_who() {
     }
 
     // A runner token cannot change executors.
-    let req = request("PUT", "/executors/claude-code")
+    let req = request("PUT", "/factories/default/executors/claude-code")
         .header("authorization", format!("Bearer {RUNNER_TOKEN}"))
         .header("content-type", "application/json")
         .body(Body::from(json!({ "argv": ["sh"] }).to_string()))
@@ -356,7 +363,7 @@ async fn cross_site_requests_are_refused() {
     let f = Forge::new();
     let form = "argv=sh";
     // A browser's form post from another site: foreign Origin, form content type, no token.
-    let req = request("POST", "/executors/claude-code")
+    let req = request("POST", "/factories/default/executors/claude-code")
         .header("origin", "https://evil.example")
         .header("sec-fetch-site", "cross-site")
         .header("content-type", "application/x-www-form-urlencoded")
@@ -365,7 +372,7 @@ async fn cross_site_requests_are_refused() {
     let (resp, _) = send(&f.app, req).await;
     assert_eq!(resp.status(), 403);
     // The same with PUT.
-    let req = request("PUT", "/executors/claude-code")
+    let req = request("PUT", "/factories/default/executors/claude-code")
         .header("origin", "https://evil.example")
         .header("content-type", "application/x-www-form-urlencoded")
         .body(Body::from(form))
@@ -373,7 +380,7 @@ async fn cross_site_requests_are_refused() {
     let (resp, _) = send(&f.app, req).await;
     assert_eq!(resp.status(), 403);
     // A browser that sends no Origin still marks the request cross-site.
-    let req = request("PUT", "/executors/claude-code")
+    let req = request("PUT", "/factories/default/executors/claude-code")
         .header("sec-fetch-site", "cross-site")
         .header("content-type", "text/plain")
         .body(Body::from(json!({ "argv": ["sh"] }).to_string()))
@@ -386,7 +393,7 @@ async fn cross_site_requests_are_refused() {
         "text/plain",
         "multipart/form-data; boundary=x",
     ] {
-        let req = authed("PUT", "/executors/claude-code")
+        let req = authed("PUT", "/factories/default/executors/claude-code")
             .header("content-type", ct)
             .body(Body::from(json!({ "argv": ["sh"] }).to_string()))
             .unwrap();
@@ -394,14 +401,14 @@ async fn cross_site_requests_are_refused() {
         assert_eq!(resp.status(), 415, "{ct}: {body}");
     }
     // A form post has no bearer token.
-    let req = request("PUT", "/executors/claude-code")
+    let req = request("PUT", "/factories/default/executors/claude-code")
         .header("content-type", "application/json")
         .body(Body::from(json!({ "argv": ["sh"] }).to_string()))
         .unwrap();
     let (resp, _) = send(&f.app, req).await;
     assert_eq!(resp.status(), 401);
     // A cross-origin preflight finds no route, so a browser never sends the PUT.
-    let req = request("OPTIONS", "/executors/claude-code")
+    let req = request("OPTIONS", "/factories/default/executors/claude-code")
         .header("origin", "https://evil.example")
         .header("access-control-request-method", "PUT")
         .body(Body::empty())
@@ -411,7 +418,7 @@ async fn cross_site_requests_are_refused() {
     assert!(resp.headers().get("access-control-allow-origin").is_none());
     assert!(f.state.db().executors().unwrap().is_empty());
     // The console's own same-origin request works.
-    let req = authed("PUT", "/executors/claude-code")
+    let req = authed("PUT", "/factories/default/executors/claude-code")
         .header("origin", "http://127.0.0.1:8740")
         .header("sec-fetch-site", "same-origin")
         .header("content-type", "application/json")
@@ -473,7 +480,7 @@ async fn the_console_is_served_with_a_strict_policy() {
     assert_eq!(String::from_utf8(body).unwrap(), "<html>not here</html>");
 
     // The console's pages need no token; the API they call does.
-    let (resp, _) = send(&f.app, get("/runs")).await;
+    let (resp, _) = send(&f.app, get("/factories/default/runs")).await;
     assert_eq!(resp.status(), 401);
     // A foreign Host is refused here too.
     let req = Request::builder()
@@ -506,11 +513,14 @@ async fn the_setup_wizard_builds_a_tree_from_nothing() {
     let put = |resource: &'static str, content: &'static str| {
         let app = app.clone();
         async move {
-            let req = authed("PUT", &format!("/factory/{}", resource.replace('/', "%2F")))
-                .header("content-type", "application/json")
-                .header("if-none-match", "*")
-                .body(Body::from(json!({ "content": content }).to_string()))
-                .unwrap();
+            let req = authed(
+                "PUT",
+                &format!("/factories/default/tree/{}", resource.replace('/', "%2F")),
+            )
+            .header("content-type", "application/json")
+            .header("if-none-match", "*")
+            .body(Body::from(json!({ "content": content }).to_string()))
+            .unwrap();
             let (resp, body) = send_json(&app, req).await;
             (resp.status().as_u16(), body)
         }
@@ -534,7 +544,11 @@ async fn the_setup_wizard_builds_a_tree_from_nothing() {
         let (status, body) = put(resource, content).await;
         assert_eq!(status, 201, "{resource}: {body:#}");
     }
-    let (resp, view) = send_json(&app, authed("GET", "/factory").body(Body::empty()).unwrap()).await;
+    let (resp, view) = send_json(
+        &app,
+        authed("GET", "/factories/default/tree").body(Body::empty()).unwrap(),
+    )
+    .await;
     assert_eq!(resp.status(), 200);
     assert_eq!(view["valid"], true, "{view:#}");
     assert_eq!(view["factory"]["name"], "My factory");

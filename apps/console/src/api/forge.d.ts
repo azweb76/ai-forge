@@ -1,7 +1,125 @@
 // Generated from openapi/forge.openapi.yaml by scripts/gen-api.mjs. Do not edit.
 
 export interface paths {
-    "/validate": {
+    "/factories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the factories the token can see.
+         * @description Every factory that is not removed, for the admin token. An operator token sees only the
+         *     factories it is bound to. Phase 4b.
+         */
+        get: operations["listFactories"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/factories/{factory}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Add a factory or change one.
+         * @description Creates the factory, or changes its directory or `enabled` flag. The directory must exist
+         *     on the server's host. Two factories may not share a directory, and one factory's directory
+         *     may not sit inside another's (409). `enabled: false` refuses `createRun` and lets runs in
+         *     progress finish. A removed factory's id cannot be used again. Phase 4b.
+         */
+        put: operations["putFactory"];
+        post?: never;
+        /**
+         * Remove a factory.
+         * @description Marks the factory removed. Its runs, snapshots and logs stay for history; its runner
+         *     endpoints and their tokens stop working. Refused (409) while the factory has runs that are
+         *     not finished. Phase 4b.
+         */
+        delete: operations["deleteFactory"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runner-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Issue a runner token for shared endpoints in several factories.
+         * @description Issues a token bound to every listed endpoint. Each endpoint must exist and have
+         *     `shared: true` (422 otherwise), and all must have the same provider. Turning `shared` off on
+         *     an endpoint removes it from every shared token. The token is shown once. Phase 4b.
+         */
+        post: operations["createRunnerToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/operator-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List admin and operator tokens.
+         * @description Each active token's id, scope, and creation time; never the token. Phase 4b.
+         */
+        get: operations["listOperatorTokens"];
+        put?: never;
+        /**
+         * Issue an operator token bound to listed factories.
+         * @description Issues an operator token for the listed factories, or an admin token when `admin` is true.
+         *     The token is shown once. Phase 4b.
+         */
+        post: operations["createOperatorToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/operator-tokens/{tokenId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke an admin or operator token.
+         * @description Revokes the token at once. Revoking the last admin token is refused (409); use
+         *     `forge serve --rotate-admin-token` to replace it. Phase 4b.
+         */
+        delete: operations["revokeOperatorToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/factories/{factory}/validate": {
         parameters: {
             query?: never;
             header?: never;
@@ -12,7 +130,7 @@ export interface paths {
         put?: never;
         /**
          * Validate the factory tree.
-         * @description Loads `FORGE_FACTORY` and reports schema failures and the cross-file invariants of
+         * @description Loads the factory's tree and reports schema failures and the cross-file invariants of
          *     Open Factory Spec v0.1 §5. A factory with errors still returns 200; `valid` is false.
          */
         post: operations["validateFactory"];
@@ -22,7 +140,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/factory": {
+    "/factories/{factory}/tree": {
         parameters: {
             query?: never;
             header?: never;
@@ -46,7 +164,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/factory/{resource}": {
+    "/factories/{factory}/tree/{resource}": {
         parameters: {
             query?: never;
             header?: never;
@@ -77,7 +195,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/runs": {
+    "/factories/{factory}/runs": {
         parameters: {
             query?: never;
             header?: never;
@@ -86,15 +204,15 @@ export interface paths {
         };
         /**
          * List recent runs.
-         * @description The 100 most recent runs for the loaded factory, newest first.
+         * @description The 100 most recent runs of this factory, newest first.
          */
         get: operations["listRuns"];
         put?: never;
         /**
          * Start a run from an intent.
-         * @description Validates `FORGE_FACTORY`, stores a snapshot of the tree, inserts a run, and queues the
+         * @description Validates the factory's tree, stores a snapshot of it, inserts a run, and queues the
          *     first session. A tree with errors, a factory without a blueprint, or a harness type with no
-         *     executor answers 422 with `diagnostics`.
+         *     executor answers 422 with `diagnostics`. A disabled factory answers 409.
          */
         post: operations["createRun"];
         delete?: never;
@@ -103,7 +221,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/runs/{runId}": {
+    "/factories/{factory}/runs/{runId}": {
         parameters: {
             query?: never;
             header?: never;
@@ -123,7 +241,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/runs/{runId}/cancel": {
+    "/factories/{factory}/runs/{runId}/cancel": {
         parameters: {
             query?: never;
             header?: never;
@@ -143,7 +261,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/runs/{runId}/gates/{gate}": {
+    "/factories/{factory}/runs/{runId}/gates/{gate}": {
         parameters: {
             query?: never;
             header?: never;
@@ -176,9 +294,11 @@ export interface paths {
         put?: never;
         /**
          * Register a machine and the runner names it hosts.
-         * @description Records the machine, the runner names it hosts, and its provider (`host` or `docker`). The
-         *     token must be bound to every name, and each name's endpoint must have this provider. Registering the same machine and provider again updates
-         *     the record and keeps its id.
+         * @description Records the machine, the runner endpoints it hosts, and its provider (`host` or `docker`).
+         *     A name is `name`, which means every endpoint of that name the token is bound to, or
+         *     `factory/name`, which means one. The token must be bound to each, and each endpoint must
+         *     have this provider. Registering the same machine and provider again updates the record and
+         *     keeps its id.
          */
         post: operations["registerRunner"];
         delete?: never;
@@ -196,7 +316,9 @@ export interface paths {
         };
         /**
          * List registered machines.
-         * @description Registered machines, advertised names, lease state, and the last session.
+         * @description Registered machines, the endpoints (factory and name) each serves, lease state, and the last
+         *     session, and the runner endpoints. With `factory`, only that factory's endpoints and the
+         *     machines that serve one of them. An operator token sees only its factories.
          */
         get: operations["listRunners"];
         put?: never;
@@ -265,7 +387,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Read a session's stored log chunks. */
+        /**
+         * Read a session's stored log chunks.
+         * @description Takes an operator token for the session's factory; any other session is 404.
+         */
         get: operations["getSessionLog"];
         put?: never;
         /**
@@ -304,7 +429,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/executors/{harness}": {
+    "/factories/{factory}/executors/{harness}": {
         parameters: {
             query?: never;
             header?: never;
@@ -327,7 +452,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/runner-endpoints/{name}": {
+    "/factories/{factory}/runner-endpoints/{name}": {
         parameters: {
             query?: never;
             header?: never;
@@ -350,7 +475,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/webhooks/{name}": {
+    "/factories/{factory}/webhooks/{name}": {
         parameters: {
             query?: never;
             header?: never;
@@ -370,7 +495,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/providers/{provider}/events": {
+    "/factories/{factory}/providers/{provider}/events": {
         parameters: {
             query?: never;
             header?: never;
@@ -390,7 +515,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/runs/{runId}/scores": {
+    "/factories/{factory}/runs/{runId}/scores": {
         parameters: {
             query?: never;
             header?: never;
@@ -407,7 +532,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/benchmarks/{suite}/trials": {
+    "/factories/{factory}/benchmarks/{suite}/trials": {
         parameters: {
             query?: never;
             header?: never;
@@ -740,6 +865,8 @@ export interface components {
         };
         RunSummary: {
             id: string;
+            /** @description The run's factory id. */
+            factory: string;
             status: components["schemas"]["RunStatus"];
             /** @description Why the run failed or was cancelled. */
             reason?: string;
@@ -877,6 +1004,8 @@ export interface components {
         };
         Run: {
             id: string;
+            /** @description The run's factory id. */
+            factory: string;
             status: components["schemas"]["RunStatus"];
             reason?: string;
             intent: string;
@@ -1014,7 +1143,10 @@ export interface components {
         RegisterRunnerRequest: {
             /** @description The machine's name, such as its hostname. */
             machine: string;
-            /** @description Runner names this machine serves. `host` serves stages with no runner. */
+            /**
+             * @description Runner names this machine serves, as `name` or `factory/name`. `host` serves stages
+             *     with no runner.
+             */
             names: string[];
             /**
              * @description How this machine runs sessions. `docker` runs each one in a fresh container.
@@ -1025,10 +1157,16 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        EndpointRef: {
+            factory: string;
+            name: string;
+        };
         RunnerRegistration: {
             machineId: string;
             machine: string;
+            /** @description The endpoints as `factory/name`. */
             names: string[];
+            endpoints: components["schemas"]["EndpointRef"][];
             provider: string;
             /**
              * Format: int64
@@ -1045,7 +1183,9 @@ export interface components {
             id: string;
             machine: string;
             provider: string;
+            /** @description The endpoints as `factory/name`. */
             names: string[];
+            endpoints: components["schemas"]["EndpointRef"][];
             capabilities?: {
                 [key: string]: unknown;
             };
@@ -1057,7 +1197,10 @@ export interface components {
             lastSession?: string;
         };
         EndpointView: {
+            factory: string;
             name: string;
+            /** @description Whether runners that also serve other factories may serve this endpoint. */
+            shared: boolean;
             provider: string;
             /** @description The variable the runner reads its token from. */
             tokenEnv: string;
@@ -1079,6 +1222,8 @@ export interface components {
             /** @enum {string} */
             kind: "stage" | "routing";
             runId: string;
+            /** @description The id of the run's factory. The runner sets `FORGE_FACTORY_ID` to it. */
+            factory: string;
             stage: string;
             /** Format: int64 */
             attempt: number;
@@ -1127,22 +1272,30 @@ export interface components {
             /** @enum {string} */
             provider: "host" | "docker";
             /**
+             * @description Accept runners that also serve other factories, through `createRunnerToken`. Setting it
+             *     to false removes this endpoint from every shared token.
+             * @default false
+             */
+            shared: boolean;
+            /**
              * @description The variable the runner reads its token from: capital letters, digits and `_`, not
              *     starting with a digit. Defaults to `FORGE_RUNNER_TOKEN`.
              */
             tokenEnv?: string;
         };
         RunnerEndpointToken: {
+            factory: string;
             name: string;
+            shared: boolean;
             provider: string;
             tokenEnv: string;
             /** @description The new runner token. It is not stored and is shown only here. */
             token: string;
             /** Format: date-time */
             createdAt: string;
-            /** @description Whether the loaded factory has `runners/<name>.yaml` (always true for `host`). */
+            /** @description Whether the factory has `runners/<name>.yaml` (always true for `host`). */
             runnerFile?: boolean;
-            /** @description Set when the loaded factory has no runner file with this name. */
+            /** @description Set when the factory has no runner file with this name. */
             warning?: string;
         };
         SessionRunner: {
@@ -1242,12 +1395,89 @@ export interface components {
             argv: string[];
         };
         Executor: {
+            factory: string;
             harness: string;
             argv: string[];
             /** @description Who set it, such as `operator token 1a2b3c4d5e6f` or `FORGE_EXECUTORS`. */
             updatedBy: string;
             /** Format: date-time */
             updatedAt: string;
+        };
+        FactoryRequest: {
+            /** @description The factory's directory on the server's host. A relative path is resolved against the server's working directory. */
+            source: string;
+            /** @default true */
+            enabled: boolean;
+        };
+        FactoryRecord: {
+            id: string;
+            /** @description The `name` in the factory's `factory.yaml`, when it has one, or the id. */
+            displayName: string;
+            /** @enum {string} */
+            sourceKind: "dir";
+            /** @description The directory, as an absolute path. */
+            source: string;
+            enabled: boolean;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            /** Format: date-time */
+            removedAt?: string;
+        };
+        FactoryList: {
+            factories: components["schemas"]["FactoryRecord"][];
+            /** @description Whether the caller holds the admin token. */
+            admin: boolean;
+        };
+        RunnerTokenRequest: {
+            /** @description Endpoints as `factory/name`. */
+            endpoints: string[];
+            /** @description The variable the runner reads its token from. Defaults to `FORGE_RUNNER_TOKEN`. */
+            tokenEnv?: string;
+        };
+        RunnerTokenCreated: {
+            endpoints: components["schemas"]["EndpointRef"][];
+            provider: string;
+            tokenEnv: string;
+            /** @description The new runner token. It is not stored and is shown only here. */
+            token: string;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        OperatorTokenRequest: {
+            /**
+             * @description Issue an admin token instead of an operator token.
+             * @default false
+             */
+            admin: boolean;
+            /** @description The factories an operator token reaches. Required unless `admin` is true. */
+            factories?: string[];
+        };
+        OperatorTokenView: {
+            /** @description The first 12 hex digits of the token's hash. */
+            id: string;
+            admin: boolean;
+            /** @description The factories an operator token reaches; empty for an admin token. */
+            factories: string[];
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            revokedAt?: string;
+        };
+        OperatorTokenList: {
+            tokens: components["schemas"]["OperatorTokenView"][];
+        };
+        OperatorTokenCreated: {
+            id: string;
+            admin: boolean;
+            factories: string[];
+            /** Format: date-time */
+            createdAt: string;
+            /** @description The new token. It is not stored and is shown only here. */
+            token: string;
+            /** @description The variable the CLI reads it from (`FORGE_TOKEN`). */
+            tokenEnv: string;
         };
     };
     responses: {
@@ -1355,6 +1585,8 @@ export interface components {
         };
     };
     parameters: {
+        /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+        FactoryId: string;
         RunId: string;
         SessionId: string;
         /**
@@ -1372,11 +1604,225 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    validateFactory: {
+    listFactories: {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The factories. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FactoryList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    putFactory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FactoryRequest"];
+            };
+        };
+        responses: {
+            /** @description The factory, changed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FactoryRecord"];
+                };
+            };
+            /** @description The factory, added. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FactoryRecord"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            421: components["responses"]["MisdirectedRequest"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    deleteFactory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The removed factory. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FactoryRecord"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    createRunnerToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunnerTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description The token and its endpoints. The answer is not cached. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerTokenCreated"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            415: components["responses"]["UnsupportedMediaType"];
+            421: components["responses"]["MisdirectedRequest"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    listOperatorTokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tokens. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorTokenList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    createOperatorToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OperatorTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description The token. The answer is not cached. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorTokenCreated"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            415: components["responses"]["UnsupportedMediaType"];
+            421: components["responses"]["MisdirectedRequest"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    revokeOperatorToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The token's id from `listOperatorTokens` or `createOperatorToken`. */
+                tokenId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The revoked token. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperatorTokenView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    validateFactory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -1392,6 +1838,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
@@ -1406,7 +1853,10 @@ export interface operations {
                 /** @description The tree's `ETag`; a match answers 304. */
                 "If-None-Match"?: string;
             };
-            path?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -1430,6 +1880,7 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
             421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
@@ -1444,6 +1895,8 @@ export interface operations {
                 "If-None-Match"?: "*";
             };
             path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
                 /**
                  * @description A spec kind and id, with each `/` percent-encoded: `factory`, `blueprint`,
                  *     `workers%2F<name>`, `workers%2F<name>%2Fskills%2F<skill>`, `skills%2F<skill>`,
@@ -1486,6 +1939,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             /** @description The file changed on disk while the write was checked; read it again. */
             409: {
                 headers: {
@@ -1537,7 +1991,10 @@ export interface operations {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -1552,6 +2009,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
             421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
@@ -1560,7 +2018,10 @@ export interface operations {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+            };
             cookie?: never;
         };
         requestBody: {
@@ -1583,6 +2044,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             421: components["responses"]["MisdirectedRequest"];
             422: components["responses"]["Unprocessable"];
             500: components["responses"]["InternalError"];
@@ -1593,6 +2055,8 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
                 runId: components["parameters"]["RunId"];
             };
             cookie?: never;
@@ -1619,6 +2083,8 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
                 runId: components["parameters"]["RunId"];
             };
             cookie?: never;
@@ -1647,6 +2113,8 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
                 runId: components["parameters"]["RunId"];
                 gate: string;
             };
@@ -1708,7 +2176,10 @@ export interface operations {
     };
     listRunners: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description A factory id. */
+                factory?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1725,6 +2196,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
             421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
@@ -1893,6 +2365,8 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
                 /** @description A harness type, such as `claude-code`, or `default`. */
                 harness: string;
             };
@@ -1916,6 +2390,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             415: components["responses"]["UnsupportedMediaType"];
             421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
@@ -1926,6 +2401,8 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
                 /**
                  * @description The runner name, which is the runner file's name without `.yaml`: letters, digits,
                  *     `.`, `_` and `-`, not starting with `.`.
@@ -1963,6 +2440,8 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
                 name: string;
             };
             cookie?: never;
@@ -1983,6 +2462,8 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
                 provider: string;
             };
             cookie?: never;
@@ -2003,6 +2484,8 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
                 runId: components["parameters"]["RunId"];
             };
             cookie?: never;
@@ -2024,6 +2507,8 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
                 suite: string;
             };
             cookie?: never;
