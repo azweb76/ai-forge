@@ -686,6 +686,12 @@ mod tests {
     }
 
     #[test]
+    fn a_judges_label_survives_the_result_contract() {
+        let r: types::SessionResult = serde_json::from_value(json!({ "label": "approve" })).unwrap();
+        assert_eq!(serde_json::to_value(r).unwrap()["label"], "approve");
+    }
+
+    #[test]
     fn repo_urls() {
         assert_eq!(
             repo_url(DEFAULT_REPO_URL, "github", "acme", "w"),

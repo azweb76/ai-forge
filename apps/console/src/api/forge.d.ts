@@ -1627,6 +1627,8 @@ export interface components {
             next?: string;
             /** @description The pull request URL, recorded on the run. */
             pullRequest?: string;
+            /** @description For a scorer session, the one label the judge chose from the scorer's labels. */
+            label?: string;
         };
         SessionResultRequest: {
             leaseId: string;
