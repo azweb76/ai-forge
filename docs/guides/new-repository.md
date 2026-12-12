@@ -1,6 +1,6 @@
 ---
 title: Start a feature in a new repository
-summary: Forge cannot create a repository yet. How to create one, seed it, add it to the factory and build the first feature in it.
+summary: Forge cannot create a repository yet. How to create one today, build the first feature in it, and what phase 10 adds.
 order: 4
 ---
 
@@ -8,7 +8,7 @@ order: 4
 
 Forge works only in repositories that exist and that the factory lists. It cannot create one.
 
-> **Not designed yet.** Neither the built phases nor the phase 10 design have Forge create repositories. Until that is designed, you create the repository, and Forge builds in it from the first commit on.
+> **Planned in phase 10.** Forge will create a repository for a run, empty or from a template, where the factory's `repositoryPolicy.create` allows the owner. That is designed, not built; see [What phase 10 adds](#what-phase-10-adds). Until then, you create the repository, and Forge builds in it from the first commit on.
 
 The path today takes four steps and a few minutes.
 
@@ -136,14 +136,30 @@ It can, if you give it a token that may create repositories and a network policy
 
 Create repositories yourself, or with your organization's own provisioning, and let Forge build in them.
 
-## What a design could add
+## What phase 10 adds
 
-If Forge should create repositories, the natural place is on top of phase 10, which adds the pieces it needs: code hosts with credentials, and a per-factory `repositoryPolicy`. A design would decide:
+The phase 10 design (`design/phases/10-contributions.md`, section "Creating repositories") lets a run ask for a repository that does not exist yet. None of it is built.
 
-- **Who may ask.** An operator only, or also automations and delivered issues, which are untrusted input.
-- **Where.** A namespace allow-list in `repositoryPolicy`, such as `create: [github.com/acme/*]`, with deny rules and a limit per day.
-- **From what.** An empty repository with a README, or a template repository, and which settings to apply: visibility, branch protection, default branch, team access.
-- **Which identity.** The code host's GitHub App or bot token, never the agent's.
-- **What is recorded.** The new repository on the run and in the factory, so later runs can target it without a hand edit.
+```sh
+forge run start "Set up a Python CLI that exports invoices as CSV" \
+  --new-repo https://github.com/acme/invoice-export --template github.com/acme/service-template
+```
 
-None of that exists yet. Until it does, follow the four steps above.
+```yaml
+x-forge:
+  repositoryPolicy:
+    allow: [github.com/acme/*]
+    create:
+      allow: [github.com/acme/*]
+      templates: [github.com/acme/service-template]
+      visibility: private
+      maxPerDay: 5
+      protectDefaultBranch: true
+```
+
+- The server creates the repository with the code host's credential before the first session, so the agent never holds a token that can create or delete repositories.
+- It is private and its default branch is protected from the start, so the first change still arrives as a pull request.
+- Forge records every repository it creates, reuses it on a retry, and never deletes one.
+- Automations cannot create repositories unless the policy opts in, and then only inside a fixed owner.
+
+Until it lands, follow the four steps above.

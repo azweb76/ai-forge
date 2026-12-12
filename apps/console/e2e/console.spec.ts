@@ -376,5 +376,5 @@ test("the guides open from the nav and from a page's help button", async ({ page
   await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Docs" }).click();
   await expect(page.getByRole("heading", { name: "Docs", exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Start a feature in a new repository" }).click();
-  await expect(page.getByText("Not designed yet.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "What phase 10 adds" })).toBeVisible();
 });
