@@ -79,6 +79,14 @@ export default function RunView({ session, runId }: { session: Session; runId: s
                   <th>Attempts per visit</th>
                   <td>{run.budget.maxAttemptsPerVisit}</td>
                 </tr>
+                {run.trigger ? (
+                  <tr>
+                    <th>Started by</th>
+                    <td data-testid="run-trigger">
+                      <Trigger session={session} trigger={run.trigger} />
+                    </td>
+                  </tr>
+                ) : null}
                 <tr>
                   <th>Started</th>
                   <td>
@@ -316,5 +324,36 @@ function SessionLog({ session, sessionId, stage }: { session: Session; sessionId
         })}
       </pre>
     </section>
+  );
+}
+
+/** The automation that started a run, and the delivery or schedule that fired it. */
+function Trigger({ session, trigger }: { session: Session; trigger: Schemas["RunTrigger"] }) {
+  const what =
+    trigger.kind === "schedule"
+      ? `schedule ${trigger.schedule ?? ""}`
+      : trigger.kind === "manual"
+        ? "by hand"
+        : trigger.kind === "webhook"
+          ? `webhook ${trigger.webhook ?? ""}`
+          : `${trigger.provider ?? ""} ${trigger.event ?? ""}`;
+  return (
+    <>
+      automation{" "}
+      <a href={at(session.factory, `/factory/automations/${encodeURIComponent(trigger.automation)}`)}>
+        {trigger.automation}
+      </a>
+      , {what.trim()}
+      {trigger.delivery ? (
+        <>
+          {" "}
+          (
+          <a href={at(session.factory, `/deliveries/${encodeURIComponent(trigger.delivery)}`)}>
+            <code>{trigger.delivery}</code>
+          </a>
+          )
+        </>
+      ) : null}
+    </>
   );
 }

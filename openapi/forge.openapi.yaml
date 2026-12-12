@@ -19,8 +19,8 @@ info:
     returns 501 with `application/problem+json` that echoes its `operationId`. The phase is in
     each operation's `x-forge-phase`.
 
-    Every route requires a bearer credential except `GET /openapi.json`, `GET /docs`, and
-    `ingestWebhook`. Requests whose `Host` is not the configured host get 421. State-changing
+    Every route requires a bearer credential except `GET /openapi.json`, `GET /docs`,
+    `ingestWebhook`, and `ingestProviderEvent`, which check the sender's own secret instead. Requests whose `Host` is not the configured host get 421. State-changing
     requests that carry an `Origin` header must come from the configured origin, and those a
     browser marks `Sec-Fetch-Site: cross-site` or `same-site` get 403. A request body must be
     sent as `application/json`; any other `Content-Type` gets 415, so a plain HTML form on another
@@ -887,13 +887,34 @@ paths:
       x-forge-phase: 5
       tags: [intake]
       summary: Receive a delivery for `webhooks/<name>.yaml`.
-      description: Authenticated by the webhook's own secret, not a Forge credential.
+      description: |
+        Authenticated by the webhook's own secret, read from the environment variable its
+        `secretName` names, not by a Forge credential. `authMode: token` takes
+        `Authorization: Bearer <secret>`; `url-token` takes `?token=<secret>`; `signature` checks
+        the `signatureScheme` (`github`, `sentry`, `standard-webhooks`, `stripe` or `pagerduty`)
+        with a constant-time compare and refuses a signed timestamp more than five minutes from
+        the server's clock. A bad or missing credential is 401 and writes nothing.
+
+        An authenticated delivery is recorded in the factory's delivery log and dispatched to
+        each enabled automation with a `webhook`/`received` trigger whose filter matches,
+        `filter.webhook` naming this webhook. Each opens a run. A repeated value of the webhook's
+        `deliveryIdHeader` is recorded as a duplicate and opens no run. A disabled factory,
+        webhook or automation accepts the delivery and dispatches nothing. The payload is
+        untrusted: what the filter matched, and the event's title and body, reach the run's
+        packets as `materials.delivery`, never as instructions.
       security: []
       parameters:
         - $ref: "#/components/parameters/FactoryId"
         - name: name
           in: path
           required: true
+          description: The webhook's file name under `webhooks/`, without `.yaml`.
+          schema:
+            type: string
+        - name: token
+          in: query
+          required: false
+          description: "The secret, for `authMode: url-token`."
           schema:
             type: string
       requestBody:
@@ -901,24 +922,44 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/LaterPhaseBody"
+              $ref: "#/components/schemas/IntakePayload"
       responses:
-        "202": { $ref: "#/components/responses/LaterPhaseOk" }
+        "202":
+          description: Accepted and recorded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IngestResult"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /factories/{factory}/providers/{provider}/events:
     post:
       operationId: ingestProviderEvent
       x-forge-phase: 5
       tags: [intake]
       summary: Receive an event from a first-party provider such as GitHub.
-      description: Authenticated by the provider's signature, not a Forge credential.
+      description: |
+        Authenticated by the provider's signature, not a Forge credential. Phase 5 takes
+        `github`: set the GitHub webhook's payload URL to this path, its content type to
+        `application/json`, and its secret to the value of the environment variable that
+        `factory.yaml` names in `x-forge.providers.github.secretName`. Each factory has its own
+        URL and secret. `X-Hub-Signature-256` is checked with a constant-time compare; a bad or
+        missing signature is 401 and writes nothing. `X-GitHub-Delivery` is the idempotency key.
+
+        `issues` with action `labeled` is the Forge event `issue_labeled`; it is dispatched to
+        each enabled automation with a `github`/`issue_labeled` trigger whose filter matches.
+        Other events are recorded as `unsupported`. A `ping` is answered and not recorded.
       security: []
       parameters:
         - $ref: "#/components/parameters/FactoryId"
         - name: provider
           in: path
           required: true
+          description: The provider. Phase 5 takes `github`.
           schema:
             type: string
       requestBody:
@@ -926,11 +967,71 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/LaterPhaseBody"
+              $ref: "#/components/schemas/IntakePayload"
       responses:
-        "202": { $ref: "#/components/responses/LaterPhaseOk" }
+        "202":
+          description: Accepted and recorded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IngestResult"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /factories/{factory}/deliveries:
+    get:
+      operationId: listDeliveries
+      x-forge-phase: 5
+      tags: [intake]
+      summary: List recent deliveries.
+      description: The 100 most recent webhook deliveries and provider events of this factory, newest first.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+        - name: source
+          in: query
+          required: false
+          description: Only deliveries for this webhook or provider.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Recent deliveries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeliveryList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /factories/{factory}/deliveries/{deliveryId}:
+    get:
+      operationId: getDelivery
+      x-forge-phase: 5
+      tags: [intake]
+      summary: Read one delivery and what each automation made of it.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+        - name: deliveryId
+          in: path
+          required: true
+          description: The delivery's Forge id (`dlv_...`), not the sender's delivery id.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The delivery.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Delivery"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /factories/{factory}/runs/{runId}/scores:
     post:
       operationId: scoreRun
@@ -1633,6 +1734,18 @@ components:
           description: Deferred repositories in `factory.yaml` to prepare for this run.
           items:
             $ref: "#/components/schemas/RepositoryRef"
+        automation:
+          type: string
+          description: |
+            Run `automations/<name>/automation.md` now: its prompt reaches packets as
+            instructions, its target (`worker` or `stage`) decides where the run starts, and its
+            per-run overrides apply to its worker. A disabled automation answers 409.
+        schedule:
+          type: string
+          description: |
+            Set only by Forge's scheduler, with the service credential: the schedule trigger that
+            fired, by its `schedule.name`, or its cron expression when it has none. An operator
+            token that sets it gets 403.
     PreparedRepository:
       type: object
       required: [codeForge, owner, name, path]
@@ -1694,6 +1807,11 @@ components:
         pullRequest:
           type: string
           description: The pull request URL that handoff recorded.
+        automation:
+          type: string
+          description: The automation that started the run, if one did.
+        trigger:
+          $ref: "#/components/schemas/RunTrigger"
         createdAt:
           type: string
           format: date-time
@@ -1703,6 +1821,148 @@ components:
         finishedAt:
           type: string
           format: date-time
+    RunTrigger:
+      type: object
+      required: [automation, kind]
+      description: How an automation started the run.
+      properties:
+        automation:
+          type: string
+        kind:
+          type: string
+          enum: [schedule, provider, webhook, manual]
+          description: |
+            `schedule` from the scheduler, `provider` from `ingestProviderEvent`, `webhook` from
+            `ingestWebhook`, `manual` from `createRun` with `automation`.
+        provider:
+          type: string
+        event:
+          type: string
+        schedule:
+          type: string
+        webhook:
+          type: string
+        delivery:
+          type: string
+          description: The delivery (`getDelivery`) that opened the run.
+        stage:
+          type: string
+          description: The stage the automation targets.
+        worker:
+          type: string
+          description: The worker the automation targets.
+    IntakePayload:
+      type: object
+      description: The sender's own JSON payload. Untrusted.
+      additionalProperties: true
+    IngestResult:
+      type: object
+      required: [status, duplicate, runs]
+      properties:
+        id:
+          type: string
+          description: The delivery's Forge id. Absent for a GitHub `ping`.
+        status:
+          $ref: "#/components/schemas/DeliveryStatus"
+        duplicate:
+          type: boolean
+        runs:
+          type: array
+          description: Runs the delivery opened; for a duplicate, those the first delivery opened.
+          items:
+            type: string
+        detail:
+          type: string
+    DeliveryStatus:
+      type: string
+      enum: [dispatched, no-match, duplicate, disabled, unsupported, failed, ping]
+      description: |
+        `dispatched` opened at least one run. `no-match` found no enabled automation whose
+        trigger and filter match. `duplicate` repeats an earlier delivery id. `disabled` came to a
+        disabled factory or webhook. `unsupported` is an event Forge does not dispatch yet.
+        `failed` matched, but no run could start (see `detail`). `ping` is GitHub's test delivery.
+    DeliverySummary:
+      type: object
+      required: [id, factory, sourceKind, source, event, duplicate, status, runs, receivedAt]
+      properties:
+        id:
+          type: string
+        factory:
+          type: string
+        sourceKind:
+          type: string
+          enum: [webhook, provider]
+        source:
+          type: string
+          description: The webhook's name, or the provider.
+        event:
+          type: string
+          description: The Forge event, such as `issue_labeled`, or `received` for a webhook.
+        deliveryId:
+          type: string
+          description: The sender's delivery id, from `deliveryIdHeader` or `X-GitHub-Delivery`.
+        duplicate:
+          type: boolean
+        status:
+          $ref: "#/components/schemas/DeliveryStatus"
+        detail:
+          type: string
+        title:
+          type: string
+          description: The event's title, from the payload. Untrusted.
+        runs:
+          type: array
+          items:
+            type: string
+        receivedAt:
+          type: string
+          format: date-time
+    Delivery:
+      allOf:
+        - $ref: "#/components/schemas/DeliverySummary"
+        - type: object
+          required: [matches]
+          properties:
+            matches:
+              type: array
+              description: Each automation with a trigger for this provider and event, in file order.
+              items:
+                $ref: "#/components/schemas/DeliveryMatch"
+    DeliveryMatch:
+      type: object
+      required: [automation, matched, enabled, detail]
+      properties:
+        automation:
+          type: string
+        trigger:
+          type: integer
+          format: int32
+          description: The index of the trigger that matched, or the last one tried.
+        matched:
+          type: boolean
+          description: Whether the filter matched.
+        enabled:
+          type: boolean
+        detail:
+          type: string
+          description: Why the filter matched or did not.
+        fields:
+          type: object
+          additionalProperties: true
+          description: The values each filter key matched. Untrusted.
+        run:
+          type: string
+        error:
+          type: string
+          description: Why the run could not start.
+    DeliveryList:
+      type: object
+      required: [deliveries]
+      properties:
+        deliveries:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeliverySummary"
     RunList:
       type: object
       required: [runs]
@@ -1786,10 +2046,11 @@ components:
           description: The resolved runner. Absent means the host runner.
         mode:
           type: string
-          enum: [inline, child, scope, start]
+          enum: [inline, child, scope, start, solo]
           description: |
             `inline` runs as the scope's worker, `child` as another worker, `scope` is a nested
-            stage, and `start` picks a scope's first stage among conditional entry edges.
+            stage, and `start` picks a scope's first stage among conditional entry edges. `solo`
+            is the one session of a run whose automation targets a worker other than the foreman.
         status:
           type: string
           enum: [active, gated, routing, done, failed, cancelled]
@@ -1914,6 +2175,11 @@ components:
           format: int64
         pullRequest:
           type: string
+        automation:
+          type: string
+          description: The automation that started the run, if one did.
+        trigger:
+          $ref: "#/components/schemas/RunTrigger"
         createdAt:
           type: string
           format: date-time
@@ -2006,6 +2272,9 @@ components:
         stage:
           type: string
           description: The stage prompt. Absent in a routing packet.
+        automation:
+          type: string
+          description: The prompt of the automation that started the run.
         inputs:
           type: string
           description: The stage's declared inputs.
@@ -2072,6 +2341,32 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/GateAnswer"
+        delivery:
+          $ref: "#/components/schemas/DeliveryMaterials"
+    DeliveryMaterials:
+      type: object
+      required: [provider, event, body, matched]
+      description: The event that started the run. Untrusted.
+      properties:
+        provider:
+          type: string
+        event:
+          type: string
+        webhook:
+          type: string
+        deliveryId:
+          type: string
+        title:
+          type: string
+        url:
+          type: string
+        body:
+          type: string
+          description: The issue text, or a custom webhook's whole payload, cut at 64 KiB.
+        matched:
+          type: object
+          additionalProperties: true
+          description: The values each filter key matched.
     Packet:
       type: object
       required:
@@ -2112,7 +2407,7 @@ components:
           format: int64
         mode:
           type: string
-          enum: [inline, child, scope, start]
+          enum: [inline, child, scope, start, solo]
         executor:
           type: string
           description: The `executors` row, a harness type or `default`.

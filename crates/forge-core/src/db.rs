@@ -227,6 +227,55 @@ const MIGRATION_4: &str = "
     CREATE UNIQUE INDEX executors_key ON executors_4 (ifnull(factory_id, ''), harness);
 ";
 
+/// Phase 5: intake. Deliveries, each run's origin, and `solo` visits for an automation that
+/// targets a worker other than the foreman. `stage_visits` is rebuilt to widen its `mode` check.
+const MIGRATION_5: &str = "
+    CREATE TABLE webhook_deliveries (
+        id           TEXT PRIMARY KEY,
+        factory_id   TEXT NOT NULL REFERENCES factories(id),
+        source_kind  TEXT NOT NULL CHECK (source_kind IN ('webhook', 'provider')),
+        source       TEXT NOT NULL,
+        event        TEXT NOT NULL,
+        delivery_id  TEXT,
+        duplicate    INTEGER NOT NULL DEFAULT 0,
+        status       TEXT NOT NULL
+            CHECK (status IN ('dispatched', 'no-match', 'duplicate', 'disabled', 'unsupported', 'failed')),
+        detail       TEXT,
+        title        TEXT,
+        matches      TEXT NOT NULL DEFAULT '[]',
+        run_ids      TEXT NOT NULL DEFAULT '[]',
+        received_at  INTEGER NOT NULL
+    );
+    CREATE INDEX webhook_deliveries_by_factory ON webhook_deliveries (factory_id, received_at);
+    CREATE INDEX webhook_deliveries_by_key ON webhook_deliveries (factory_id, source_kind, source, delivery_id);
+    ALTER TABLE runs ADD COLUMN origin TEXT;
+    CREATE TABLE stage_visits_5 (
+        id           INTEGER PRIMARY KEY,
+        run_id       TEXT NOT NULL REFERENCES runs(id),
+        seq          INTEGER NOT NULL,
+        scope        INTEGER NOT NULL,
+        scope_name   TEXT NOT NULL,
+        stage        TEXT NOT NULL,
+        worker       TEXT NOT NULL,
+        runner       TEXT,
+        mode         TEXT NOT NULL CHECK (mode IN ('inline', 'child', 'scope', 'start', 'solo')),
+        status       TEXT NOT NULL
+            CHECK (status IN ('active', 'gated', 'routing', 'done', 'failed', 'cancelled')),
+        outputs      TEXT,
+        artifacts    TEXT NOT NULL DEFAULT '[]',
+        next         TEXT,
+        routings     INTEGER NOT NULL DEFAULT 0,
+        attempts     INTEGER NOT NULL DEFAULT 0,
+        created_at   INTEGER NOT NULL,
+        finished_at  INTEGER,
+        UNIQUE (run_id, seq)
+    );
+    INSERT INTO stage_visits_5 SELECT id, run_id, seq, scope, scope_name, stage, worker, runner, mode, status,
+        outputs, artifacts, next, routings, attempts, created_at, finished_at FROM stage_visits;
+    DROP TABLE stage_visits;
+    ALTER TABLE stage_visits_5 RENAME TO stage_visits;
+";
+
 /// The factory id an existing install's rows move under.
 pub const DEFAULT_FACTORY: &str = "default";
 
@@ -457,6 +506,10 @@ impl Db {
         if current < 4 {
             migrate_4(&tx, bootstrap)?;
             tx.execute("INSERT INTO schema_migrations (version) VALUES (4)", [])?;
+        }
+        if current < 5 {
+            tx.execute_batch(MIGRATION_5)?;
+            tx.execute("INSERT INTO schema_migrations (version) VALUES (5)", [])?;
         }
         let broken: Option<String> = tx
             .query_row("SELECT \"table\" FROM pragma_foreign_key_check LIMIT 1", [], |r| {

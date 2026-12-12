@@ -486,7 +486,20 @@ export interface paths {
         put?: never;
         /**
          * Receive a delivery for `webhooks/<name>.yaml`.
-         * @description Authenticated by the webhook's own secret, not a Forge credential.
+         * @description Authenticated by the webhook's own secret, read from the environment variable its
+         *     `secretName` names, not by a Forge credential. `authMode: token` takes
+         *     `Authorization: Bearer <secret>`; `url-token` takes `?token=<secret>`; `signature` checks
+         *     the `signatureScheme` (`github`, `sentry`, `standard-webhooks`, `stripe` or `pagerduty`)
+         *     with a constant-time compare and refuses a signed timestamp more than five minutes from
+         *     the server's clock. A bad or missing credential is 401 and writes nothing.
+         *
+         *     An authenticated delivery is recorded in the factory's delivery log and dispatched to
+         *     each enabled automation with a `webhook`/`received` trigger whose filter matches,
+         *     `filter.webhook` naming this webhook. Each opens a run. A repeated value of the webhook's
+         *     `deliveryIdHeader` is recorded as a duplicate and opens no run. A disabled factory,
+         *     webhook or automation accepts the delivery and dispatches nothing. The payload is
+         *     untrusted: what the filter matched, and the event's title and body, reach the run's
+         *     packets as `materials.delivery`, never as instructions.
          */
         post: operations["ingestWebhook"];
         delete?: never;
@@ -506,9 +519,55 @@ export interface paths {
         put?: never;
         /**
          * Receive an event from a first-party provider such as GitHub.
-         * @description Authenticated by the provider's signature, not a Forge credential.
+         * @description Authenticated by the provider's signature, not a Forge credential. Phase 5 takes
+         *     `github`: set the GitHub webhook's payload URL to this path, its content type to
+         *     `application/json`, and its secret to the value of the environment variable that
+         *     `factory.yaml` names in `x-forge.providers.github.secretName`. Each factory has its own
+         *     URL and secret. `X-Hub-Signature-256` is checked with a constant-time compare; a bad or
+         *     missing signature is 401 and writes nothing. `X-GitHub-Delivery` is the idempotency key.
+         *
+         *     `issues` with action `labeled` is the Forge event `issue_labeled`; it is dispatched to
+         *     each enabled automation with a `github`/`issue_labeled` trigger whose filter matches.
+         *     Other events are recorded as `unsupported`. A `ping` is answered and not recorded.
          */
         post: operations["ingestProviderEvent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/factories/{factory}/deliveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List recent deliveries.
+         * @description The 100 most recent webhook deliveries and provider events of this factory, newest first.
+         */
+        get: operations["listDeliveries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/factories/{factory}/deliveries/{deliveryId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one delivery and what each automation made of it. */
+        get: operations["getDelivery"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -838,6 +897,18 @@ export interface components {
             intent: string;
             /** @description Deferred repositories in `factory.yaml` to prepare for this run. */
             repositories?: components["schemas"]["RepositoryRef"][];
+            /**
+             * @description Run `automations/<name>/automation.md` now: its prompt reaches packets as
+             *     instructions, its target (`worker` or `stage`) decides where the run starts, and its
+             *     per-run overrides apply to its worker. A disabled automation answers 409.
+             */
+            automation?: string;
+            /**
+             * @description Set only by Forge's scheduler, with the service credential: the schedule trigger that
+             *     fired, by its `schedule.name`, or its cron expression when it has none. An operator
+             *     token that sets it gets 403.
+             */
+            schedule?: string;
         };
         PreparedRepository: {
             codeForge: string;
@@ -877,12 +948,103 @@ export interface components {
             stageVisits: number;
             /** @description The pull request URL that handoff recorded. */
             pullRequest?: string;
+            /** @description The automation that started the run, if one did. */
+            automation?: string;
+            trigger?: components["schemas"]["RunTrigger"];
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
             updatedAt: string;
             /** Format: date-time */
             finishedAt?: string;
+        };
+        /** @description How an automation started the run. */
+        RunTrigger: {
+            automation: string;
+            /**
+             * @description `schedule` from the scheduler, `provider` from `ingestProviderEvent`, `webhook` from
+             *     `ingestWebhook`, `manual` from `createRun` with `automation`.
+             * @enum {string}
+             */
+            kind: "schedule" | "provider" | "webhook" | "manual";
+            provider?: string;
+            event?: string;
+            schedule?: string;
+            webhook?: string;
+            /** @description The delivery (`getDelivery`) that opened the run. */
+            delivery?: string;
+            /** @description The stage the automation targets. */
+            stage?: string;
+            /** @description The worker the automation targets. */
+            worker?: string;
+        };
+        /** @description The sender's own JSON payload. Untrusted. */
+        IntakePayload: {
+            [key: string]: unknown;
+        };
+        IngestResult: {
+            /** @description The delivery's Forge id. Absent for a GitHub `ping`. */
+            id?: string;
+            status: components["schemas"]["DeliveryStatus"];
+            duplicate: boolean;
+            /** @description Runs the delivery opened; for a duplicate, those the first delivery opened. */
+            runs: string[];
+            detail?: string;
+        };
+        /**
+         * @description `dispatched` opened at least one run. `no-match` found no enabled automation whose
+         *     trigger and filter match. `duplicate` repeats an earlier delivery id. `disabled` came to a
+         *     disabled factory or webhook. `unsupported` is an event Forge does not dispatch yet.
+         *     `failed` matched, but no run could start (see `detail`). `ping` is GitHub's test delivery.
+         * @enum {string}
+         */
+        DeliveryStatus: "dispatched" | "no-match" | "duplicate" | "disabled" | "unsupported" | "failed" | "ping";
+        DeliverySummary: {
+            id: string;
+            factory: string;
+            /** @enum {string} */
+            sourceKind: "webhook" | "provider";
+            /** @description The webhook's name, or the provider. */
+            source: string;
+            /** @description The Forge event, such as `issue_labeled`, or `received` for a webhook. */
+            event: string;
+            /** @description The sender's delivery id, from `deliveryIdHeader` or `X-GitHub-Delivery`. */
+            deliveryId?: string;
+            duplicate: boolean;
+            status: components["schemas"]["DeliveryStatus"];
+            detail?: string;
+            /** @description The event's title, from the payload. Untrusted. */
+            title?: string;
+            runs: string[];
+            /** Format: date-time */
+            receivedAt: string;
+        };
+        Delivery: components["schemas"]["DeliverySummary"] & {
+            /** @description Each automation with a trigger for this provider and event, in file order. */
+            matches: components["schemas"]["DeliveryMatch"][];
+        };
+        DeliveryMatch: {
+            automation: string;
+            /**
+             * Format: int32
+             * @description The index of the trigger that matched, or the last one tried.
+             */
+            trigger?: number;
+            /** @description Whether the filter matched. */
+            matched: boolean;
+            enabled: boolean;
+            /** @description Why the filter matched or did not. */
+            detail: string;
+            /** @description The values each filter key matched. Untrusted. */
+            fields?: {
+                [key: string]: unknown;
+            };
+            run?: string;
+            /** @description Why the run could not start. */
+            error?: string;
+        };
+        DeliveryList: {
+            deliveries: components["schemas"]["DeliverySummary"][];
         };
         RunList: {
             runs: components["schemas"]["RunSummary"][];
@@ -935,10 +1097,11 @@ export interface components {
             runner?: string;
             /**
              * @description `inline` runs as the scope's worker, `child` as another worker, `scope` is a nested
-             *     stage, and `start` picks a scope's first stage among conditional entry edges.
+             *     stage, and `start` picks a scope's first stage among conditional entry edges. `solo`
+             *     is the one session of a run whose automation targets a worker other than the foreman.
              * @enum {string}
              */
-            mode: "inline" | "child" | "scope" | "start";
+            mode: "inline" | "child" | "scope" | "start" | "solo";
             /** @enum {string} */
             status: "active" | "gated" | "routing" | "done" | "failed" | "cancelled";
             /**
@@ -1013,6 +1176,9 @@ export interface components {
             /** Format: int64 */
             stageVisits: number;
             pullRequest?: string;
+            /** @description The automation that started the run, if one did. */
+            automation?: string;
+            trigger?: components["schemas"]["RunTrigger"];
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -1062,6 +1228,8 @@ export interface components {
             worker: string;
             /** @description The stage prompt. Absent in a routing packet. */
             stage?: string;
+            /** @description The prompt of the automation that started the run. */
+            automation?: string;
             /** @description The stage's declared inputs. */
             inputs?: string;
             /** @description The stage's declared outputs. */
@@ -1094,6 +1262,22 @@ export interface components {
             sameWorker?: components["schemas"]["EarlierOutput"][];
             stageResult?: components["schemas"]["EarlierOutput"];
             gateAnswers: components["schemas"]["GateAnswer"][];
+            delivery?: components["schemas"]["DeliveryMaterials"];
+        };
+        /** @description The event that started the run. Untrusted. */
+        DeliveryMaterials: {
+            provider: string;
+            event: string;
+            webhook?: string;
+            deliveryId?: string;
+            title?: string;
+            url?: string;
+            /** @description The issue text, or a custom webhook's whole payload, cut at 64 KiB. */
+            body: string;
+            /** @description The values each filter key matched. */
+            matched: {
+                [key: string]: unknown;
+            };
         };
         Packet: {
             /** @enum {string} */
@@ -1107,7 +1291,7 @@ export interface components {
             /** Format: int64 */
             visit: number;
             /** @enum {string} */
-            mode: "inline" | "child" | "scope" | "start";
+            mode: "inline" | "child" | "scope" | "start" | "solo";
             /** @description The `executors` row, a harness type or `default`. */
             executor: string;
             argv: string[];
@@ -2437,24 +2621,40 @@ export interface operations {
     };
     ingestWebhook: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The secret, for `authMode: url-token`. */
+                token?: string;
+            };
             header?: never;
             path: {
                 /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
                 factory: components["parameters"]["FactoryId"];
+                /** @description The webhook's file name under `webhooks/`, without `.yaml`. */
                 name: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["LaterPhaseBody"];
+                "application/json": components["schemas"]["IntakePayload"];
             };
         };
         responses: {
-            202: components["responses"]["LaterPhaseOk"];
+            /** @description Accepted and recorded. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            415: components["responses"]["UnsupportedMediaType"];
             421: components["responses"]["MisdirectedRequest"];
-            501: components["responses"]["NotImplemented"];
+            500: components["responses"]["InternalError"];
         };
     };
     ingestProviderEvent: {
@@ -2464,19 +2664,91 @@ export interface operations {
             path: {
                 /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
                 factory: components["parameters"]["FactoryId"];
+                /** @description The provider. Phase 5 takes `github`. */
                 provider: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["LaterPhaseBody"];
+                "application/json": components["schemas"]["IntakePayload"];
             };
         };
         responses: {
-            202: components["responses"]["LaterPhaseOk"];
+            /** @description Accepted and recorded. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            415: components["responses"]["UnsupportedMediaType"];
             421: components["responses"]["MisdirectedRequest"];
-            501: components["responses"]["NotImplemented"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    listDeliveries: {
+        parameters: {
+            query?: {
+                /** @description Only deliveries for this webhook or provider. */
+                source?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Recent deliveries. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    getDelivery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+                /** @description The delivery's Forge id (`dlv_...`), not the sender's delivery id. */
+                deliveryId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The delivery. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Delivery"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
         };
     };
     scoreRun: {

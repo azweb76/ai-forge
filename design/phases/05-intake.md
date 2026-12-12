@@ -46,3 +46,17 @@ The delivery payload is untrusted. The fields an automation's filter matched, an
 - The same delivery id posted twice creates one run and two `webhook_deliveries` rows, with the second marked as a duplicate.
 - A cron due in UTC creates a run without an external caller.
 - A signature webhook with the wrong secret returns 401 and writes no run.
+
+## Built
+
+Choices the build made where this page is silent:
+
+- **Scheduler.** It runs inside `forge serve` every 15 seconds and calls `createRun` through the server's own router with a service credential made fresh for each process, so it needs no TLS trust in its own certificate. Only operations that declare `serviceCredential` accept it. A schedule fires once per UTC minute. `@every` counts from the first tick that sees the schedule. An operator may start an automation by hand (`createRun` with `automation`); only the scheduler names a `schedule`.
+- **Targets.** An omitted worker, or the foreman, walks the blueprint from `start`. Another worker runs one `solo` session and the run ends with its result. A `stage` target enters that stage, opening the scopes above it. The automation's overrides apply to sessions on its target worker.
+- **Packets.** The automation body goes in `instructions.automation` on every session of the run. The delivery's provider, event, title, URL, matched filter values and body (cut at 64 KiB) go in `materials.delivery`.
+- **Secrets.** For a delivery, every session's secrets are cut to the target worker's resolved list, including its harness auth secret. `x-forge.untrustedIntake` gives `networkPolicy: {}` up to the first visit that does work.
+- **Deliveries.** Bodies are JSON only (415 otherwise). Each matching, enabled automation opens its own run. A duplicate gets its own row, marked `duplicate`, that points at the first delivery's runs. A delivery to a disabled factory or webhook, or that only a disabled automation matches, is checked, recorded as `disabled`, and opens nothing. A wrong credential writes no row. GitHub's `ping` is answered and not recorded. Other GitHub events are recorded as `unsupported`.
+- **Filters.** GitHub keys: `repos`, `labels`, `authors`, `assignees`, `states`, `skip_bots`, `keywords`, `mentioned`, compared without case. Webhook keys: `webhook`, and `payload` with dotted paths. Other documented keys do not match yet, and the delivery's detail says why.
+- **Signatures.** `github`, `sentry`, `stripe`, `standard-webhooks`, and `pagerduty`. `vercel` and other schemes answer 401 and log the setup error.
+- **Ingress.** The intake routes keep the `Host` check. The ingress address is `FORGE_API`.
+- **API.** `listDeliveries` and `getDelivery` back the console's Deliveries pages. `RunSummary` and `Run` carry `automation` and `trigger`.

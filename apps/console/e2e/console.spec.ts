@@ -2,8 +2,10 @@
 // stage runs, answers the gate so the run advances, saves a worker prompt, keeps an editor's
 // newer version (412), shows an invalid blueprint's diagnostics, refuses a cross-site form post,
 // and lists the runner that registered. See design/phases/04-console.md. Phase 4b: a second
-// factory opens at /console/f/payments/runs and the header switches back to default.
+// factory opens at /console/f/payments/runs and the header switches back to default. Phase 5: a
+// signed Sentry delivery shows on Deliveries with its matched automation and the run it opened.
 import { expect, test, type Page } from "@playwright/test";
+import { createHmac } from "node:crypto";
 import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
@@ -223,6 +225,43 @@ test("a second factory opens from its URL, and the switcher moves to default", a
   await expect(list.getByRole("link", { name: "payments" })).toBeVisible();
   await expect(list.getByRole("link", { name: "default" })).toBeVisible();
   await cancel(run.body.id);
+});
+
+test("a signed Sentry delivery shows its matched automation and its run", async ({ page }) => {
+  const body = JSON.stringify({ action: "created", data: { issue: { title: "TypeError in sync" } } });
+  const sig = createHmac("sha256", "sentry-e2e").update(body).digest("hex");
+  const resp = await fetch(`${e2eState().api}/factories/default/webhooks/sentry`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Sentry-Hook-Resource": "issue",
+      "Sentry-Hook-Timestamp": String(Math.floor(Date.now() / 1000)),
+      "Sentry-Hook-Signature": sig,
+      "Request-ID": "e2e-sentry-1",
+    },
+    body,
+  });
+  expect(resp.status).toBe(202);
+  const out = (await resp.json()) as { id: string; status: string; runs: string[] };
+  expect(out.status).toBe("dispatched");
+  const runId = out.runs[0];
+
+  await page.goto("/console/f/default/deliveries");
+  await page.getByLabel("Operator token").fill(e2eState().token);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Deliveries", exact: true })).toBeVisible();
+  const row = page.getByRole("table", { name: "Deliveries" }).getByRole("row").filter({ hasText: out.id });
+  await expect(row).toContainText("webhook sentry");
+  await expect(row).toContainText("dispatched");
+  await row.getByRole("link", { name: out.id }).click();
+  await expect(page.getByRole("heading", { name: /Delivery/ })).toBeVisible();
+  const matches = page.getByRole("table", { name: "Automations" });
+  await expect(matches.getByRole("row").filter({ hasText: "sentry-error" })).toContainText("matched");
+  await page.getByTestId("delivery-runs").getByRole("link", { name: runId }).click();
+  await expect(page.getByTestId("run-trigger")).toContainText("sentry-error");
+  await expect(page.getByTestId("run-trigger")).toContainText("webhook sentry");
+  const r = await api(`/factories/default/runs/${runId}/cancel`, { method: "POST" });
+  expect(r.status).toBe(200);
 });
 
 async function cancel(id: string) {

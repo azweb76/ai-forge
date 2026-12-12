@@ -6,7 +6,10 @@
 use crate::api_doc::{self, Operation};
 use crate::console::{self, Console};
 use crate::db::{Db, OperatorToken};
-use crate::{api_factories, api_factory, api_runs, factories, git, inspect, runs, schemas, tokens, validate};
+use crate::{
+    api_factories, api_factory, api_intake, api_runs, factories, git, inspect, runs, scheduler, schemas, tokens,
+    validate,
+};
 use anyhow::{Context, bail};
 use axum::Router;
 use axum::body::Body;
@@ -250,6 +253,9 @@ pub enum Caller {
         hash: String,
         endpoints: Vec<(String, String, String)>,
     },
+    /// Forge's own service credential: the scheduler. It reaches every factory, and only the
+    /// operations that declare `serviceCredential`.
+    Service,
 }
 
 impl Caller {
@@ -264,6 +270,7 @@ impl Caller {
             Caller::Operator {
                 factories: Some(list), ..
             } => list.iter().any(|f| f == factory),
+            Caller::Service => true,
             Caller::Runner { .. } => false,
         }
     }
@@ -296,6 +303,11 @@ pub struct AppState {
     console: Console,
     /// Held while a spec file is validated and written, so two writes do not interleave.
     factory_write: Mutex<()>,
+    /// The service credential, made fresh for each process. Only the scheduler holds it.
+    service_token: String,
+    service_hash: String,
+    /// What the scheduler has fired.
+    pub(crate) scheduler: Mutex<scheduler::Timers>,
 }
 
 impl AppState {
@@ -307,6 +319,7 @@ impl AppState {
         let mut doc = api_doc::document().clone();
         doc["servers"] = json!([{ "url": config.api, "description": "This server (FORGE_API)." }]);
         let operator_tokens = db.active_operator_tokens()?;
+        let service_token = tokens::service();
         Ok(Arc::new(AppState {
             hosts: config.allowed_hosts(),
             origins: config.allowed_origins(),
@@ -319,6 +332,9 @@ impl AppState {
             clock_offset_ms: AtomicI64::new(0),
             console: opts.console,
             factory_write: Mutex::new(()),
+            service_hash: tokens::hash(&service_token),
+            service_token,
+            scheduler: Mutex::new(scheduler::Timers::default()),
         }))
     }
 
@@ -343,6 +359,20 @@ impl AppState {
         let list = db.active_operator_tokens()?;
         *self.operator_tokens.write().unwrap_or_else(|e| e.into_inner()) = list;
         Ok(())
+    }
+
+    /// The bearer token the scheduler calls `createRun` with.
+    pub fn service_token(&self) -> &str {
+        &self.service_token
+    }
+
+    fn service_token_ok(&self, token: &str) -> bool {
+        tokens::hashes_equal(&self.service_hash, &tokens::hash(token))
+    }
+
+    /// Reads a secret from `forge serve`'s environment.
+    pub fn secret(&self, name: &str) -> Option<String> {
+        (self.secrets)(name)
     }
 
     /// One spec-file write at a time.
@@ -464,6 +494,12 @@ pub fn handlers() -> BTreeMap<&'static str, Handler> {
     m.insert("revokeOperatorToken", |s, r| {
         Box::pin(api_factories::revoke_operator_token(s, r))
     });
+    m.insert("ingestWebhook", |s, r| Box::pin(api_intake::ingest_webhook(s, r)));
+    m.insert("ingestProviderEvent", |s, r| {
+        Box::pin(api_intake::ingest_provider_event(s, r))
+    });
+    m.insert("listDeliveries", |s, r| Box::pin(api_intake::list_deliveries(s, r)));
+    m.insert("getDelivery", |s, r| Box::pin(api_intake::get_delivery(s, r)));
     m
 }
 
@@ -551,6 +587,8 @@ async fn dispatch(state: Arc<AppState>, op: &'static Operation, mut req: Request
         let operator_route = op.accepts("operatorToken") || op.accepts("adminToken") || handler.is_none();
         let caller = if let Some(c) = operator_route.then(|| state.operator_token_ok(&token)).flatten() {
             Some(c)
+        } else if op.accepts("serviceCredential") && handler.is_some() && state.service_token_ok(&token) {
+            Some(Caller::Service)
         } else if op.accepts("runnerToken") && handler.is_some() {
             let hash = tokens::hash(&token);
             let endpoints = state.db().runner_endpoints_for(&hash).unwrap_or_default();
@@ -997,6 +1035,16 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
                 Err(e) => tracing::error!("tick task: {e}"),
                 Ok(Ok(())) => {}
             }
+        }
+    });
+    // The scheduler: schedule triggers fire through createRun with the service credential.
+    let sched = Arc::downgrade(&state);
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(scheduler::INTERVAL);
+        loop {
+            every.tick().await;
+            let Some(s) = sched.upgrade() else { break };
+            scheduler::tick(&s).await;
         }
     });
     let app = app(state);

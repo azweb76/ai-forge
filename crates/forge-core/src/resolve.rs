@@ -205,6 +205,75 @@ pub fn resolve(factory: &Value, worker: &str, front: &Value) -> Result<Resolved,
     })
 }
 
+/// Layers an automation's per-run overrides (spec §5.4) over its target worker: `workerDefaults`,
+/// then the worker, then the automation. A `model` replaces the harness; a sparse `harness` is
+/// applied over the worker's agent; `runner` replaces; `secrets` and `mcpServers` replace; the
+/// automation's `requiredRepos` are added to the worker's.
+pub fn apply_automation(factory: &Value, mut r: Resolved, auto: &Value) -> Result<Resolved, String> {
+    let empty = Map::new();
+    let auto = auto.as_object().unwrap_or(&empty);
+    if let Some(m) = non_empty(auto.get("model")) {
+        r.agent = Agent::Model(m);
+    } else if let Some(h) = auto.get("harness").and_then(Value::as_object) {
+        let mut p = match &r.agent {
+            Agent::Model(m) => Partial {
+                model: m.clone(),
+                ..Partial::default()
+            },
+            Agent::Harness(h) => Partial {
+                kind: Some(h.kind.clone()),
+                model: h.model.clone(),
+                reasoning_level: h.reasoning_level.clone(),
+                auth: h.auth.clone(),
+            },
+        };
+        apply_harness(&mut p, h);
+        r.agent = Agent::Harness(Harness {
+            kind: p.kind.ok_or_else(|| {
+                format!(
+                    "the automation for worker `{}` sets a harness but no harness type resolves",
+                    r.worker
+                )
+            })?,
+            model: p.model,
+            reasoning_level: p.reasoning_level,
+            auth: p.auth,
+        });
+    }
+    if let Some(runner) = non_empty(auto.get("runner")) {
+        r.runner = Some(runner);
+    }
+    if let Some(list) = auto.get("secrets").and_then(Value::as_array) {
+        r.secrets = list.iter().filter_map(Value::as_str).map(str::to_string).collect();
+    }
+    if let Agent::Harness(Harness { auth: Some(auth), .. }) = &r.agent
+        && auth.get("source").and_then(Value::as_str) == Some("secret")
+        && let Some(name) = auth.get("secretName").and_then(Value::as_str)
+        && !r.secrets.iter().any(|s| s == name)
+    {
+        r.secrets.push(name.to_string());
+    }
+    let allowlist: Vec<&str> = factory
+        .get("secrets")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    r.secrets.retain(|s| allowlist.contains(&s.as_str()));
+    let mut seen = std::collections::HashSet::new();
+    r.secrets.retain(|s| seen.insert(s.clone()));
+    if let Some(m) = auto.get("mcpServers").and_then(Value::as_object) {
+        r.mcp_servers = m.clone();
+    }
+    if let Some(list) = auto.get("requiredRepos").and_then(Value::as_array) {
+        for repo in list {
+            if !r.required_repos.contains(repo) {
+                r.required_repos.push(repo.clone());
+            }
+        }
+    }
+    Ok(r)
+}
+
 /// Substitutes `{model}`, `{reasoningLevel}`, `{packet}`, `{result}` and `{workspace}` in each
 /// argv element. Paths are relative to the session workspace, which is the agent's working
 /// directory. An unset reasoning level becomes an empty string.
@@ -321,6 +390,30 @@ mod tests {
         assert_eq!(r.network_policy, Some(json!({})));
         let r = resolve(&f, "w", &json!({ "networkPolicy": null })).unwrap();
         assert_eq!(r.network_policy, Some(json!({ "allowedHosts": ["root.example"] })));
+    }
+
+    #[test]
+    fn automation_layers_over_the_worker() {
+        let f = factory(json!({ "harness": { "type": "claude-code", "model": "big" }, "secrets": ["A"] }));
+        let w = resolve(&f, "w", &json!({ "runner": "linux" })).unwrap();
+        let r = apply_automation(
+            &f,
+            w.clone(),
+            &json!({ "harness": { "reasoningLevel": "high" }, "secrets": ["B", "NOPE"], "requiredRepos": [{ "owner": "o", "name": "n" }] }),
+        )
+        .unwrap();
+        let Agent::Harness(h) = &r.agent else { panic!() };
+        assert_eq!(
+            (h.kind.as_str(), h.model.as_str(), h.reasoning_level.as_deref()),
+            ("claude-code", "big", Some("high"))
+        );
+        assert_eq!(r.secrets, vec!["B"]);
+        assert_eq!(r.runner.as_deref(), Some("linux"));
+        assert_eq!(r.required_repos.len(), 1);
+        let r = apply_automation(&f, w.clone(), &json!({ "model": "m", "runner": "mac" })).unwrap();
+        assert_eq!(r.agent, Agent::Model("m".into()));
+        assert_eq!(r.runner.as_deref(), Some("mac"));
+        assert_eq!(apply_automation(&f, w.clone(), &json!({})).unwrap(), w);
     }
 
     #[test]

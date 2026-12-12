@@ -74,6 +74,7 @@ export default async function setup() {
       FORGE_EXECUTORS: JSON.stringify({ "claude-code": ["/bin/sh", script] }),
       GITHUB_TOKEN: "ghp_e2e",
       ANTHROPIC_API_KEY: "sk-e2e",
+      SENTRY_WEBHOOK_SECRET: "sentry-e2e",
       FORGE_API: "",
     },
     stdio: ["ignore", "inherit", "pipe"],

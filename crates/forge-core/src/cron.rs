@@ -25,6 +25,56 @@ pub enum Schedule {
     Every(Duration),
 }
 
+impl Schedule {
+    /// Whether a five-field schedule fires in the UTC minute that starts at `unix_minute * 60`
+    /// seconds. Always false for `@every`, which the scheduler times itself.
+    pub fn fires_at(&self, unix_minute: i64) -> bool {
+        let Schedule::Fields {
+            minute,
+            hour,
+            day_of_month,
+            month,
+            day_of_week,
+            dom_any,
+            dow_any,
+        } = self
+        else {
+            return false;
+        };
+        let days = unix_minute.div_euclid(24 * 60);
+        let in_day = unix_minute.rem_euclid(24 * 60);
+        let (_, m, d) = civil_from_days(days);
+        let weekday = (days + 4).rem_euclid(7); // 1970-01-01 was a Thursday.
+        let has = |bits: u64, v: i64| bits & (1u64 << v) != 0;
+        if !has(*minute, in_day % 60) || !has(*hour, in_day / 60) || !has(*month, m) {
+            return false;
+        }
+        let dom = has(*day_of_month, d);
+        let dow = has(*day_of_week, weekday);
+        // Standard cron: when both day fields are restricted, either may match.
+        match (dom_any, dow_any) {
+            (true, true) => true,
+            (false, true) => dom,
+            (true, false) => dow,
+            (false, false) => dom || dow,
+        }
+    }
+}
+
+/// Days since 1970-01-01 to (year, month 1-12, day 1-31), proleptic Gregorian.
+pub fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    (y, m, d)
+}
+
 const MONTHS: [&str; 12] = [
     "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
 ];
@@ -243,5 +293,34 @@ mod tests {
             parse("@every 1h30m").unwrap(),
             Schedule::Every(Duration::from_secs(5400))
         );
+    }
+}
+
+#[cfg(test)]
+mod fire_tests {
+    use super::*;
+
+    // 2026-12-12T09:30Z is a Saturday.
+    const SAT_0930: i64 = 1_797_067_800 / 60;
+
+    #[test]
+    fn civil_dates() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(SAT_0930 / 1440), (2026, 12, 12));
+        assert_eq!(civil_from_days(-1), (1969, 12, 31));
+    }
+
+    #[test]
+    fn fields_fire_in_utc() {
+        assert!(parse("30 9 * * *").unwrap().fires_at(SAT_0930));
+        assert!(!parse("31 9 * * *").unwrap().fires_at(SAT_0930));
+        assert!(parse("*/15 9 * * SAT").unwrap().fires_at(SAT_0930));
+        assert!(!parse("30 9 * * MON-FRI").unwrap().fires_at(SAT_0930));
+        // Both day fields restricted: either matches.
+        assert!(parse("30 9 1 * 6").unwrap().fires_at(SAT_0930));
+        assert!(parse("30 9 12 DEC *").unwrap().fires_at(SAT_0930));
+        assert!(!parse("@hourly").unwrap().fires_at(SAT_0930));
+        assert!(parse("@hourly").unwrap().fires_at(SAT_0930 + 30));
+        assert!(!parse("@every 1m").unwrap().fires_at(SAT_0930));
     }
 }

@@ -85,6 +85,8 @@ Operator operations take the factory in the path, `/factories/{factory}/...`. Ru
 | `revokeOperatorToken` | `DELETE /operator-tokens/{tokenId}` | 4b |
 | `ingestWebhook` | `POST /factories/{factory}/webhooks/{name}` | 5 |
 | `ingestProviderEvent` | `POST /factories/{factory}/providers/{provider}/events` | 5 |
+| `listDeliveries` | `GET /factories/{factory}/deliveries` | 5 |
+| `getDelivery` | `GET /factories/{factory}/deliveries/{deliveryId}` | 5 |
 | `scoreRun` | `POST /factories/{factory}/runs/{runId}/scores` | 6 |
 | `createBenchmarkTrial` | `POST /factories/{factory}/benchmarks/{suite}/trials` | 7 |
 | `listReadySessions` | `GET /sessions/ready` | 9 |
@@ -97,7 +99,7 @@ SQLite is the runtime record. The Open Factory Spec stays the files in the repo.
 | Table | Contents | Phase |
 | --- | --- | --- |
 | `factories` | Factory id, display name, source directory, enabled flag, created, updated and removed times | 4b |
-| `runs` | Factory id, intent, factory revision, status, budget counters, timestamps | 2 |
+| `runs` | Factory id, intent, factory revision, status, budget counters, timestamps, and from phase 5 the automation and delivery or schedule that started it | 2 |
 | `factory_snapshots` | Factory id, content hash, and the parsed tree a run was created from | 2 |
 | `stage_visits` | Stage, worker, runner, packet, outputs, routing decision, attempt count | 2 |
 | `gates` | Visit, gate name, the person's answer, who answered, when | 2 |
@@ -107,7 +109,7 @@ SQLite is the runtime record. The Open Factory Spec stays the files in the repo.
 | `runner_tokens` | Token hash, token env name, created and revoked times | 4b |
 | `runner_token_endpoints` | Token, factory id, runner name. A per-endpoint token has one row; a shared token has one per endpoint | 4b |
 | `executors` | Agent argv per factory and harness type, plus `default` for the `model` shorthand. A null factory id is the forge-wide default for that harness | 2 |
-| `webhook_deliveries` | Factory id, webhook or provider name, delivery id, duplicate flag, run id | 5 |
+| `webhook_deliveries` | Factory id, webhook or provider name, event, sender's delivery id, duplicate flag, status, each automation's filter result, run ids | 5 |
 | `scores` | Scorer name, label, numeric score, visit or run id | 6 |
 | `benchmark_trials` | Factory id, suite, task slug, configuration, run id, pinned SHAs, factory revision, executor argv, image digest, correctness result | 7 |
 

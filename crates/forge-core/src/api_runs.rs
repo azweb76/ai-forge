@@ -42,6 +42,18 @@ pub(crate) fn json_ok(v: Value) -> Response {
 /// send only `application/x-www-form-urlencoded`, `multipart/form-data` or `text/plain`, so this
 /// refuses a forged form post even from a browser that sends no `Origin`.
 pub(crate) async fn body<T: DeserializeOwned>(req: Request) -> Result<T, Response> {
+    let bytes = body_bytes(req).await?;
+    serde_json::from_slice(&bytes).map_err(|e| {
+        problem(
+            StatusCode::BAD_REQUEST,
+            format!("the body does not match the schema: {e}"),
+            json!({}),
+        )
+    })
+}
+
+/// The raw body of a request that says it is JSON (415 otherwise), up to 1 MiB.
+pub(crate) async fn body_bytes(req: Request) -> Result<axum::body::Bytes, Response> {
     let json = req
         .headers()
         .get(header::CONTENT_TYPE)
@@ -56,17 +68,10 @@ pub(crate) async fn body<T: DeserializeOwned>(req: Request) -> Result<T, Respons
             json!({}),
         ));
     }
-    let bytes = axum::body::to_bytes(req.into_body(), MAX_BODY).await.map_err(|_| {
+    axum::body::to_bytes(req.into_body(), MAX_BODY).await.map_err(|_| {
         problem(
             StatusCode::BAD_REQUEST,
             "the body is too large or unreadable",
-            json!({}),
-        )
-    })?;
-    serde_json::from_slice(&bytes).map_err(|e| {
-        problem(
-            StatusCode::BAD_REQUEST,
-            format!("the body does not match the schema: {e}"),
             json!({}),
         )
     })
@@ -175,6 +180,7 @@ pub async fn create_run(state: Arc<AppState>, req: Request) -> Response {
             json!({}),
         );
     }
+    let service = matches!(caller(&req), Caller::Service);
     let request: runs::CreateRun = match body(req).await {
         Ok(b) => b,
         Err(r) => return r,
@@ -197,8 +203,12 @@ pub async fn create_run(state: Arc<AppState>, req: Request) -> Response {
             );
         }
     };
+    let origin = match crate::api_intake::create_run_origin(&checked, &request, service) {
+        Ok(o) => o,
+        Err(r) => return r,
+    };
     let result = tx(&state, move |tx, env| {
-        let id = runs::create_run(tx, env, &ctx.id, &checked, &request)?;
+        let id = runs::create_run(tx, env, &ctx.id, &checked, &request, origin)?;
         let view = runs::run_view(tx, &id, env.now)?;
         Ok((id, view))
     })
@@ -257,7 +267,7 @@ pub async fn answer_gate(state: Arc<AppState>, req: Request) -> Response {
     let factory = factory_ctx(&req).id;
     let who = match caller(&req) {
         Caller::Operator { hash, .. } => format!("operator:{}", &hash[..8]),
-        Caller::Runner { .. } => return forbidden("runner tokens cannot answer gates"),
+        Caller::Runner { .. } | Caller::Service => return forbidden("only an operator answers gates"),
     };
     let Answer { answer } = match body(req).await {
         Ok(b) => b,
@@ -541,7 +551,7 @@ type Endpoints = Vec<(String, String)>;
 fn runner_names(req: &Request) -> Result<(String, Endpoints), Response> {
     match caller(req) {
         Caller::Runner { hash, endpoints } => Ok((hash, endpoints.into_iter().map(|(f, n, _)| (f, n)).collect())),
-        Caller::Operator { .. } => Err(forbidden("this operation takes a runner token")),
+        Caller::Operator { .. } | Caller::Service => Err(forbidden("this operation takes a runner token")),
     }
 }
 

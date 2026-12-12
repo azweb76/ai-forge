@@ -76,6 +76,84 @@ pub struct CreateRun {
     pub intent: String,
     #[serde(default)]
     pub repositories: Vec<RepositoryRef>,
+    /// `automations/<name>/automation.md` to start the run from.
+    #[serde(default)]
+    pub automation: Option<String>,
+    /// For the scheduler: the schedule trigger that fired.
+    #[serde(default)]
+    pub schedule: Option<String>,
+}
+
+/// Where a run came from, when an automation started it. Stored with the run, so a later edit
+/// to the automation does not change a run in progress.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Origin {
+    pub automation: String,
+    /// `schedule`, `provider`, `webhook` or `manual`.
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook: Option<String>,
+    /// The `webhook_deliveries` row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<String>,
+    /// The automation's prompt, the Markdown body of `automation.md`.
+    #[serde(default)]
+    pub prompt: String,
+    /// The automation's frontmatter, for its target and per-run overrides.
+    #[serde(default)]
+    pub front: Value,
+    /// What the delivery said, for `materials.delivery`. Untrusted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materials: Option<Value>,
+    /// Set by `create_run`: the worker an automation targets (none for a stage target).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<String>,
+    /// Set by `create_run`: for a delivery, the target worker's secrets. No session gets others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_cap: Option<Vec<String>>,
+}
+
+impl Origin {
+    /// Whether an outside payload started the run.
+    pub fn external(&self) -> bool {
+        matches!(self.kind.as_str(), "provider" | "webhook")
+    }
+
+    pub fn stage(&self) -> Option<&str> {
+        self.front.get("stage").and_then(Value::as_str)
+    }
+
+    /// `x-forge.untrustedIntake: true` forces `networkPolicy: {}` for the first stage.
+    pub fn untrusted_intake(&self) -> bool {
+        self.front
+            .pointer("/x-forge/untrustedIntake")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    /// The `trigger` field of the `Run` view.
+    pub fn view(&self) -> Value {
+        let mut m = Map::new();
+        m.insert("automation".into(), json!(self.automation));
+        m.insert("kind".into(), json!(self.kind));
+        put(&mut m, "provider", self.provider.clone());
+        put(&mut m, "event", self.event.clone());
+        put(&mut m, "schedule", self.schedule.clone());
+        put(&mut m, "webhook", self.webhook.clone());
+        put(&mut m, "delivery", self.delivery.clone());
+        if let Some(st) = self.stage() {
+            m.insert("stage".into(), json!(st));
+        }
+        put(&mut m, "worker", self.worker.clone());
+        Value::Object(m)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -209,6 +287,7 @@ struct RunRow {
     stage_visits: i64,
     max_stage_visits: i64,
     max_attempts: i64,
+    origin: Option<Origin>,
 }
 
 struct Ctx {
@@ -281,11 +360,12 @@ fn load_ctx(tx: &Transaction, run_id: &str) -> R<Ctx> {
     let (run, tree): (RunRow, String) = tx
         .query_row(
             "SELECT r.id, r.intent, r.status, r.repositories, r.stage_visits, r.max_stage_visits,
-                    r.max_attempts_per_visit, s.tree, ifnull(r.factory_id, '')
+                    r.max_attempts_per_visit, s.tree, ifnull(r.factory_id, ''), r.origin
              FROM runs r JOIN factory_snapshots s ON s.id = r.snapshot_id WHERE r.id = ?1",
             [run_id],
             |r| {
                 let repos: String = r.get(3)?;
+                let origin: Option<String> = r.get(9)?;
                 Ok((
                     RunRow {
                         id: r.get(0)?,
@@ -296,6 +376,7 @@ fn load_ctx(tx: &Transaction, run_id: &str) -> R<Ctx> {
                         stage_visits: r.get(4)?,
                         max_stage_visits: r.get(5)?,
                         max_attempts: r.get(6)?,
+                        origin: origin.and_then(|o| serde_json::from_str(&o).ok()),
                     },
                     r.get(7)?,
                 ))
@@ -333,22 +414,39 @@ impl Ctx {
     }
 
     fn resolve(&self, worker: &str) -> Result<Resolved, String> {
-        let front = self
-            .snap
-            .workers
-            .get(worker)
-            .map(|w| w.front.clone())
-            .ok_or_else(|| format!("worker `{worker}` is not in the run's snapshot"))?;
-        resolve::resolve(&self.snap.factory, worker, &front)
+        resolve_in(&self.snap, self.run.origin.as_ref(), worker)
     }
 
     /// The edges a visit's decision chooses among.
     fn edges(&self, visit: &VisitRow) -> R<Vec<Edge>> {
+        if visit.mode == "solo" {
+            return Ok(Vec::new());
+        }
         if visit.mode == "start" {
             return Ok(self.bp.scopes[visit.scope].start.clone());
         }
         Ok(self.stage(&visit.stage)?.to.clone())
     }
+}
+
+/// Resolves `worker` for a run: its inheritance, then, for the worker an automation targets, the
+/// automation's overrides, then the cap on secrets a delivery's run may hold.
+fn resolve_in(snap: &Snapshot, origin: Option<&Origin>, worker: &str) -> Result<Resolved, String> {
+    let front = snap
+        .workers
+        .get(worker)
+        .map(|w| w.front.clone())
+        .ok_or_else(|| format!("worker `{worker}` is not in the run's snapshot"))?;
+    let mut r = resolve::resolve(&snap.factory, worker, &front)?;
+    if let Some(o) = origin {
+        if o.worker.as_deref() == Some(worker) {
+            r = resolve::apply_automation(&snap.factory, r, &o.front)?;
+        }
+        if let Some(cap) = &o.secret_cap {
+            r.secrets.retain(|s| cap.contains(s));
+        }
+    }
+    Ok(r)
 }
 
 // ---- create --------------------------------------------------------------------------------
@@ -493,7 +591,14 @@ fn repositories(
 }
 
 /// Validates the factory, stores the snapshot and the run, and queues the first session.
-pub fn create_run(tx: &Transaction, env: &Env, factory: &str, checked: &Checked, req: &CreateRun) -> R<String> {
+pub fn create_run(
+    tx: &Transaction,
+    env: &Env,
+    factory: &str,
+    checked: &Checked,
+    req: &CreateRun,
+    origin: Option<Origin>,
+) -> R<String> {
     if req.intent.trim().is_empty() {
         return Err(EngineError::BadRequest("intent must not be empty".into()));
     }
@@ -529,8 +634,48 @@ pub fn create_run(tx: &Transaction, env: &Env, factory: &str, checked: &Checked,
     })?;
     let executors = load_executors(tx, factory)?;
     let mut diags = Vec::new();
+    // An automation's target: a stage, or a worker (the foreman when it names none).
+    let mut origin = origin;
+    let mut solo: Option<String> = None;
+    if let Some(o) = origin.as_mut() {
+        let file = format!("automations/{}/automation.md", o.automation);
+        if let Some(stage) = o.stage().map(str::to_string) {
+            if bp.stage(&stage).is_none() {
+                diags.push(diagnostic(
+                    "automation-target",
+                    &file,
+                    "/stage",
+                    format!("stage `{stage}` is not in the blueprint"),
+                ));
+            }
+            o.worker = None;
+        } else {
+            let root = bp.scopes[0].worker.clone();
+            let w = o
+                .front
+                .get("worker")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or(root.clone());
+            if !snap.workers.contains_key(&w) {
+                diags.push(diagnostic(
+                    "automation-target",
+                    &file,
+                    "/worker",
+                    format!("worker `{w}` is not in workers/"),
+                ));
+            } else if w != root {
+                solo = Some(w.clone());
+            }
+            o.worker = Some(w);
+        }
+    }
     let mut workers: Vec<&str> = bp.scopes.iter().map(|s| s.worker.as_str()).collect();
     workers.extend(bp.stages.iter().map(|s| s.worker.as_str()));
+    if let Some(w) = &solo {
+        // A worker target runs that worker alone.
+        workers = vec![w.as_str()];
+    }
     let mut seen = Vec::new();
     let mut required = Vec::new();
     for w in workers {
@@ -539,8 +684,7 @@ pub fn create_run(tx: &Transaction, env: &Env, factory: &str, checked: &Checked,
         }
         seen.push(w);
         let file = format!("workers/{w}/worker.md");
-        let front = snap.workers.get(w).map(|x| x.front.clone()).unwrap_or(Value::Null);
-        match resolve::resolve(&snap.factory, w, &front) {
+        match resolve_in(&snap, origin.as_ref(), w) {
             Ok(r) => {
                 if !executors.contains_key(r.executor()) {
                     diags.push(diagnostic(
@@ -575,6 +719,18 @@ pub fn create_run(tx: &Transaction, env: &Env, factory: &str, checked: &Checked,
     if !diags.is_empty() {
         return Err(EngineError::Unprocessable("the run cannot start".into(), diags));
     }
+    // A run a delivery started holds only the secrets its target worker declares.
+    if let Some(o) = origin.as_mut().filter(|o| o.external()) {
+        let target = match o.stage() {
+            Some(st) => bp.stage(st).map(|s| s.worker.clone()),
+            None => o.worker.clone(),
+        };
+        let cap = target
+            .and_then(|w| resolve_in(&snap, Some(o), &w).ok())
+            .map(|r| r.secrets)
+            .unwrap_or_default();
+        o.secret_cap = Some(cap);
+    }
 
     let tree = snap.to_json();
     let hash = Snapshot::hash(&tree);
@@ -599,8 +755,8 @@ pub fn create_run(tx: &Transaction, env: &Env, factory: &str, checked: &Checked,
     let id = new_id("run");
     tx.execute(
         "INSERT INTO runs (id, snapshot_id, factory_root, intent, status, repositories, max_stage_visits,
-                           max_attempts_per_visit, max_wall_clock_minutes, created_at, updated_at, factory_id)
-         VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
+                           max_attempts_per_visit, max_wall_clock_minutes, created_at, updated_at, factory_id, origin)
+         VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11)",
         params![
             id,
             snapshot_id,
@@ -611,11 +767,19 @@ pub fn create_run(tx: &Transaction, env: &Env, factory: &str, checked: &Checked,
             max_attempts,
             max_minutes,
             env.now,
-            factory
+            factory,
+            origin
+                .as_ref()
+                .map(|o| serde_json::to_string(o).expect("origin serialises"))
         ],
     )?;
     let mut ctx = load_ctx(tx, &id)?;
-    enter_scope(tx, env, &mut ctx, 0)?;
+    let stage = origin.as_ref().and_then(|o| o.stage()).map(str::to_string);
+    match (stage, solo) {
+        (Some(stage), _) => enter_at(tx, env, &mut ctx, &stage)?,
+        (None, Some(worker)) => enter_solo(tx, env, &mut ctx, &worker)?,
+        (None, None) => enter_scope(tx, env, &mut ctx, 0)?,
+    }
     Ok(id)
 }
 
@@ -721,6 +885,47 @@ fn enter_scope(tx: &Transaction, env: &Env, ctx: &mut Ctx, scope: usize) -> R<()
         env.now,
     )?;
     queue_session(tx, env, ctx, &visit, "routing")
+}
+
+/// Starts a run at `name`, which may be nested and need not be reachable from `start`. Each
+/// enclosing stage gets a `scope` visit, as if the run had entered it.
+fn enter_at(tx: &Transaction, env: &Env, ctx: &mut Ctx, name: &str) -> R<()> {
+    let stage = ctx.stage(name)?.clone();
+    let mut owners = Vec::new();
+    let mut scope = stage.scope;
+    while let Some(owner) = ctx.bp.scopes[scope].owner {
+        owners.push(owner);
+        scope = ctx.bp.stages[owner].scope;
+    }
+    for owner in owners.into_iter().rev() {
+        let o = ctx.bp.stages[owner].clone();
+        let runner = ctx.resolve(&o.worker).ok().and_then(|r| r.runner);
+        insert_visit(
+            tx,
+            ctx,
+            o.scope,
+            &o.name,
+            &o.worker,
+            runner.as_deref(),
+            "scope",
+            "active",
+            env.now,
+        )?;
+    }
+    enter_stage(tx, env, ctx, stage.scope, name)
+}
+
+/// Starts a run that is one session of `worker`, for an automation that targets a worker other
+/// than the foreman. Its result ends the run.
+fn enter_solo(tx: &Transaction, env: &Env, ctx: &mut Ctx, worker: &str) -> R<()> {
+    ctx.run.stage_visits += 1;
+    tx.execute(
+        "UPDATE runs SET stage_visits = ?2, updated_at = ?3 WHERE id = ?1",
+        params![ctx.run.id, ctx.run.stage_visits, env.now],
+    )?;
+    let runner = ctx.resolve(worker).ok().and_then(|r| r.runner);
+    let visit = insert_visit(tx, ctx, 0, worker, worker, runner.as_deref(), "solo", "active", env.now)?;
+    queue_session(tx, env, ctx, &visit, "stage")
 }
 
 fn enter_stage(tx: &Transaction, env: &Env, ctx: &mut Ctx, scope: usize, name: &str) -> R<()> {
@@ -946,7 +1151,7 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
         EngineError::Unprocessable(msg.clone(), vec![diagnostic("executor-missing", "", "", msg)])
     })?;
     let argv = resolve::argv(template, &resolved);
-    let stage = if visit.mode == "start" {
+    let stage = if matches!(visit.mode.as_str(), "start" | "solo") {
         None
     } else {
         Some(ctx.stage(&visit.stage)?.clone())
@@ -984,6 +1189,11 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
         }
         let _ = s;
     }
+    if let Some(o) = &ctx.run.origin
+        && !o.prompt.trim().is_empty()
+    {
+        instructions.insert("automation".into(), Value::String(o.prompt.clone()));
+    }
     if let Some(i) = text("inputs") {
         instructions.insert("inputs".into(), Value::String(i));
     }
@@ -1016,6 +1226,9 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
 
     let mut materials = Map::new();
     materials.insert("intent".into(), Value::String(ctx.run.intent.clone()));
+    if let Some(d) = ctx.run.origin.as_ref().and_then(|o| o.materials.clone()) {
+        materials.insert("delivery".into(), d);
+    }
     if routing {
         materials.insert("earlierOutputs".into(), json!([]));
         if visit.mode != "start" {
@@ -1091,7 +1304,19 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
     }
     p.insert("secrets".into(), json!(resolved.secrets));
     p.insert("mcpServers".into(), Value::Object(resolved.mcp_servers.clone()));
-    if let Some(np) = &resolved.network_policy {
+    let mut network_policy = resolved.network_policy.clone();
+    if ctx.run.origin.as_ref().is_some_and(Origin::untrusted_intake) {
+        // The first stage that does work, and any routing before or after it, gets no network.
+        let first: Option<i64> = tx.query_row(
+            "SELECT MIN(seq) FROM stage_visits WHERE run_id = ?1 AND mode IN ('inline', 'child', 'solo')",
+            [&ctx.run.id],
+            |r| r.get(0),
+        )?;
+        if first.is_none_or(|f| visit.seq <= f) {
+            network_policy = Some(json!({}));
+        }
+    }
+    if let Some(np) = &network_policy {
         p.insert("networkPolicy".into(), np.clone());
     }
     p.insert("repositories".into(), ctx.run.repositories.clone());
@@ -1582,7 +1807,7 @@ pub fn submit_result(tx: &Transaction, env: &Env, session: &str, req: &SubmitRes
     let mut ctx = load_ctx(tx, &s.run_id)?;
     let visit = load_visit(tx, s.visit_id)?;
     let edges = ctx.edges(&visit)?;
-    let when_gates: Vec<String> = if visit.mode == "start" {
+    let when_gates: Vec<String> = if matches!(visit.mode.as_str(), "start" | "solo") {
         Vec::new()
     } else {
         ctx.stage(&visit.stage)?
@@ -1636,6 +1861,31 @@ pub fn submit_result(tx: &Transaction, env: &Env, session: &str, req: &SubmitRes
             follow(tx, env, &mut ctx, &visit, result.next.as_deref().unwrap_or("end"))?;
         }
         return Ok(accepted(&run_status(tx, &ctx.run.id)?));
+    }
+
+    if visit.mode == "solo" {
+        finish_session(tx, env, &s)?;
+        tx.execute(
+            "UPDATE stage_visits SET outputs = ?2, artifacts = ?3 WHERE id = ?1",
+            params![
+                visit.id,
+                result.outputs.clone().unwrap_or_default(),
+                json!(result.artifacts).to_string()
+            ],
+        )?;
+        if let Some(pr) = result
+            .pull_request
+            .as_deref()
+            .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        {
+            tx.execute(
+                "UPDATE runs SET pull_request = ?2 WHERE id = ?1",
+                params![ctx.run.id, pr],
+            )?;
+        }
+        set_visit_status(tx, visit.id, "done", env.now)?;
+        finish_run(tx, &ctx.run.id, "done", None, env.now)?;
+        return Ok(accepted("done"));
     }
 
     // A stage session.
@@ -1789,7 +2039,7 @@ fn summary(tx: &rusqlite::Connection, run: &str) -> R<Map<String, Value>> {
         .query_row(
             "SELECT id, status, reason, intent, stage_visits, pull_request, created_at, updated_at, finished_at,
                     (SELECT stage FROM stage_visits v WHERE v.run_id = runs.id AND v.mode != 'start'
-                     ORDER BY seq DESC LIMIT 1), ifnull(factory_id, '')
+                     ORDER BY seq DESC LIMIT 1), ifnull(factory_id, ''), origin
              FROM runs WHERE id = ?1",
             [run],
             |r| {
@@ -1805,6 +2055,13 @@ fn summary(tx: &rusqlite::Connection, run: &str) -> R<Map<String, Value>> {
                 m.insert("createdAt".into(), Value::String(time(r.get(6)?)));
                 m.insert("updatedAt".into(), Value::String(time(r.get(7)?)));
                 put(&mut m, "finishedAt", opt_time(r.get(8)?));
+                let origin: Option<Origin> = r
+                    .get::<_, Option<String>>(11)?
+                    .and_then(|o| serde_json::from_str(&o).ok());
+                put(&mut m, "automation", origin.as_ref().map(|o| o.automation.clone()));
+                if let Some(o) = origin {
+                    m.insert("trigger".into(), o.view());
+                }
                 Ok(m)
             },
         )

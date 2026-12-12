@@ -32,7 +32,7 @@ Phase 1 accepts the whole factory tree and enforces every cross-file invariant. 
 
 ## Running it
 
-Phases 1 to 4 and 4b are built. `forge serve` hosts one or more factory trees, validates and inspects them, opens runs, walks their blueprints, and stores every result. `forge agent` is a runner: it claims each session for its runner names, runs the executor on this machine (`--provider host`) or in a fresh container (`--provider docker`), and submits the result. `forge-runner` is the same runner as a binary of its own. The console at `/console/` shows runs, gates, logs and runners, and edits the factory tree. Operations from phase 5 on answer 501.
+Phases 1 to 5 and 4b are built. `forge serve` hosts one or more factory trees, validates and inspects them, opens runs, walks their blueprints, and stores every result. `forge agent` is a runner: it claims each session for its runner names, runs the executor on this machine (`--provider host`) or in a fresh container (`--provider docker`), and submits the result. `forge-runner` is the same runner as a binary of its own. Automations start runs on their own: `forge serve` fires cron schedules, and each factory takes signed deliveries at `/factories/{factory}/webhooks/{name}` and GitHub events at `/factories/{factory}/providers/github/events`. The console at `/console/` shows runs, gates, logs, deliveries and runners, and edits the factory tree. Operations from phase 6 on answer 501.
 
 You need Rust 1.88 or newer, Node 22 and pnpm 12, and Docker for the docker provider. `make` builds the console and the `forge` and `forge-runner` binaries, with the console embedded in `forge`, and `make check` runs everything CI runs except the browser test, which is `make e2e`.
 
@@ -145,6 +145,18 @@ One forge can host several factories. Each has an id, a directory and its own ru
 Operator routes live under `/factories/{factory}/...`, and the console under `/console/f/{factory}/`. Runner routes are not per factory. A runner endpoint is a runner name in one factory, so `linux` in `default` and `linux` in `payments` are two endpoints with their own tokens. To let one machine serve both, mark each endpoint shared (`forge runner token linux --factory payments --share`, which also issues that endpoint a new token) and issue a token for all of them with `forge runner token linux --shared`. The `forge serve` admin token sees every factory; `forge serve --rotate-admin-token` replaces it.
 
 Secrets reach the child as files in `$FORGE_SECRETS_DIR`, never as environment variables, and the server replaces their values with `[secret:NAME]` in stored logs and results.
+
+### Automations, webhooks and GitHub events
+
+An automation in `automations/<name>/automation.md` starts a run when one of its triggers fires. Its body is a prompt that every session of the run gets, beside the worker's and the stage's. Its target is the foreman (the default), another worker (a run of one session), or a blueprint stage.
+
+- `provider: schedule`, `event: cron_fired`: `forge serve` fires the cron in UTC. A tick missed while the server was down is not replayed.
+- `provider: webhook`, `event: received`, `filter.webhook: <name>`: the sender posts JSON to `FORGE_API/factories/{factory}/webhooks/<name>`, authenticated as `webhooks/<name>.yaml` says (`token`, `url-token`, or `signature` with `github`, `sentry`, `stripe`, `standard-webhooks` or `pagerduty`).
+- `provider: github`, `event: issue_labeled`: point a GitHub webhook (content type `application/json`) at `FORGE_API/factories/{factory}/providers/github/events`, with the secret in the variable that `x-forge.providers.github.secretName` in `factory.yaml` names.
+
+Each factory has its own URLs and secrets. A sender's delivery id is kept, so a redelivery opens no second run. The payload is untrusted: it reaches the agent as data in the packet's materials, and the run's sessions get only the secrets the target worker declares. Deliveries, with each automation's filter result and the runs they opened, are on the console's Deliveries page and at `GET /factories/{factory}/deliveries`.
+
+The webhook routes check the `Host` header like every other route, so a proxy or tunnel in front of `forge serve` must pass the `FORGE_API` host.
 
 ### Checks
 

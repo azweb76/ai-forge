@@ -1,0 +1,774 @@
+//! Phase 5 intake: who may send a delivery, what event it is, and whether an automation's
+//! filter matches it.
+//!
+//! A delivery is untrusted even after its signature checks out: a valid signature proves the
+//! sender, not the content (see `design/security.md`). Nothing here reads a delivery as an
+//! instruction. The parts an automation's filter matched, and the event's title and body, become
+//! the run's `materials.delivery`.
+
+use axum::http::HeaderMap;
+use base64::Engine;
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+/// How far a signed timestamp may be from the server's clock.
+pub const MAX_SKEW_SECONDS: i64 = 300;
+/// Longest text a delivery puts in a packet's materials.
+pub const MAX_MATERIAL: usize = 64 * 1024;
+/// Signature schemes `authMode: signature` accepts.
+pub const SIGNATURE_SCHEMES: [&str; 5] = ["github", "sentry", "standard-webhooks", "stripe", "pagerduty"];
+/// First-party providers `ingestProviderEvent` accepts.
+pub const EVENT_PROVIDERS: [&str; 1] = ["github"];
+
+// ---- HMAC ----------------------------------------------------------------------------------
+
+/// HMAC-SHA256 (RFC 2104).
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    const BLOCK: usize = 64;
+    let mut k = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        k[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Sha256::new();
+    inner.update(k.map(|b| b ^ 0x36));
+    inner.update(message);
+    let inner = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(k.map(|b| b ^ 0x5c));
+    outer.update(inner);
+    outer.finalize().into()
+}
+
+/// Compares without an early exit on content.
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim();
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+// ---- authentication ------------------------------------------------------------------------
+
+/// What came with a delivery.
+pub struct Incoming<'a> {
+    pub headers: &'a HeaderMap,
+    /// The raw query string, without `?`.
+    pub query: Option<&'a str>,
+    pub body: &'a [u8],
+    /// Unix seconds.
+    pub now: i64,
+}
+
+impl Incoming<'_> {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim)
+    }
+
+    fn fresh(&self, ts: &str) -> Result<(), String> {
+        let t: i64 = ts
+            .trim()
+            .parse()
+            .map_err(|_| "the signature timestamp is not a number".to_string())?;
+        if (self.now - t).abs() > MAX_SKEW_SECONDS {
+            return Err("the signature timestamp is more than five minutes from the server's clock".into());
+        }
+        Ok(())
+    }
+}
+
+/// Why a delivery was refused. The sender gets a 401 either way; the detail goes to the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// The credential is missing or wrong.
+    Credential(String),
+    /// The factory's own setup cannot check it (an unknown scheme, a missing secret).
+    Setup(String),
+}
+
+/// Checks a delivery for `webhooks/<name>.yaml` (`doc`) against the secret `secret`.
+pub fn check_webhook(doc: &Value, secret: Option<&str>, inc: &Incoming) -> Result<(), Refused> {
+    let secret_name = doc.get("secretName").and_then(Value::as_str).unwrap_or("");
+    let Some(secret) = secret.filter(|s| !s.is_empty()) else {
+        return Err(Refused::Setup(format!(
+            "the secret `{secret_name}` is not set in forge serve's environment"
+        )));
+    };
+    match doc.get("authMode").and_then(Value::as_str).unwrap_or("token") {
+        "token" => {
+            let given = inc
+                .header("authorization")
+                .and_then(|v| v.split_once(' '))
+                .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+                .map(|(_, t)| t.trim());
+            match given {
+                Some(t) if ct_eq(t.as_bytes(), secret.as_bytes()) => Ok(()),
+                Some(_) => Err(Refused::Credential("the bearer token is wrong".into())),
+                None => Err(Refused::Credential("the delivery has no bearer token".into())),
+            }
+        }
+        "url-token" => {
+            let given = inc.query.and_then(|q| {
+                q.split('&').find_map(|kv| {
+                    let (k, v) = kv.split_once('=')?;
+                    (k == "token").then(|| percent_decode(v))
+                })
+            });
+            match given {
+                Some(t) if ct_eq(t.as_bytes(), secret.as_bytes()) => Ok(()),
+                Some(_) => Err(Refused::Credential("the URL token is wrong".into())),
+                None => Err(Refused::Credential("the delivery URL has no token".into())),
+            }
+        }
+        "signature" => {
+            let scheme = doc.get("signatureScheme").and_then(Value::as_str).unwrap_or("");
+            check_signature(scheme, secret, inc)
+        }
+        other => Err(Refused::Setup(format!("authMode `{other}` is not supported"))),
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let decoded = (b[i] == b'%')
+            .then(|| b.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (b[i], decoded) {
+            (_, Some(v)) => {
+                out.push(v);
+                i += 3;
+            }
+            (b'+', None) => {
+                out.push(b' ');
+                i += 1;
+            }
+            (c, None) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Checks a signed delivery under `scheme`.
+pub fn check_signature(scheme: &str, secret: &str, inc: &Incoming) -> Result<(), Refused> {
+    let missing = |h: &str| Refused::Credential(format!("the delivery has no {h} header"));
+    let wrong = || Refused::Credential("the signature does not match".into());
+    let stale = |e: String| Refused::Credential(e);
+    let mac = |msg: &[u8]| hmac_sha256(secret.as_bytes(), msg);
+    match scheme {
+        "github" => {
+            let sig = inc
+                .header("x-hub-signature-256")
+                .ok_or_else(|| missing("X-Hub-Signature-256"))?;
+            let given = sig.strip_prefix("sha256=").and_then(unhex).ok_or_else(wrong)?;
+            ct_eq(&given, &mac(inc.body)).then_some(()).ok_or_else(wrong)
+        }
+        "sentry" => {
+            let sig = inc
+                .header("sentry-hook-signature")
+                .ok_or_else(|| missing("Sentry-Hook-Signature"))?;
+            let given = unhex(sig).ok_or_else(wrong)?;
+            if !ct_eq(&given, &mac(inc.body)) {
+                return Err(wrong());
+            }
+            match inc.header("sentry-hook-timestamp") {
+                Some(ts) => inc.fresh(ts).map_err(stale),
+                None => Ok(()),
+            }
+        }
+        "stripe" => {
+            let header = inc
+                .header("stripe-signature")
+                .ok_or_else(|| missing("Stripe-Signature"))?;
+            let mut t = None;
+            let mut sigs = Vec::new();
+            for part in header.split(',') {
+                match part.trim().split_once('=') {
+                    Some(("t", v)) => t = Some(v.to_string()),
+                    Some(("v1", v)) => sigs.extend(unhex(v)),
+                    _ => {}
+                }
+            }
+            let t = t.ok_or_else(wrong)?;
+            let mut msg = format!("{t}.").into_bytes();
+            msg.extend_from_slice(inc.body);
+            let want = mac(&msg);
+            if !sigs.iter().any(|s| ct_eq(s, &want)) {
+                return Err(wrong());
+            }
+            inc.fresh(&t).map_err(stale)
+        }
+        "standard-webhooks" => {
+            let id = inc.header("webhook-id").ok_or_else(|| missing("webhook-id"))?;
+            let ts = inc
+                .header("webhook-timestamp")
+                .ok_or_else(|| missing("webhook-timestamp"))?;
+            let header = inc
+                .header("webhook-signature")
+                .ok_or_else(|| missing("webhook-signature"))?;
+            let b64 = base64::engine::general_purpose::STANDARD;
+            let key = match secret.strip_prefix("whsec_") {
+                Some(k) => b64
+                    .decode(k)
+                    .map_err(|_| Refused::Setup("the whsec_ secret is not base64".into()))?,
+                None => secret.as_bytes().to_vec(),
+            };
+            let mut msg = format!("{id}.{ts}.").into_bytes();
+            msg.extend_from_slice(inc.body);
+            let want = hmac_sha256(&key, &msg);
+            let ok = header.split_whitespace().any(|s| {
+                s.strip_prefix("v1,")
+                    .and_then(|v| b64.decode(v).ok())
+                    .is_some_and(|v| ct_eq(&v, &want))
+            });
+            if !ok {
+                return Err(wrong());
+            }
+            inc.fresh(ts).map_err(stale)
+        }
+        "pagerduty" => {
+            let header = inc
+                .header("x-pagerduty-signature")
+                .ok_or_else(|| missing("X-PagerDuty-Signature"))?;
+            let want = mac(inc.body);
+            header
+                .split(',')
+                .filter_map(|s| s.trim().strip_prefix("v1=").and_then(unhex))
+                .any(|s| ct_eq(&s, &want))
+                .then_some(())
+                .ok_or_else(wrong)
+        }
+        other => Err(Refused::Setup(format!(
+            "signatureScheme `{other}` is not one Forge checks ({})",
+            SIGNATURE_SCHEMES.join(", ")
+        ))),
+    }
+}
+
+/// The idempotency key: the value of `header`, when the delivery carries it.
+pub fn delivery_id(headers: &HeaderMap, header: Option<&str>) -> Option<String> {
+    let v = headers.get(header?)?.to_str().ok()?.trim();
+    (!v.is_empty()).then(|| v.chars().take(200).collect())
+}
+
+// ---- events --------------------------------------------------------------------------------
+
+/// Maps a GitHub delivery to a Forge event name: `X-GitHub-Event` plus the payload's `action`.
+/// Events Forge does not dispatch yet keep GitHub's own names, as `issues.closed`.
+pub fn github_event(header: &str, payload: &Value) -> (String, bool) {
+    let action = payload.get("action").and_then(Value::as_str);
+    match (header, action) {
+        ("issues", Some("labeled")) => ("issue_labeled".into(), true),
+        (h, Some(a)) => (format!("{h}.{a}"), false),
+        (h, None) => (h.to_string(), false),
+    }
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    crate::runs::truncate(s, max)
+}
+
+/// What a delivery says, as filters and materials see it.
+pub struct Event<'a> {
+    pub provider: &'a str,
+    pub event: &'a str,
+    /// The webhook's name, for `provider: webhook`.
+    pub webhook: Option<&'a str>,
+    pub payload: &'a Value,
+}
+
+impl Event<'_> {
+    /// The event's title, where the provider has one.
+    pub fn title(&self) -> Option<String> {
+        let p = self.payload;
+        let paths: &[&str] = match self.provider {
+            "github" => &["/issue/title", "/pull_request/title"],
+            _ => &[
+                "/data/issue/title",
+                "/data/event/title",
+                "/data/error/title",
+                "/data/metric_alert/title",
+                "/title",
+                "/message",
+            ],
+        };
+        paths
+            .iter()
+            .find_map(|ptr| p.pointer(ptr).and_then(Value::as_str))
+            .map(|t| truncate(t, 1000))
+    }
+
+    /// The event's body: the issue text for GitHub; the payload itself for a custom webhook,
+    /// whose shape Forge does not know.
+    pub fn body(&self) -> String {
+        match self.provider {
+            "github" => self
+                .payload
+                .pointer("/issue/body")
+                .and_then(Value::as_str)
+                .map(|b| truncate(b, MAX_MATERIAL))
+                .unwrap_or_default(),
+            _ => truncate(
+                &serde_json::to_string_pretty(self.payload).unwrap_or_default(),
+                MAX_MATERIAL,
+            ),
+        }
+    }
+
+    fn url(&self) -> Option<String> {
+        self.payload
+            .pointer("/issue/html_url")
+            .or_else(|| self.payload.pointer("/data/issue/web_url"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }
+
+    /// The values a filter key compares against. `None` when the key does not apply to this
+    /// event.
+    fn facts(&self, key: &str) -> Option<Vec<Value>> {
+        let p = self.payload;
+        let s = |ptr: &str| p.pointer(ptr).cloned().into_iter().collect::<Vec<_>>();
+        let logins = |ptr: &str| -> Vec<Value> {
+            p.pointer(ptr)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|u| u.get("login").cloned())
+                .collect()
+        };
+        match (self.provider, self.event, key) {
+            ("github", "issue_labeled", "repos") => Some(s("/repository/full_name")),
+            ("github", "issue_labeled", "labels") => Some(s("/label/name")),
+            ("github", "issue_labeled", "authors") => Some(s("/issue/user/login")),
+            ("github", "issue_labeled", "assignees") => Some(logins("/issue/assignees")),
+            ("github", "issue_labeled", "states") => Some(s("/issue/state")),
+            ("webhook", _, "webhook") => Some(self.webhook.map(|w| json!(w)).into_iter().collect()),
+            _ => None,
+        }
+    }
+
+    fn sender_is_bot(&self) -> bool {
+        let p = self.payload;
+        p.pointer("/sender/type").and_then(Value::as_str) == Some("Bot")
+            || p.pointer("/sender/login")
+                .and_then(Value::as_str)
+                .is_some_and(|l| l.ends_with("[bot]"))
+    }
+
+    fn text(&self) -> String {
+        format!("{}\n{}", self.title().unwrap_or_default(), self.body())
+    }
+}
+
+/// The values a filter entry accepts: a scalar, a list, or `{ in: [...] }`.
+fn wanted(v: &Value) -> Option<Vec<Value>> {
+    match v {
+        Value::Array(a) => Some(a.clone()),
+        Value::Object(o) if o.len() == 1 => o.get("in").and_then(Value::as_array).cloned(),
+        Value::Object(_) => None,
+        other => Some(vec![other.clone()]),
+    }
+}
+
+fn same(a: &Value, b: &Value, fold_case: bool) -> bool {
+    match (a, b) {
+        (Value::String(x), Value::String(y)) if fold_case => x.eq_ignore_ascii_case(y),
+        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+        _ => a == b,
+    }
+}
+
+/// One filter key's result.
+fn check(event: &Event, key: &str, expected: &Value) -> Result<Option<Value>, String> {
+    if key.starts_with("x-") {
+        return Ok(None);
+    }
+    match (event.provider, key) {
+        ("github", "skip_bots") => {
+            let skip = expected.as_bool().ok_or("skip_bots takes true or false")?;
+            if skip && event.sender_is_bot() {
+                return Err("the sender is a bot".into());
+            }
+            return Ok(None);
+        }
+        ("github", "keywords") => {
+            let words = wanted(expected).ok_or("keywords takes a word or a list of words")?;
+            let text = event.text().to_lowercase();
+            let hit = words
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|w| text.contains(&w.to_lowercase()));
+            return match hit {
+                Some(w) => Ok(Some(json!(w))),
+                None => Err("no keyword is in the title or body".into()),
+            };
+        }
+        ("github", "mentioned") => {
+            let users = wanted(expected).ok_or("mentioned takes a login or a list of logins")?;
+            let body = event.body().to_lowercase();
+            let hit = users
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|u| body.contains(&format!("@{}", u.trim_start_matches('@').to_lowercase())));
+            return match hit {
+                Some(u) => Ok(Some(json!(u))),
+                None => Err("nobody listed is mentioned".into()),
+            };
+        }
+        ("webhook", "payload") => {
+            let paths = expected
+                .as_object()
+                .ok_or("payload takes a mapping of dotted paths to values")?;
+            let mut matched = Map::new();
+            for (path, exp) in paths {
+                let ptr: String = path
+                    .split('.')
+                    .map(|seg| format!("/{}", seg.replace('~', "~0").replace('/', "~1")))
+                    .collect();
+                let actual = event.payload.pointer(&ptr).cloned().unwrap_or(Value::Null);
+                let want =
+                    wanted(exp).ok_or_else(|| format!("payload.{path} takes a value, a list, or {{in: [...]}}"))?;
+                if !want.iter().any(|w| same(w, &actual, false)) {
+                    return Err(format!("payload.{path} is {actual}"));
+                }
+                matched.insert(path.clone(), actual);
+            }
+            return Ok(Some(Value::Object(matched)));
+        }
+        _ => {}
+    }
+    let Some(facts) = event.facts(key) else {
+        return Err(format!(
+            "Forge does not filter `{}` {} events on `{key}`",
+            event.provider, event.event
+        ));
+    };
+    let want = wanted(expected).ok_or_else(|| format!("{key} takes a value, a list, or {{in: [...]}}"))?;
+    let fold = event.provider == "github";
+    match facts.iter().find(|f| want.iter().any(|w| same(w, f, fold))) {
+        Some(hit) => Ok(Some(hit.clone())),
+        None => Err(format!(
+            "{key} is {}",
+            if facts.is_empty() {
+                "absent".to_string()
+            } else {
+                Value::Array(facts).to_string()
+            }
+        )),
+    }
+}
+
+/// Whether `filter` matches `event`. Keys combine with AND; a missing key is a wildcard.
+/// Returns the matched values by key, or why it did not match.
+pub fn filter_matches(event: &Event, filter: Option<&Map<String, Value>>) -> Result<Map<String, Value>, String> {
+    let mut matched = Map::new();
+    for (key, expected) in filter.into_iter().flatten() {
+        if let Some(v) = check(event, key, expected)? {
+            matched.insert(key.clone(), v);
+        }
+    }
+    Ok(matched)
+}
+
+/// One automation's verdict on a delivery.
+#[derive(Debug, Clone)]
+pub struct Verdict {
+    pub automation: String,
+    /// The index of the trigger that matched, or of the last one that was tried.
+    pub trigger: Option<usize>,
+    pub matched: bool,
+    pub enabled: bool,
+    pub detail: String,
+    pub fields: Map<String, Value>,
+}
+
+impl Verdict {
+    pub fn to_json(&self) -> Value {
+        let mut m = Map::new();
+        m.insert("automation".into(), json!(self.automation));
+        if let Some(t) = self.trigger {
+            m.insert("trigger".into(), json!(t));
+        }
+        m.insert("matched".into(), json!(self.matched));
+        m.insert("enabled".into(), json!(self.enabled));
+        m.insert("detail".into(), json!(self.detail));
+        if !self.fields.is_empty() {
+            m.insert("fields".into(), Value::Object(self.fields.clone()));
+        }
+        Value::Object(m)
+    }
+}
+
+/// Every automation's verdict, in file order. `automations` is `(id, frontmatter)`.
+pub fn verdicts(event: &Event, automations: &[(String, Value)]) -> Vec<Verdict> {
+    let mut out = Vec::new();
+    for (id, front) in automations {
+        let enabled = front.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+        let mut v = Verdict {
+            automation: id.clone(),
+            trigger: None,
+            matched: false,
+            enabled,
+            detail: format!("no trigger is {} {}", event.provider, event.event),
+            fields: Map::new(),
+        };
+        let triggers = front
+            .get("triggers")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for (i, tr) in triggers.iter().enumerate() {
+            if tr.get("provider").and_then(Value::as_str) != Some(event.provider)
+                || tr.get("event").and_then(Value::as_str) != Some(event.event)
+            {
+                continue;
+            }
+            v.trigger = Some(i);
+            match filter_matches(event, tr.get("filter").and_then(Value::as_object)) {
+                Ok(fields) => {
+                    v.matched = true;
+                    v.fields = fields;
+                    v.detail = if enabled {
+                        "the filter matched".into()
+                    } else {
+                        "the filter matched, but the automation is disabled".into()
+                    };
+                    break;
+                }
+                Err(why) => v.detail = format!("the filter did not match: {why}"),
+            }
+        }
+        // Only automations with a trigger for this provider are worth listing.
+        if v.trigger.is_some() {
+            out.push(v);
+        }
+    }
+    out
+}
+
+/// `materials.delivery` for a run that `verdict` opened.
+pub fn materials(event: &Event, delivery_id: Option<&str>, verdict: &Verdict) -> Value {
+    let mut m = Map::new();
+    m.insert("provider".into(), json!(event.provider));
+    m.insert("event".into(), json!(event.event));
+    if let Some(w) = event.webhook {
+        m.insert("webhook".into(), json!(w));
+    }
+    if let Some(d) = delivery_id {
+        m.insert("deliveryId".into(), json!(d));
+    }
+    if let Some(t) = event.title() {
+        m.insert("title".into(), json!(t));
+    }
+    if let Some(u) = event.url() {
+        m.insert("url".into(), json!(u));
+    }
+    m.insert("body".into(), json!(event.body()));
+    m.insert("matched".into(), Value::Object(verdict.fields.clone()));
+    Value::Object(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn hmac_matches_rfc_4231() {
+        // Test case 2.
+        let mac = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
+        assert_eq!(
+            hex(&mac),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        // Test case 6: a key longer than the block.
+        let mac = hmac_sha256(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First");
+        assert_eq!(
+            hex(&mac),
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+        );
+    }
+
+    fn inc<'a>(h: &'a HeaderMap, body: &'a [u8], now: i64) -> Incoming<'a> {
+        Incoming {
+            headers: h,
+            query: None,
+            body,
+            now,
+        }
+    }
+
+    #[test]
+    fn github_and_sentry_signatures() {
+        let body = br#"{"a":1}"#;
+        let mut h = HeaderMap::new();
+        let sig = format!("sha256={}", hex(&hmac_sha256(b"s3cret", body)));
+        h.insert("x-hub-signature-256", HeaderValue::from_str(&sig).unwrap());
+        assert_eq!(check_signature("github", "s3cret", &inc(&h, body, 0)), Ok(()));
+        assert!(matches!(
+            check_signature("github", "other", &inc(&h, body, 0)),
+            Err(Refused::Credential(_))
+        ));
+
+        let mut h = HeaderMap::new();
+        h.insert(
+            "sentry-hook-signature",
+            HeaderValue::from_str(&hex(&hmac_sha256(b"k", body))).unwrap(),
+        );
+        h.insert("sentry-hook-timestamp", HeaderValue::from_static("1000"));
+        assert_eq!(check_signature("sentry", "k", &inc(&h, body, 1100)), Ok(()));
+        assert!(check_signature("sentry", "k", &inc(&h, body, 1000 + 301)).is_err());
+    }
+
+    #[test]
+    fn stripe_and_standard_webhooks() {
+        let body = b"{}";
+        let mut h = HeaderMap::new();
+        let sig = hex(&hmac_sha256(b"k", b"500.{}"));
+        h.insert(
+            "stripe-signature",
+            HeaderValue::from_str(&format!("t=500,v1={sig}")).unwrap(),
+        );
+        assert_eq!(check_signature("stripe", "k", &inc(&h, body, 600)), Ok(()));
+        assert!(check_signature("stripe", "k", &inc(&h, body, 900)).is_err());
+
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let key = b"0123456789abcdef";
+        let secret = format!("whsec_{}", b64.encode(key));
+        let mac = hmac_sha256(key, b"msg_1.500.{}");
+        let mut h = HeaderMap::new();
+        h.insert("webhook-id", HeaderValue::from_static("msg_1"));
+        h.insert("webhook-timestamp", HeaderValue::from_static("500"));
+        h.insert(
+            "webhook-signature",
+            HeaderValue::from_str(&format!("v1,bm9wZQ== v1,{}", b64.encode(mac))).unwrap(),
+        );
+        assert_eq!(
+            check_signature("standard-webhooks", &secret, &inc(&h, body, 500)),
+            Ok(())
+        );
+        assert!(matches!(
+            check_signature("vercel", "k", &inc(&h, body, 500)),
+            Err(Refused::Setup(_))
+        ));
+    }
+
+    #[test]
+    fn tokens_in_header_and_url() {
+        let doc = json!({ "secretName": "S", "authMode": "url-token" });
+        let h = HeaderMap::new();
+        let mut i = inc(&h, b"{}", 0);
+        i.query = Some("a=1&token=p%40ss");
+        assert_eq!(check_webhook(&doc, Some("p@ss"), &i), Ok(()));
+        i.query = Some("token=nope");
+        assert!(check_webhook(&doc, Some("p@ss"), &i).is_err());
+        assert!(matches!(check_webhook(&doc, None, &i), Err(Refused::Setup(_))));
+
+        let doc = json!({ "secretName": "S" });
+        let mut h = HeaderMap::new();
+        h.insert("authorization", HeaderValue::from_static("Bearer t0k"));
+        assert_eq!(check_webhook(&doc, Some("t0k"), &inc(&h, b"{}", 0)), Ok(()));
+        assert!(check_webhook(&doc, Some("t0kx"), &inc(&h, b"{}", 0)).is_err());
+    }
+
+    fn labeled() -> Value {
+        json!({
+            "action": "labeled",
+            "label": { "name": "Forge" },
+            "repository": { "full_name": "acme/widgets" },
+            "issue": {
+                "title": "Crash on save",
+                "body": "Steps: click save. cc @alice",
+                "state": "open",
+                "user": { "login": "bob" },
+                "assignees": [{ "login": "carol" }],
+                "html_url": "https://github.com/acme/widgets/issues/7"
+            },
+            "sender": { "login": "bob", "type": "User" }
+        })
+    }
+
+    #[test]
+    fn github_filters() {
+        let p = labeled();
+        let (name, known) = github_event("issues", &p);
+        assert_eq!((name.as_str(), known), ("issue_labeled", true));
+        let e = Event {
+            provider: "github",
+            event: "issue_labeled",
+            webhook: None,
+            payload: &p,
+        };
+        let f = |v: Value| filter_matches(&e, v.as_object());
+        assert!(f(json!({})).is_ok());
+        assert!(f(json!({ "labels": { "in": ["forge", "bug"] }, "repos": "acme/widgets" })).is_ok());
+        assert!(f(json!({ "labels": ["bug"] })).is_err());
+        assert!(f(json!({ "assignees": "carol", "authors": ["bob"], "skip_bots": true })).is_ok());
+        assert!(f(json!({ "keywords": ["save"], "mentioned": "alice" })).is_ok());
+        assert!(f(json!({ "base_branches": ["main"] })).is_err());
+        let m = f(json!({ "labels": "forge" })).unwrap();
+        assert_eq!(m["labels"], json!("Forge"));
+    }
+
+    #[test]
+    fn webhook_filters_and_materials() {
+        let p = json!({ "action": "created", "data": { "issue": { "title": "TypeError", "level": "error" } } });
+        let e = Event {
+            provider: "webhook",
+            event: "received",
+            webhook: Some("sentry"),
+            payload: &p,
+        };
+        assert!(filter_matches(&e, json!({ "webhook": "sentry" }).as_object()).is_ok());
+        assert!(filter_matches(&e, json!({ "webhook": "pagerduty" }).as_object()).is_err());
+        assert!(
+            filter_matches(
+                &e,
+                json!({ "payload": { "data.issue.level": { "in": ["error", "fatal"] } } }).as_object()
+            )
+            .is_ok()
+        );
+        assert!(filter_matches(&e, json!({ "payload": { "action": "resolved" } }).as_object()).is_err());
+        let autos = vec![
+            (
+                "a".to_string(),
+                json!({ "triggers": [{ "provider": "webhook", "event": "received", "filter": { "webhook": "sentry" } }] }),
+            ),
+            (
+                "b".to_string(),
+                json!({ "triggers": [{ "provider": "github", "event": "issue_labeled" }] }),
+            ),
+            (
+                "c".to_string(),
+                json!({ "enabled": false, "triggers": [{ "provider": "webhook", "event": "received" }] }),
+            ),
+        ];
+        let v = verdicts(&e, &autos);
+        assert_eq!(v.len(), 2);
+        assert!(v[0].matched && v[0].enabled);
+        assert!(v[1].matched && !v[1].enabled);
+        let m = materials(&e, Some("d1"), &v[0]);
+        assert_eq!(m["title"], "TypeError");
+        assert!(m["body"].as_str().unwrap().contains("\"level\""));
+    }
+}

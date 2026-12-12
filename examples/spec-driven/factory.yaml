@@ -21,6 +21,9 @@ workerDefaults:
       source: secret
       secretName: ANTHROPIC_API_KEY
 x-forge:
+  providers:
+    github:
+      secretName: GITHUB_WEBHOOK_SECRET
   budget:
     maxStageVisits: 25
     maxAttemptsPerVisit: 3

@@ -6,6 +6,7 @@ import { at, Notice, useHash } from "./ui";
 import Runs from "./Runs";
 import RunView from "./RunView";
 import Runners from "./Runners";
+import Deliveries, { DeliveryView } from "./Deliveries";
 import Factory from "./Factory";
 import Blueprint from "./Blueprint";
 import Setup from "./Setup";
@@ -25,6 +26,7 @@ type SignedIn = Omit<Session, "factory">;
 
 const NAV: [string, string][] = [
   ["/runs", "Runs"],
+  ["/deliveries", "Deliveries"],
   ["/runners", "Runners"],
   ["/factory", "Factory"],
   ["/blueprint", "Blueprint"],
@@ -90,6 +92,9 @@ export default function App() {
   switch (section) {
     case "runs":
       view = id ? <RunView session={session} runId={id} /> : <Runs session={session} />;
+      break;
+    case "deliveries":
+      view = id ? <DeliveryView session={session} deliveryId={id} /> : <Deliveries session={session} />;
       break;
     case "runners":
       view = <Runners session={session} />;
