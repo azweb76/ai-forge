@@ -2,7 +2,19 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { client, describe, type Client, type Schemas } from "@/api/client";
-import { at, Notice, useHash } from "./ui";
+import AppBar from "@mui/material/AppBar";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Container from "@mui/material/Container";
+import Stack from "@mui/material/Stack";
+import TableBody from "@mui/material/TableBody";
+import TableCell from "@mui/material/TableCell";
+import TableHead from "@mui/material/TableHead";
+import TableRow from "@mui/material/TableRow";
+import Toolbar from "@mui/material/Toolbar";
+import Typography from "@mui/material/Typography";
+import OpenInNew from "@mui/icons-material/OpenInNew";
+import { A, ColorSchemeToggle, DataTable, Field, Hint, Notice, Panel, SelectField, at, useHash } from "./ui";
 import Runs from "./Runs";
 import RunView from "./RunView";
 import Runners from "./Runners";
@@ -79,12 +91,12 @@ export default function App() {
     return (
       <>
         <Header signed={signed} factory={null} section="" onSignOut={signOut} />
-        <main>
+        <Main>
           {factory ? (
             <Notice tone="bad">There is no factory {factory} that this token can see.</Notice>
           ) : null}
           <Factories signed={signed} onChanged={refresh} />
-        </main>
+        </Main>
       </>
     );
   }
@@ -119,8 +131,16 @@ export default function App() {
   return (
     <>
       <Header signed={signed} factory={factory} section={section} onSignOut={signOut} />
-      <main key={factory}>{view}</main>
+      <Main key={factory}>{view}</Main>
     </>
+  );
+}
+
+function Main({ children }: { children: React.ReactNode }) {
+  return (
+    <Container component="main" maxWidth="lg" sx={{ py: 3 }}>
+      {children}
+    </Container>
   );
 }
 
@@ -136,12 +156,17 @@ function Header({
   onSignOut: () => void;
 }) {
   return (
-    <header className="top">
-      <strong>Forge</strong>
-      <label className="switcher">
-        <span className="sr-only">Factory</span>
-        <select
-          aria-label="Factory"
+    <AppBar position="sticky" component="header" sx={{ borderBottom: 1, borderColor: "divider", bgcolor: "background.paper" }}>
+      <Toolbar variant="dense" sx={{ gap: 2, flexWrap: "wrap", py: 1 }}>
+        <Typography component="strong" variant="h2" sx={{ mr: 1 }}>
+          Forge
+        </Typography>
+        <SelectField
+          id="factory-switcher"
+          label="Factory"
+          margin="none"
+          fullWidth={false}
+          sx={{ minWidth: 180 }}
           value={factory ?? ""}
           onChange={(e) => {
             window.location.hash = e.target.value ? at(e.target.value, `/${section || "runs"}`) : "#/factories";
@@ -154,23 +179,50 @@ function Header({
               {f.enabled ? "" : " - disabled"}
             </option>
           ))}
-        </select>
-      </label>
+        </SelectField>
+        <Box sx={{ flex: 1 }} />
+        <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+          <Button href="#/factories" color="inherit" size="medium">
+            Factories
+          </Button>
+          <Button href="/docs" target="_blank" rel="noreferrer" color="inherit" size="medium" endIcon={<OpenInNew fontSize="small" />}>
+            API docs
+          </Button>
+          <ColorSchemeToggle />
+          <Button variant="outlined" color="inherit" size="medium" onClick={onSignOut}>
+            Sign out
+          </Button>
+        </Stack>
+      </Toolbar>
       {factory ? (
-        <nav aria-label="Sections">
-          {NAV.map(([path, label]) => (
-            <a key={path} href={at(factory, path)} aria-current={`/${section}` === path ? "page" : undefined}>
-              {label}
-            </a>
-          ))}
-        </nav>
+        <Box
+          component="nav"
+          aria-label="Sections"
+          sx={{ display: "flex", gap: 0.5, flexWrap: "wrap", px: { xs: 2, sm: 3 }, pb: 1 }}
+        >
+          {NAV.map(([path, label]) => {
+            const current = `/${section}` === path;
+            return (
+              <Button
+                key={path}
+                href={at(factory, path)}
+                aria-current={current ? "page" : undefined}
+                color={current ? "primary" : "inherit"}
+                size="medium"
+                sx={{
+                  borderRadius: 0,
+                  borderBottom: 2,
+                  borderColor: current ? "primary.main" : "transparent",
+                  fontWeight: current ? 600 : 500,
+                }}
+              >
+                {label}
+              </Button>
+            );
+          })}
+        </Box>
       ) : null}
-      <a href="#/factories">Factories</a>
-      <a href="/docs" target="_blank" rel="noreferrer">
-        API docs
-      </a>
-      <button onClick={onSignOut}>Sign out</button>
-    </header>
+    </AppBar>
   );
 }
 
@@ -178,39 +230,41 @@ function Header({
 function Factories({ signed, onChanged }: { signed: SignedIn; onChanged: () => Promise<void> }) {
   return (
     <>
-      <h1>Factories</h1>
-      <section className="panel">
+      <Typography variant="h1" gutterBottom>
+        Factories
+      </Typography>
+      <Panel>
         {signed.factories.length === 0 ? (
-          <p className="muted">
+          <Hint sx={{ mb: 0 }}>
             {signed.admin ? "There is no factory yet. Add one below." : "This token sees no factory."}
-          </p>
+          </Hint>
         ) : (
-          <table aria-label="Factories">
-            <thead>
-              <tr>
-                <th>Id</th>
-                <th>Name</th>
-                <th>Directory</th>
-                <th>State</th>
-              </tr>
-            </thead>
-            <tbody>
+          <DataTable label="Factories">
+            <TableHead>
+              <TableRow>
+                <TableCell>Id</TableCell>
+                <TableCell>Name</TableCell>
+                <TableCell>Directory</TableCell>
+                <TableCell>State</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
               {signed.factories.map((f) => (
-                <tr key={f.id}>
-                  <td>
-                    <a href={at(f.id, "/runs")}>{f.id}</a>
-                  </td>
-                  <td>{f.displayName}</td>
-                  <td>
+                <TableRow key={f.id}>
+                  <TableCell>
+                    <A href={at(f.id, "/runs")}>{f.id}</A>
+                  </TableCell>
+                  <TableCell>{f.displayName}</TableCell>
+                  <TableCell>
                     <code>{f.source}</code>
-                  </td>
-                  <td>{f.enabled ? "enabled" : "disabled"}</td>
-                </tr>
+                  </TableCell>
+                  <TableCell>{f.enabled ? "enabled" : "disabled"}</TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </DataTable>
         )}
-      </section>
+      </Panel>
       {signed.admin ? <AddFactory api={signed.api} onAdded={onChanged} /> : null}
     </>
   );
@@ -239,37 +293,37 @@ export function AddFactory({ api, onAdded }: { api: Client; onAdded: () => Promi
   }
 
   return (
-    <section className="panel">
-      <h2>Add a factory</h2>
-      <p className="muted">
+    <Panel>
+      <Typography variant="h2" gutterBottom>
+        Add a factory
+      </Typography>
+      <Hint>
         A factory is a directory on the server&apos;s host. An empty directory is fine: Setup writes its{" "}
         <code>factory.yaml</code>.
-      </p>
+      </Hint>
       <form onSubmit={submit}>
-        <label htmlFor="factory-id">Factory id</label>
-        <input
+        <Field
           id="factory-id"
+          label="Factory id"
           value={id}
           onChange={(e) => setId(e.target.value)}
           placeholder="payments"
-          spellCheck={false}
+          slotProps={{ htmlInput: { spellCheck: false } }}
         />
-        <label htmlFor="factory-source">Directory on the server</label>
-        <input
+        <Field
           id="factory-source"
+          label="Directory on the server"
           value={source}
           onChange={(e) => setSource(e.target.value)}
           placeholder="/srv/factories/payments"
-          spellCheck={false}
+          slotProps={{ htmlInput: { spellCheck: false } }}
         />
         {error ? <Notice tone="bad">{error}</Notice> : null}
-        <p>
-          <button className="primary" type="submit" disabled={busy || !id.trim() || !source.trim()}>
-            Add factory
-          </button>
-        </p>
+        <Button variant="contained" type="submit" disabled={busy || !id.trim() || !source.trim()} sx={{ mt: 1 }}>
+          Add factory
+        </Button>
       </form>
-    </section>
+    </Panel>
   );
 }
 
@@ -297,37 +351,36 @@ function SignIn({ onSignedIn }: { onSignedIn: (s: SignedIn) => void }) {
   }
 
   return (
-    <main>
-      <section className="panel" style={{ maxWidth: 520, margin: "4rem auto" }}>
-        <h1>Sign in to Forge</h1>
-        <p className="muted">
+    <Container component="main" maxWidth="sm" sx={{ py: 8 }}>
+      <Stack direction="row" sx={{ justifyContent: "flex-end", mb: 2 }}>
+        <ColorSchemeToggle />
+      </Stack>
+      <Panel sx={{ p: 4 }}>
+        <Typography variant="h1" gutterBottom>
+          Sign in to Forge
+        </Typography>
+        <Hint>
           Paste the admin token that <code>forge serve</code> printed on first start, or an operator token from{" "}
           <code>forge token create</code> (<code>FORGE_TOKEN</code>). It stays in this tab&apos;s memory and is never
           saved.
-        </p>
+        </Hint>
         <form onSubmit={submit}>
-          <label htmlFor="token">Operator token</label>
-          <input
+          <Field
             id="token"
+            label="Operator token"
             type="password"
             autoComplete="off"
-            spellCheck={false}
             value={token}
             onChange={(e) => setToken(e.target.value)}
             placeholder="forge_op_..."
+            slotProps={{ htmlInput: { spellCheck: false } }}
           />
-          {error ? (
-            <p className="bad" role="alert">
-              {error}
-            </p>
-          ) : null}
-          <p>
-            <button className="primary" type="submit" disabled={busy || !token.trim()}>
-              Sign in
-            </button>
-          </p>
+          {error ? <Notice tone="bad">{error}</Notice> : null}
+          <Button variant="contained" type="submit" size="medium" disabled={busy || !token.trim()} sx={{ mt: 1 }}>
+            Sign in
+          </Button>
         </form>
-      </section>
-    </main>
+      </Panel>
+    </Container>
   );
 }

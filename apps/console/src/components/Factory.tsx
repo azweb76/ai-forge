@@ -3,7 +3,15 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { describe, putResource, type Schemas } from "@/api/client";
 import type { Session } from "./App";
-import { at, Diagnostics, Notice } from "./ui";
+import Button from "@mui/material/Button";
+import Stack from "@mui/material/Stack";
+import TableBody from "@mui/material/TableBody";
+import TableCell from "@mui/material/TableCell";
+import TableHead from "@mui/material/TableHead";
+import TableRow from "@mui/material/TableRow";
+import TextField from "@mui/material/TextField";
+import Typography from "@mui/material/Typography";
+import { A, DataTable, Diagnostics, Field, Hint, Muted, Notice, Panel, Pre, Tone, at } from "./ui";
 
 type View = Schemas["FactoryView"];
 type Item = { resource: string; file: string; etag: string; source?: string; kind: string; label: string };
@@ -53,7 +61,7 @@ export default function Factory({ session, resource }: { session: Session; resou
   }, [reload]);
 
   if (error) return <Notice tone="bad">{error}</Notice>;
-  if (!view) return <p className="muted">Loading…</p>;
+  if (!view) return <Hint>Loading…</Hint>;
   if (resource) {
     const item = items(view).find((i) => i.resource === resource);
     if (resource === "blueprint") {
@@ -70,14 +78,17 @@ function Overview({ session, view, reload }: { session: Session; view: View; rel
   const list = items(view);
   return (
     <>
-      <h1>Factory {view.factory ? <span className="muted">{view.factory.name}</span> : null}</h1>
-      <section className="panel">
-        <div className="row" style={{ justifyContent: "space-between" }}>
-          <p>
-            {view.valid ? <span className="good">Valid.</span> : <span className="bad">Not valid.</span>} {view.errors}{" "}
-            error(s), {view.warnings} warning(s), {view.notes} note(s). Server phase {view.serverPhase}.
-          </p>
-          <button
+      <Typography variant="h1" gutterBottom>
+        Factory {view.factory ? <Muted>{view.factory.name}</Muted> : null}
+      </Typography>
+      <Panel>
+        <Stack direction="row" spacing={2} sx={{ justifyContent: "space-between", alignItems: "center" }}>
+          <Typography>
+            {view.valid ? <Tone tone="good">Valid.</Tone> : <Tone tone="bad">Not valid.</Tone>} {view.errors} error(s),{" "}
+            {view.warnings} warning(s), {view.notes} note(s). Server phase {view.serverPhase}.
+          </Typography>
+          <Button
+            variant="outlined"
             onClick={async () => {
               const { data } = await session.api.POST("/factories/{factory}/validate", {
                 params: { path: { factory: session.factory } },
@@ -87,53 +98,55 @@ function Overview({ session, view, reload }: { session: Session; view: View; rel
             }}
           >
             Validate
-          </button>
-        </div>
+          </Button>
+        </Stack>
         {report ? <Diagnostics items={report.diagnostics} /> : null}
         {!view.factory ? (
           <Notice tone="warn">
-            This tree has no <code>factory.yaml</code> yet. <a href={at(session.factory, "/setup")}>Set it up</a>.
+            This tree has no <code>factory.yaml</code> yet. <A href={at(session.factory, "/setup")}>Set it up</A>.
           </Notice>
         ) : null}
-      </section>
+      </Panel>
       <GitPanel git={view.git} />
-      <section className="panel">
-        <h2>Files</h2>
-        <table aria-label="Factory files">
-          <thead>
-            <tr>
-              <th>Resource</th>
-              <th>Kind</th>
-              <th>File</th>
-            </tr>
-          </thead>
-          <tbody>
+      <Panel>
+        <Typography variant="h2" gutterBottom>
+          Files
+        </Typography>
+        <DataTable label="Factory files">
+          <TableHead>
+            <TableRow>
+              <TableCell>Resource</TableCell>
+              <TableCell>Kind</TableCell>
+              <TableCell>File</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
             {view.blueprint ? (
-              <tr>
-                <td>
-                  <a href={at(session.factory, "/blueprint")}>blueprint</a>
-                </td>
-                <td>blueprint</td>
-                <td>
+              <TableRow hover>
+                <TableCell>
+                  <A href={at(session.factory, "/blueprint")}>blueprint</A>
+                </TableCell>
+                <TableCell>blueprint</TableCell>
+                <TableCell>
                   <code>{view.blueprint.file}</code>
-                </td>
-              </tr>
+                </TableCell>
+              </TableRow>
             ) : null}
             {list.map((i) => (
-              <tr key={i.resource}>
-                <td>
-                  <a href={at(session.factory, `/factory/${i.resource}`)}>{i.label}</a>
-                </td>
-                <td>{i.kind}</td>
-                <td>
+              <TableRow key={i.resource} hover>
+                <TableCell>
+                  <A href={at(session.factory, `/factory/${i.resource}`)}>{i.label}</A>
+                </TableCell>
+                <TableCell>{i.kind}</TableCell>
+                <TableCell>
                   <code>{i.file}</code>
-                </td>
-              </tr>
+                </TableCell>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
+          </TableBody>
+        </DataTable>
         <NewFile factory={session.factory} />
-      </section>
+      </Panel>
     </>
   );
 }
@@ -141,16 +154,20 @@ function Overview({ session, view, reload }: { session: Session; view: View; rel
 function GitPanel({ git }: { git?: Schemas["GitStatus"] }) {
   if (!git) {
     return (
-      <section className="panel">
-        <h2>Git</h2>
-        <p className="muted">The factory root is not in a git work tree.</p>
-      </section>
+      <Panel>
+        <Typography variant="h2" gutterBottom>
+          Git
+        </Typography>
+        <Hint sx={{ mb: 0 }}>The factory root is not in a git work tree.</Hint>
+      </Panel>
     );
   }
   return (
-    <section className="panel" aria-label="Git status">
-      <h2>Git</h2>
-      <p>
+    <Panel label="Git status">
+      <Typography variant="h2" gutterBottom>
+        Git
+      </Typography>
+      <Typography>
         {git.branch ? (
           <>
             On <code>{git.branch}</code>
@@ -166,11 +183,11 @@ function GitPanel({ git }: { git?: Schemas["GitStatus"] }) {
         ) : null}
         .{" "}
         {git.dirty ? (
-          <span className="warn">{git.changes.length} uncommitted change(s). Forge does not commit; commit them yourself.</span>
+          <Tone tone="warn">{git.changes.length} uncommitted change(s). Forge does not commit; commit them yourself.</Tone>
         ) : (
-          <span className="good">No uncommitted changes.</span>
+          <Tone tone="good">No uncommitted changes.</Tone>
         )}
-      </p>
+      </Typography>
       {git.dirty ? (
         <ul>
           {git.changes.map((c) => (
@@ -180,7 +197,7 @@ function GitPanel({ git }: { git?: Schemas["GitStatus"] }) {
           ))}
         </ul>
       ) : null}
-    </section>
+    </Panel>
   );
 }
 
@@ -193,17 +210,27 @@ function NewFile({ factory }: { factory: string }) {
         if (resource.trim()) window.location.hash = at(factory, `/factory/${resource.trim()}`);
       }}
     >
-      <h3>New file</h3>
-      <p className="muted">
+      <Typography variant="h3" sx={{ mt: 3, mb: 1 }}>
+        New file
+      </Typography>
+      <Hint>
         Name the resource, such as <code>workers/reviewer</code>, <code>skills/changelog</code>,{" "}
         <code>runners/linux</code> or <code>prompts/stages/review.md</code>.
-      </p>
-      <div className="row">
-        <input aria-label="New resource" value={resource} onChange={(e) => setResource(e.target.value)} style={{ maxWidth: 360 }} />
-        <button type="submit" disabled={!resource.trim()}>
+      </Hint>
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+        <TextField
+          margin="none"
+          fullWidth={false}
+          placeholder="workers/reviewer"
+          slotProps={{ htmlInput: { "aria-label": "New resource" } }}
+          value={resource}
+          onChange={(e) => setResource(e.target.value)}
+          sx={{ width: 360, maxWidth: "100%" }}
+        />
+        <Button variant="outlined" type="submit" disabled={!resource.trim()}>
           Create
-        </button>
-      </div>
+        </Button>
+      </Stack>
     </form>
   );
 }
@@ -242,21 +269,36 @@ export function Editor({
 
   return (
     <>
-      <p>
-        <a href={at(session.factory, "/factory")}>← Factory</a>
-      </p>
-      <h1>
-        {resource} {item ? <code className="muted">{item.file}</code> : <span className="muted">(new file)</span>}
-      </h1>
-      <section className="panel">
-        <label htmlFor="source">Source</label>
-        <textarea id="source" spellCheck={false} value={text} onChange={(e) => setText(e.target.value)} style={{ minHeight: "28rem" }} />
-        <p className="row">
-          <button className="primary" onClick={save} disabled={busy}>
+      <Typography sx={{ mb: 1 }}>
+        <A href={at(session.factory, "/factory")}>← Factory</A>
+      </Typography>
+      <Typography variant="h1" gutterBottom>
+        {resource}{" "}
+        {item ? (
+          <Muted>
+            <code>{item.file}</code>
+          </Muted>
+        ) : (
+          <Muted>(new file)</Muted>
+        )}
+      </Typography>
+      <Panel>
+        <Field
+          id="source"
+          label="Source"
+          mono
+          rows={22}
+          maxRows={44}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          slotProps={{ htmlInput: { spellCheck: false } }}
+        />
+        <Stack direction="row" spacing={2} sx={{ alignItems: "center", mt: 1 }}>
+          <Button variant="contained" onClick={save} disabled={busy}>
             {item || etag ? "Save" : "Create"}
-          </button>
-          <span className="muted">Forge validates the whole tree before it writes the file.</span>
-        </p>
+          </Button>
+          <Muted variant="body2">Forge validates the whole tree before it writes the file.</Muted>
+        </Stack>
         {saved ? (
           <Notice tone="good">
             Saved <code>{saved.file}</code>. The tree has {saved.report.errors} error(s) and {saved.report.warnings}{" "}
@@ -266,12 +308,13 @@ export function Editor({
         ) : null}
         {problem?.status === 412 ? (
           <Notice tone="warn">
-            <p>
+            <Typography variant="body2" gutterBottom>
               <strong>{resource} changed since you opened it.</strong> Nothing was saved. The version on disk is below.
-            </p>
-            {problem.p.content !== undefined ? <pre className="code">{problem.p.content}</pre> : null}
-            <p className="row">
-              <button
+            </Typography>
+            {problem.p.content !== undefined ? <Pre>{problem.p.content}</Pre> : null}
+            <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
+              <Button
+                variant="outlined"
                 onClick={() => {
                   setText(problem.p.content ?? "");
                   setEtag(problem.p.etag ?? null);
@@ -279,26 +322,28 @@ export function Editor({
                 }}
               >
                 Load the version on disk
-              </button>
+              </Button>
               {problem.p.etag ? (
-                <button
+                <Button
+                  variant="outlined"
+                  color="warning"
                   onClick={() => {
                     setEtag(problem.p.etag ?? null);
                     setProblem(null);
                   }}
                 >
                   Keep my text and save over it next
-                </button>
+                </Button>
               ) : null}
-            </p>
+            </Stack>
           </Notice>
         ) : problem ? (
           <Notice tone="bad">
-            <p>{problem.p.detail ?? "The file was not saved."}</p>
+            <Typography variant="body2">{problem.p.detail ?? "The file was not saved."}</Typography>
             <Diagnostics items={problem.p.diagnostics?.filter((d) => d.severity !== "note")} />
           </Notice>
         ) : null}
-      </section>
+      </Panel>
     </>
   );
 }

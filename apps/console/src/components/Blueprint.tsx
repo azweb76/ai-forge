@@ -5,7 +5,14 @@ import YAML from "yaml";
 import { describe, putResource, type Schemas } from "@/api/client";
 import type { Session } from "./App";
 import { loadFactory } from "./Factory";
-import { at, Diagnostics, Notice } from "./ui";
+import Button from "@mui/material/Button";
+import Grid from "@mui/material/Grid";
+import Stack from "@mui/material/Stack";
+import TextField from "@mui/material/TextField";
+import ToggleButton from "@mui/material/ToggleButton";
+import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
+import Typography from "@mui/material/Typography";
+import { A, Diagnostics, Field, Hint, Muted, Notice, Panel, SelectField, at } from "./ui";
 
 type Edge = { stage: string; when?: string; [k: string]: unknown };
 type Gate = { prompt?: string; outputs?: string; [k: string]: unknown };
@@ -67,11 +74,11 @@ export default function Blueprint({ session }: { session: Session }) {
   }, [load]);
 
   if (error) return <Notice tone="bad">{error}</Notice>;
-  if (!view || !bp) return <p className="muted">Loading…</p>;
+  if (!view || !bp) return <Hint>Loading…</Hint>;
   if (!view.factory) {
     return (
       <Notice tone="warn">
-        There is no <code>factory.yaml</code> yet. <a href={at(session.factory, "/setup")}>Set up the factory</a> first.
+        There is no <code>factory.yaml</code> yet. <A href={at(session.factory, "/setup")}>Set up the factory</A> first.
       </Notice>
     );
   }
@@ -98,50 +105,73 @@ export default function Blueprint({ session }: { session: Session }) {
 
   return (
     <>
-      <h1>Blueprint</h1>
-      <section className="panel">
-        <div className="row">
-          <button aria-pressed={mode === "form"} onClick={() => {
-            try {
-              setBp((YAML.parse(raw) as BlueprintDoc) ?? {});
-              setMode("form");
-            } catch (e) {
-              setError(describe(e, "The YAML does not parse."));
-            }
-          }}>
-            Stages
-          </button>
-          <button aria-pressed={mode === "yaml"} onClick={() => setMode("yaml")}>
-            YAML
-          </button>
-          <span className="muted">
+      <Typography variant="h1" gutterBottom>
+        Blueprint
+      </Typography>
+      <Panel>
+        <Stack direction="row" spacing={2} useFlexGap sx={{ alignItems: "center", flexWrap: "wrap" }}>
+          <ToggleButtonGroup size="small" exclusive value={mode} aria-label="Blueprint view">
+            <ToggleButton
+              value="form"
+              onClick={() => {
+                try {
+                  setBp((YAML.parse(raw) as BlueprintDoc) ?? {});
+                  setMode("form");
+                } catch (e) {
+                  setError(describe(e, "The YAML does not parse."));
+                }
+              }}
+            >
+              Stages
+            </ToggleButton>
+            <ToggleButton value="yaml" onClick={() => setMode("yaml")}>
+              YAML
+            </ToggleButton>
+          </ToggleButtonGroup>
+          <Muted variant="body2">
             Saving from the stage form rewrites the blueprint block without its comments; the YAML view keeps them.
-          </span>
-        </div>
-      </section>
+          </Muted>
+        </Stack>
+      </Panel>
       {mode === "yaml" ? (
-        <section className="panel">
-          <label htmlFor="blueprint-yaml">The <code>blueprint:</code> mapping of factory.yaml</label>
-          <textarea id="blueprint-yaml" spellCheck={false} value={raw} onChange={(e) => setRaw(e.target.value)} style={{ minHeight: "30rem" }} />
-        </section>
+        <Panel>
+          <Field
+            id="blueprint-yaml"
+            label={
+              <>
+                The <code>blueprint:</code> mapping of factory.yaml
+              </>
+            }
+            mono
+            rows={24}
+            maxRows={48}
+            value={raw}
+            onChange={(e) => setRaw(e.target.value)}
+            slotProps={{ htmlInput: { spellCheck: false } }}
+          />
+        </Panel>
       ) : (
         <>
-          <section className="panel">
-            <div className="grid2">
-              <div>
-                <label htmlFor="bp-worker">Foreman (drives the root scope)</label>
-                <select id="bp-worker" value={bp.worker ?? ""} onChange={(e) => update({ ...bp, worker: e.target.value })}>
+          <Panel>
+            <Grid container spacing={2}>
+              <Grid size={{ xs: 12, md: 6 }}>
+                <SelectField
+                  id="bp-worker"
+                  label="Foreman (drives the root scope)"
+                  value={bp.worker ?? ""}
+                  onChange={(e) => update({ ...bp, worker: e.target.value })}
+                >
                   <option value="" />
                   {workers.map((w) => (
                     <option key={w}>{w}</option>
                   ))}
-                </select>
-              </div>
-              <div>
-                <label htmlFor="bp-start">First stage</label>
+                </SelectField>
+              </Grid>
+              <Grid size={{ xs: 12, md: 6 }}>
                 {typeof bp.start?.to === "string" || bp.start?.to === undefined ? (
-                  <select
+                  <SelectField
                     id="bp-start"
+                    label="First stage"
                     value={(bp.start?.to as string) ?? ""}
                     onChange={(e) => update({ ...bp, start: { ...(bp.start ?? {}), to: e.target.value } })}
                   >
@@ -149,13 +179,13 @@ export default function Blueprint({ session }: { session: Session }) {
                     {names.map((n) => (
                       <option key={n}>{n}</option>
                     ))}
-                  </select>
+                  </SelectField>
                 ) : (
-                  <p className="muted">Conditional entry; edit it in the YAML view.</p>
+                  <Hint sx={{ mt: 2 }}>First stage: conditional entry; edit it in the YAML view.</Hint>
                 )}
-              </div>
-            </div>
-          </section>
+              </Grid>
+            </Grid>
+          </Panel>
           {names.map((name) => (
             <StageForm
               key={name}
@@ -178,13 +208,13 @@ export default function Blueprint({ session }: { session: Session }) {
           />
         </>
       )}
-      <section className="panel">
-        <p className="row">
-          <button className="primary" onClick={save}>
+      <Panel>
+        <Stack direction="row" spacing={2} sx={{ alignItems: "center" }}>
+          <Button variant="contained" onClick={save}>
             Save blueprint
-          </button>
-          <span className="muted">Forge validates the whole tree first; an edit that adds errors is refused.</span>
-        </p>
+          </Button>
+          <Muted variant="body2">Forge validates the whole tree first; an edit that adds errors is refused.</Muted>
+        </Stack>
         {saved ? (
           <Notice tone="good">
             Saved the blueprint in <code>{saved.file}</code>.
@@ -194,15 +224,17 @@ export default function Blueprint({ session }: { session: Session }) {
         {problem?.status === 412 ? (
           <Notice tone="warn">
             factory.yaml changed since this page loaded, so nothing was saved.{" "}
-            <button onClick={() => void load()}>Load the version on disk</button>
+            <Button variant="outlined" onClick={() => void load()}>
+              Load the version on disk
+            </Button>
           </Notice>
         ) : problem ? (
           <Notice tone="bad">
-            <p>{problem.p.detail ?? "The blueprint was not saved."}</p>
+            <Typography variant="body2">{problem.p.detail ?? "The blueprint was not saved."}</Typography>
             <Diagnostics items={problem.p.diagnostics?.filter((d) => d.severity !== "note")} />
           </Notice>
         ) : null}
-      </section>
+      </Panel>
     </>
   );
 }
@@ -240,68 +272,80 @@ function StageForm({
     });
   const gates = stage.gates ?? {};
   const text = (k: "description" | "inputs" | "outputs", label: string) => (
-    <div>
-      <label htmlFor={id(k)}>{label}</label>
-      <input id={id(k)} value={(stage[k] as string) ?? ""} onChange={(e) => onChange({ ...stage, [k]: e.target.value || undefined })} />
-    </div>
+    <Grid size={{ xs: 12, md: 6 }}>
+      <Field id={id(k)} label={label} value={(stage[k] as string) ?? ""} onChange={(e) => onChange({ ...stage, [k]: e.target.value || undefined })} />
+    </Grid>
   );
   const promptFile = stage.prompt?.file;
   return (
-    <section className="panel" aria-label={`Stage ${name}`}>
-      <div className="row" style={{ justifyContent: "space-between" }}>
-        <h2>{name}</h2>
-        <button onClick={onRemove}>Remove stage</button>
-      </div>
-      <div className="grid2">
-        <div>
-          <label htmlFor={id("worker")}>Worker</label>
-          <select id={id("worker")} value={stage.worker ?? ""} onChange={(e) => onChange({ ...stage, worker: e.target.value || undefined })}>
+    <Panel label={`Stage ${name}`}>
+      <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
+        <Typography variant="h2">{name}</Typography>
+        <Button color="error" onClick={onRemove}>
+          Remove stage
+        </Button>
+      </Stack>
+      <Grid container spacing={2}>
+        <Grid size={{ xs: 12, md: 6 }}>
+          <SelectField
+            id={id("worker")}
+            label="Worker"
+            value={stage.worker ?? ""}
+            onChange={(e) => onChange({ ...stage, worker: e.target.value || undefined })}
+          >
             <option value="" />
             {workers.map((w) => (
               <option key={w}>{w}</option>
             ))}
-          </select>
-        </div>
-        <div>
-          <label htmlFor={id("prompt")}>Prompt file</label>
-          <div className="row">
-            <input
+          </SelectField>
+        </Grid>
+        <Grid size={{ xs: 12, md: 6 }}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+            <Field
               id={id("prompt")}
-              style={{ flex: 1, width: "auto" }}
+              label="Prompt file"
               value={promptFile ?? ""}
               onChange={(e) => onChange({ ...stage, prompt: { ...(stage.prompt ?? {}), file: e.target.value } })}
             />
-            {promptFile ? <a href={at(factory, `/factory/prompts/${promptFile}`)}>Edit prompt</a> : null}
-          </div>
-        </div>
+            {promptFile ? (
+              <Button href={at(factory, `/factory/prompts/${promptFile}`)} sx={{ whiteSpace: "nowrap", flexShrink: 0 }}>
+                Edit prompt
+              </Button>
+            ) : null}
+          </Stack>
+        </Grid>
         {text("description", "Description")}
         {text("inputs", "Inputs")}
         {text("outputs", "Outputs")}
-      </div>
-      {stage.stages ? <p className="muted">This stage has nested stages; edit them in the YAML view.</p> : null}
-      <h3>Gates</h3>
+      </Grid>
+      {stage.stages ? <Hint sx={{ mt: 1 }}>This stage has nested stages; edit them in the YAML view.</Hint> : null}
+      <Typography variant="h3" sx={{ mt: 2, mb: 1 }}>
+        Gates
+      </Typography>
       {Object.entries(gates).map(([g, gate]) => (
-        <div key={g} className="grid2" style={{ marginBottom: "0.5rem" }}>
-          <div>
-            <label htmlFor={id(`gate-${g}-prompt`)}>
-              Gate <code>{g}</code>: question for the person
-            </label>
-            <input
+        <Grid container spacing={2} key={g} sx={{ mb: 1 }}>
+          <Grid size={{ xs: 12, md: 6 }}>
+            <Field
               id={id(`gate-${g}-prompt`)}
+              label={
+                <>
+                  Gate <code>{g}</code>: question for the person
+                </>
+              }
               value={gate.prompt ?? ""}
               onChange={(e) => onChange({ ...stage, gates: { ...gates, [g]: { ...gate, prompt: e.target.value } } })}
             />
-          </div>
-          <div>
-            <label htmlFor={id(`gate-${g}-outputs`)}>Expected answers</label>
-            <div className="row">
-              <input
+          </Grid>
+          <Grid size={{ xs: 12, md: 6 }}>
+            <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+              <Field
                 id={id(`gate-${g}-outputs`)}
-                style={{ flex: 1, width: "auto" }}
+                label="Expected answers"
                 value={gate.outputs ?? ""}
                 onChange={(e) => onChange({ ...stage, gates: { ...gates, [g]: { ...gate, outputs: e.target.value } } })}
               />
-              <button
+              <Button
+                color="error"
                 onClick={() => {
                   const next = { ...gates };
                   delete next[g];
@@ -309,26 +353,30 @@ function StageForm({
                 }}
               >
                 Remove
-              </button>
-            </div>
-          </div>
-        </div>
+              </Button>
+            </Stack>
+          </Grid>
+        </Grid>
       ))}
       <AddName
         label="Add gate"
         taken={Object.keys(gates)}
         onAdd={(g) => onChange({ ...stage, gates: { ...gates, [g]: { prompt: "", outputs: "" } } })}
       />
-      <h3>Next</h3>
+      <Typography variant="h3" sx={{ mt: 2, mb: 1 }}>
+        Next
+      </Typography>
       {edges === null ? (
-        <p className="muted">These edges are not a list; edit them in the YAML view.</p>
+        <Hint>These edges are not a list; edit them in the YAML view.</Hint>
       ) : (
         <>
           {edges.map((e, i) => (
-            <div key={i} className="row" style={{ marginBottom: "0.4rem" }}>
-              <select
-                aria-label={`${name} edge ${i + 1} target`}
-                style={{ width: "12rem" }}
+            <Stack key={i} direction="row" spacing={1} sx={{ alignItems: "center", mb: 1 }}>
+              <SelectField
+                ariaLabel={`${name} edge ${i + 1} target`}
+                margin="none"
+                fullWidth={false}
+                sx={{ width: "12rem", flexShrink: 0 }}
                 value={e.stage}
                 onChange={(ev) => {
                   const next = [...edges];
@@ -339,11 +387,11 @@ function StageForm({
                 {[...stageNames, "end"].map((n) => (
                   <option key={n}>{n}</option>
                 ))}
-              </select>
-              <input
-                aria-label={`${name} edge ${i + 1} condition`}
-                style={{ flex: 1, width: "auto" }}
+              </SelectField>
+              <TextField
+                margin="none"
                 placeholder="when"
+                slotProps={{ htmlInput: { "aria-label": `${name} edge ${i + 1} condition` } }}
                 value={e.when ?? ""}
                 onChange={(ev) => {
                   const next = [...edges];
@@ -351,13 +399,17 @@ function StageForm({
                   setEdges(next);
                 }}
               />
-              <button onClick={() => setEdges(edges.filter((_, j) => j !== i))}>Remove</button>
-            </div>
+              <Button color="error" onClick={() => setEdges(edges.filter((_, j) => j !== i))}>
+                Remove
+              </Button>
+            </Stack>
           ))}
-          <button onClick={() => setEdges([...edges, { stage: "end", when: "" }])}>Add edge</button>
+          <Button variant="outlined" onClick={() => setEdges([...edges, { stage: "end", when: "" }])}>
+            Add edge
+          </Button>
         </>
       )}
-    </section>
+    </Panel>
   );
 }
 
@@ -365,9 +417,17 @@ function AddName({ label, taken, onAdd }: { label: string; taken: string[]; onAd
   const [n, setN] = useState("");
   const ok = /^[a-z0-9][a-z0-9-]*$/.test(n) && !taken.includes(n);
   return (
-    <div className="row">
-      <input aria-label={`${label} name`} style={{ maxWidth: 220 }} value={n} onChange={(e) => setN(e.target.value)} />
-      <button
+    <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+      <TextField
+        margin="none"
+        fullWidth={false}
+        sx={{ width: 220 }}
+        slotProps={{ htmlInput: { "aria-label": `${label} name` } }}
+        value={n}
+        onChange={(e) => setN(e.target.value)}
+      />
+      <Button
+        variant="outlined"
         disabled={!ok}
         onClick={() => {
           onAdd(n);
@@ -375,16 +435,18 @@ function AddName({ label, taken, onAdd }: { label: string; taken: string[]; onAd
         }}
       >
         {label}
-      </button>
-    </div>
+      </Button>
+    </Stack>
   );
 }
 
 function AddStage({ names, onAdd }: { names: string[]; onAdd: (n: string) => void }) {
   return (
-    <section className="panel">
-      <h2>New stage</h2>
+    <Panel>
+      <Typography variant="h2" gutterBottom>
+        New stage
+      </Typography>
       <AddName label="Add stage" taken={names} onAdd={onAdd} />
-    </section>
+    </Panel>
   );
 }
