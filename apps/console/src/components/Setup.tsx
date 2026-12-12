@@ -5,7 +5,11 @@ import YAML from "yaml";
 import { describe, putResource, type Schemas } from "@/api/client";
 import type { Session } from "./App";
 import { loadFactory } from "./Factory";
-import { at, Diagnostics, Notice } from "./ui";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import Grid from "@mui/material/Grid";
+import Typography from "@mui/material/Typography";
+import { A, Diagnostics, Field, Hint, Notice, Panel, at } from "./ui";
 import { AddFactory } from "./App";
 
 type Step = { label: string; state: "waiting" | "done" | "skipped" | "failed"; detail?: string; problem?: Schemas["Problem"] };
@@ -51,10 +55,12 @@ export default function Setup({
     void load();
   }, [load]);
   if (error) return <Notice tone="bad">{error}</Notice>;
-  if (!view) return <p className="muted">Loading…</p>;
+  if (!view) return <Hint>Loading…</Hint>;
   return (
     <>
-      <h1>Setup</h1>
+      <Typography variant="h1" gutterBottom>
+        Setup
+      </Typography>
       {view.factory ? <EditFactory session={session} view={view} onDone={load} /> : <NewFactory session={session} view={view} onDone={load} />}
       <Executor session={session} />
       {session.admin ? <AddFactory api={session.api} onAdded={onFactoriesChanged} /> : null}
@@ -65,15 +71,19 @@ export default function Setup({
 function StepList({ steps }: { steps: Step[] }) {
   if (!steps.length) return null;
   return (
-    <ol aria-label="Setup steps">
+    <Box component="ol" aria-label="Setup steps" sx={{ pl: 3, mt: 2 }}>
       {steps.map((s, i) => (
-        <li key={i} className={s.state === "failed" ? "bad" : s.state === "done" ? "good" : "muted"}>
+        <Typography
+          component="li"
+          key={i}
+          color={s.state === "failed" ? "error.main" : s.state === "done" ? "success.main" : "text.secondary"}
+        >
           {s.label}: {s.state}
           {s.detail ? <span> ({s.detail})</span> : null}
           {s.problem ? <Diagnostics items={s.problem.diagnostics?.filter((d) => d.severity !== "note")} /> : null}
-        </li>
+        </Typography>
       ))}
-    </ol>
+    </Box>
   );
 }
 
@@ -137,42 +147,48 @@ function NewFactory({ session, view, onDone }: { session: Session; view: Schemas
   }
 
   return (
-    <section className="panel">
-      <h2>Create the factory</h2>
-      <p className="muted">
+    <Panel>
+      <Typography variant="h2" gutterBottom>
+        Create the factory
+      </Typography>
+      <Hint>
         This tree has no <code>factory.yaml</code>. These steps write a foreman, one stage, a linux runner and
         factory.yaml. Edit them afterwards on the Factory and Blueprint pages, and commit them yourself.
-      </p>
+      </Hint>
       <form onSubmit={submit}>
-        <label htmlFor="setup-name">Factory name</label>
-        <input id="setup-name" value={name} onChange={(e) => setName(e.target.value)} />
-        <label htmlFor="setup-repos">Repositories, one owner/name per line</label>
-        <textarea id="setup-repos" style={{ minHeight: "4rem" }} value={repoText} onChange={(e) => setRepoText(e.target.value)} />
-        <label htmlFor="setup-foreman">Foreman prompt</label>
-        <textarea id="setup-foreman" style={{ minHeight: "5rem" }} value={foreman} onChange={(e) => setForeman(e.target.value)} />
-        <label htmlFor="setup-stage">First stage prompt</label>
-        <textarea id="setup-stage" style={{ minHeight: "4rem" }} value={stagePrompt} onChange={(e) => setStagePrompt(e.target.value)} />
-        <div className="grid2">
-          <div>
-            <label htmlFor="setup-image">Linux runner image</label>
-            <input id="setup-image" value={image} onChange={(e) => setImage(e.target.value)} />
-          </div>
-          <div>
-            <label htmlFor="setup-harness">Harness and model</label>
-            <div className="row">
-              <input id="setup-harness" aria-label="Harness type" style={{ flex: 1, width: "auto" }} value={harness} onChange={(e) => setHarness(e.target.value)} />
-              <input aria-label="Model" style={{ flex: 1, width: "auto" }} value={model} onChange={(e) => setModel(e.target.value)} />
-            </div>
-          </div>
-        </div>
-        <p>
-          <button className="primary" type="submit" disabled={busy || !name.trim() || repos(repoText).length === 0}>
-            Create the factory
-          </button>
-        </p>
+        <Field id="setup-name" label="Factory name" value={name} onChange={(e) => setName(e.target.value)} />
+        <Field
+          id="setup-repos"
+          label="Repositories, one owner/name per line"
+          mono
+          rows={2}
+          value={repoText}
+          onChange={(e) => setRepoText(e.target.value)}
+        />
+        <Field id="setup-foreman" label="Foreman prompt" rows={3} value={foreman} onChange={(e) => setForeman(e.target.value)} />
+        <Field id="setup-stage" label="First stage prompt" rows={2} value={stagePrompt} onChange={(e) => setStagePrompt(e.target.value)} />
+        <Grid container spacing={2}>
+          <Grid size={{ xs: 12, md: 6 }}>
+            <Field id="setup-image" label="Linux runner image" value={image} onChange={(e) => setImage(e.target.value)} />
+          </Grid>
+          <Grid size={{ xs: 6, md: 3 }}>
+            <Field id="setup-harness" label="Harness type" value={harness} onChange={(e) => setHarness(e.target.value)} />
+          </Grid>
+          <Grid size={{ xs: 6, md: 3 }}>
+            <Field id="setup-model" label="Model" value={model} onChange={(e) => setModel(e.target.value)} />
+          </Grid>
+        </Grid>
+        <Button
+          variant="contained"
+          type="submit"
+          disabled={busy || !name.trim() || repos(repoText).length === 0}
+          sx={{ mt: 1 }}
+        >
+          Create the factory
+        </Button>
       </form>
       <StepList steps={steps} />
-    </section>
+    </Panel>
   );
 }
 
@@ -207,25 +223,30 @@ function EditFactory({ session, view, onDone }: { session: Session; view: Schema
   }
 
   return (
-    <section className="panel">
-      <h2>Factory</h2>
+    <Panel>
+      <Typography variant="h2" gutterBottom>
+        Factory
+      </Typography>
       <form onSubmit={submit}>
-        <label htmlFor="setup-name">Factory name</label>
-        <input id="setup-name" value={name} onChange={(e) => setName(e.target.value)} />
-        <label htmlFor="setup-repos">Repositories, one owner/name per line</label>
-        <textarea id="setup-repos" style={{ minHeight: "4rem" }} value={repoText} onChange={(e) => setRepoText(e.target.value)} />
-        <p>
-          <button className="primary" type="submit">
-            Save factory.yaml
-          </button>
-        </p>
+        <Field id="setup-name" label="Factory name" value={name} onChange={(e) => setName(e.target.value)} />
+        <Field
+          id="setup-repos"
+          label="Repositories, one owner/name per line"
+          mono
+          rows={2}
+          value={repoText}
+          onChange={(e) => setRepoText(e.target.value)}
+        />
+        <Button variant="contained" type="submit" sx={{ mt: 1 }}>
+          Save factory.yaml
+        </Button>
       </form>
       {result ? <StepList steps={[result]} /> : null}
-      <p className="muted">
-        Workers, prompts and runners are on the <a href={at(session.factory, "/factory")}>Factory</a> page; stages on the{" "}
-        <a href={at(session.factory, "/blueprint")}>Blueprint</a> page.
-      </p>
-    </section>
+      <Hint sx={{ mt: 2, mb: 0 }}>
+        Workers, prompts and runners are on the <A href={at(session.factory, "/factory")}>Factory</A> page; stages on the{" "}
+        <A href={at(session.factory, "/blueprint")}>Blueprint</A> page.
+      </Hint>
+    </Panel>
   );
 }
 
@@ -248,24 +269,27 @@ function Executor({ session }: { session: Session }) {
   }
 
   return (
-    <section className="panel">
-      <h2>Agent command</h2>
-      <p className="muted">
+    <Panel>
+      <Typography variant="h2" gutterBottom>
+        Agent command
+      </Typography>
+      <Hint>
         The command <code>forge agent</code> runs for workers of one harness type, one argument per line, run without a
         shell. Forge fills in <code>{"{model}"}</code>, <code>{"{reasoningLevel}"}</code>, <code>{"{packet}"}</code>,{" "}
         <code>{"{result}"}</code> and <code>{"{workspace}"}</code>. It replaces this factory&apos;s command for that type; a factory with none uses the forge-wide default from{" "}
         <code>FORGE_EXECUTORS</code>.
-      </p>
+      </Hint>
       <form onSubmit={submit}>
-        <label htmlFor="exec-harness">Harness type</label>
-        <input id="exec-harness" value={harness} onChange={(e) => setHarness(e.target.value)} />
-        <label htmlFor="exec-argv">Arguments</label>
-        <textarea id="exec-argv" style={{ minHeight: "6rem" }} value={text} onChange={(e) => setText(e.target.value)} />
-        <p>
-          <button className="primary" type="submit" disabled={!harness.trim() || argv(text).length === 0}>
-            Save command
-          </button>
-        </p>
+        <Field id="exec-harness" label="Harness type" value={harness} onChange={(e) => setHarness(e.target.value)} />
+        <Field id="exec-argv" label="Arguments" mono rows={4} value={text} onChange={(e) => setText(e.target.value)} />
+        <Button
+          variant="contained"
+          type="submit"
+          disabled={!harness.trim() || argv(text).length === 0}
+          sx={{ mt: 1 }}
+        >
+          Save command
+        </Button>
       </form>
       {result ? (
         <Notice tone="good">
@@ -273,6 +297,6 @@ function Executor({ session }: { session: Session }) {
         </Notice>
       ) : null}
       {error ? <Notice tone="bad">{error}</Notice> : null}
-    </section>
+    </Panel>
   );
 }

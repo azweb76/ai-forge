@@ -5,7 +5,8 @@
 // factory opens at /console/f/payments/runs and the header switches back to default. Phase 5: a
 // signed Sentry delivery shows on Deliveries with its matched automation and the run it opened.
 // Phase 7: two configurations of the reference suite's task run from its pinned commit and are
-// judged, and the comparison marks the trial that ran a different executor argv.
+// judged, and the comparison marks the trial that ran a different executor argv. The MUI console
+// follows the system color scheme until a light or dark pick, which it keeps across reloads.
 import { expect, test, type Page } from "@playwright/test";
 import { createHmac } from "node:crypto";
 import { cpSync, readFileSync, writeFileSync } from "node:fs";
@@ -196,6 +197,27 @@ test("the console page carries a strict policy", async ({ page }) => {
   await page.reload();
   await expect(page.getByLabel("Operator token")).toBeVisible();
   expect(errors.filter((e) => e.includes("Content Security Policy"))).toEqual([]);
+});
+
+test("the color scheme follows the system until one is picked, and the pick survives a reload", async ({ browser }) => {
+  const context = await browser.newContext({ colorScheme: "dark" });
+  const page = await context.newPage();
+  try {
+    await page.goto("/console/");
+    const html = page.locator("html");
+    await expect(html).toHaveClass(/\bdark\b/);
+    await expect(page.getByRole("button", { name: "Match the system" })).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Light", exact: true }).click();
+    await expect(html).toHaveClass(/\blight\b/);
+    // InitColorSchemeScript applies the saved pick before the page paints, under the page's policy.
+    await page.reload();
+    await expect(html).toHaveClass(/\blight\b/);
+    await expect(page.getByRole("button", { name: "Light", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Match the system" }).click();
+    await expect(html).toHaveClass(/\bdark\b/);
+  } finally {
+    await context.close();
+  }
 });
 
 test("a second factory opens from its URL, and the switcher moves to default", async ({ page }) => {
