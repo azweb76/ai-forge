@@ -81,6 +81,17 @@ export default function RunView({ session, runId }: { session: Session; runId: s
                   <th>Attempts per visit</th>
                   <td>{run.budget.maxAttemptsPerVisit}</td>
                 </tr>
+                {run.trial ? (
+                  <tr>
+                    <th>Benchmark trial</th>
+                    <td data-testid="run-trial">
+                      <a href={at(session.factory, `/benchmarks/${encodeURIComponent(run.trial.suite)}`)}>
+                        {run.trial.suite}
+                      </a>{" "}
+                      {run.trial.task}, configuration {run.trial.configuration}
+                    </td>
+                  </tr>
+                ) : null}
                 {run.trigger ? (
                   <tr>
                     <th>Started by</th>

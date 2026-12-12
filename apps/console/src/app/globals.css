@@ -67,3 +67,4 @@ ul.diags { padding-left: 1.1rem; margin: 0.5rem 0; }
 .notice.good { border-color: var(--good); }
 .notice.warn { border-color: var(--warn); }
 code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85em; }
+tr.differs td { background: color-mix(in srgb, var(--bad) 8%, transparent); }

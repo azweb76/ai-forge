@@ -8,7 +8,8 @@ import { createInterface } from "node:readline";
 import { repoRoot, stateFile, type E2EState } from "./env";
 
 /** The agent: slow output on intake (15 lines, one a second) so the browser can follow the log, then the example's stages,
- * and the judge of the implement scorer that setup adds. */
+ * the judge of the implement scorer that setup adds, and benchmark trials: the implementer alone,
+ * which checks that it starts from the task's pinned commit, then Forge's correctness judge. */
 const SCRIPT = `#!/bin/sh
 set -eu
 cat > /dev/null
@@ -25,6 +26,8 @@ case "$FORGE_SESSION_KIND:$FORGE_STAGE" in
   routing:audit) echo '{"next":"handoff"}' > $r ;;
   stage:handoff) echo '{"outputs":"Opened it.","pullRequest":"https://example.test/acme/widgets/pull/1"}' > $r ;;
   scorer:implement) echo "judging"; echo '{"label":"approve"}' > $r ;;
+  stage:implementer) test "$(git -C repos/acme/widgets rev-parse HEAD)" = "$(cat "$(dirname "$0")/start-commit")"; echo '{"outputs":"the diff"}' > $r ;;
+  scorer:) echo "judging the trial"; echo '{"label":"pass"}' > $r ;;
   *) echo "unexpected $FORGE_SESSION_KIND:$FORGE_STAGE" >&2; exit 5 ;;
 esac
 `;
@@ -67,12 +70,23 @@ export default async function setup() {
   git(src, "commit", "-q", "-m", "first widget");
   mkdirSync(join(root, "srv/acme"), { recursive: true });
   git(root, "clone", "-q", "--bare", src, join(root, "srv/acme/widgets.git"));
+  // A second commit on the default branch, so a trial that ignores its pinned first commit fails.
+  const first = execFileSync("git", ["rev-parse", "HEAD"], { cwd: src, encoding: "utf8" }).trim();
+  writeFileSync(join(src, "README.md"), "widgets, two\n");
+  git(src, "commit", "-q", "-am", "second widget");
+  git(src, "push", "-q", join(root, "srv/acme/widgets.git"), "HEAD:main");
+  writeFileSync(join(root, "start-commit"), `${first}\n`);
 
   // The example on the host runner, in its own git work tree so the console shows git status.
   const factory = join(root, "factory");
   cpSync(join(repoRoot, "examples/spec-driven"), factory, { recursive: true });
   const f = join(factory, "factory.yaml");
   writeFileSync(f, readFileSync(f, "utf8").replace("\n  runner: linux\n", "\n") + "scorerDefaults:\n  model: judge-model\n");
+  // The benchmark suite on the host runner, its task pinned to the first widgets commit.
+  const suite = join(factory, "benchmarks/implementation-bench/suite.yaml");
+  writeFileSync(suite, readFileSync(suite, "utf8").replace("\n  runner: linux\n", "\n"));
+  const task = join(factory, "benchmarks/implementation-bench/tasks/dry-run-flag.yaml");
+  writeFileSync(task, readFileSync(task, "utf8").replace(/@[0-9a-f]{40}/, `@${first}`));
   // A scorer on the implement stage, so the run detail shows a score.
   mkdirSync(join(factory, "scorers/implement-review"), { recursive: true });
   writeFileSync(join(factory, "scorers/implement-review/scorer.md"), SCORER);

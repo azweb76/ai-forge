@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 pub const JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/forge.openapi.json"));
 
 /// The latest phase this server implements.
-pub const SERVER_PHASE: i64 = 6;
+pub const SERVER_PHASE: i64 = 7;
 
 #[derive(Debug, Clone)]
 pub struct Operation {

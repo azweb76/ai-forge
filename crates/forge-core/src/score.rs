@@ -258,8 +258,14 @@ pub fn score_run(
             None
         }
     };
+    // A benchmark trial's run is also graded by Forge's correctness judge once it is done.
+    let judge = match &visit {
+        None => crate::bench::judge(tx, &info.id)?,
+        Some(_) => None,
+    };
     let chosen: Vec<&Scorer> = scorers
         .iter()
+        .filter(|s| s.name != crate::bench::CORRECTNESS)
         .filter(|s| match (&s.target, &visit) {
             // A stage scorer grades visits of its stages, nested stages included.
             (Target::Stages(names), Some(v)) => v.mode != "solo" && names.contains(&v.stage),
@@ -269,6 +275,7 @@ pub fn score_run(
             (Target::Task, None) => true,
             _ => false,
         })
+        .chain(judge.iter())
         .collect();
 
     let mut created = false;
@@ -558,6 +565,12 @@ pub(crate) fn accept(tx: &Transaction, env: &Env, s: &SessionRow, raw: &Value) -
         "UPDATE scorer_samples SET status = 'scored', error = NULL WHERE id = ?1",
         [&sample],
     )?;
+    if scorer == crate::bench::CORRECTNESS {
+        tx.execute(
+            "UPDATE benchmark_trials SET correctness = ?2 WHERE run_id = ?1",
+            params![s.run_id, label],
+        )?;
+    }
     Ok(Ok(()))
 }
 

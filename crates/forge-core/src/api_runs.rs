@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 const MAX_BODY: usize = 1 << 20;
 
-fn engine_error(e: EngineError) -> Response {
+pub(crate) fn engine_error(e: EngineError) -> Response {
     match e {
         EngineError::NotFound(m) => problem(StatusCode::NOT_FOUND, m, json!({})),
         EngineError::Conflict(m) => problem(StatusCode::CONFLICT, m, json!({})),

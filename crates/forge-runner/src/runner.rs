@@ -629,6 +629,36 @@ impl Ctx {
                     String::from_utf8_lossy(&out.stderr).trim()
                 );
             }
+            // A benchmark trial pins the commit to start from, in place of the default branch.
+            if let Some(rev) = r.revision.as_deref().filter(|v| !v.is_empty()) {
+                if rev.starts_with('-') || !rev.chars().all(|c| c.is_ascii_alphanumeric() || "._/".contains(c)) {
+                    bail!(
+                        "the revision `{rev}` for {}/{} is not a plain commit or ref",
+                        r.owner,
+                        r.name
+                    );
+                }
+                let checkout = tokio::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&dest)
+                    .args(["checkout", "--quiet", "--detach", rev, "--"])
+                    .env("GIT_TERMINAL_PROMPT", "0")
+                    .stdin(Stdio::null())
+                    .kill_on_drop(true)
+                    .output();
+                let out = tokio::select! {
+                    o = checkout => o.context("run git")?,
+                    _ = until_lost(lease.lost.clone()) => return Ok(()),
+                };
+                if !out.status.success() {
+                    bail!(
+                        "git checkout {rev} in {}/{} failed: {}",
+                        r.owner,
+                        r.name,
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    );
+                }
+            }
         }
         std::fs::write(forge.join("packet.json"), serde_json::to_vec_pretty(&s.packet)?)?;
         std::fs::write(forge.join("prompt.md"), &s.prompt)?;

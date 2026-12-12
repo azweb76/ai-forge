@@ -1080,29 +1080,82 @@ paths:
         "422": { $ref: "#/components/responses/Unprocessable" }
         "500": { $ref: "#/components/responses/InternalError" }
   /factories/{factory}/benchmarks/{suite}/trials:
+    get:
+      operationId: listBenchmarkTrials
+      x-forge-phase: 7
+      tags: [scoring]
+      summary: Compare a suite's trials.
+      description: |
+        The suite's trials in this factory, grouped by task. Each task has one row per
+        configuration, holding that configuration's latest trial and what in its record (starting
+        commits, factory revision, executor argv per harness, image per runner) differs from the
+        record most of the task's rows share. A row with differences is not comparable with the
+        others apart from the configuration under test. `trials` lists every trial, newest first,
+        up to 200. `suite` is the suite's directory slug under `benchmarks/`.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+        - $ref: "#/components/parameters/SuiteSlug"
+      responses:
+        "200":
+          description: The comparison.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BenchmarkComparison"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
     post:
       operationId: createBenchmarkTrial
       x-forge-phase: 7
       tags: [scoring]
       summary: Start a benchmark trial.
+      description: |
+        Runs one task of the suite in one configuration. The factory must validate, as for
+        `createRun`: a suite whose task file is missing answers 422 with that diagnostic. The run's
+        intent is the task's `prompt`; it starts where the suite targets (`worker`, `stage`, or the
+        whole task for `scopeMode: task`, which needs no blueprint), with the configuration's
+        `model` or `harness` for the workers it names, and each repository in `startingRepoRefs`
+        checked out at its commit. A configuration with `x-forge.factoryRef` runs the factory as it
+        is at that git ref. When the run is `done`, Forge's correctness judge grades it against the
+        task's `successCriteria` and stores `pass` or `fail` on the trial. A disabled factory
+        answers 409.
       parameters:
         - $ref: "#/components/parameters/FactoryId"
-        - name: suite
-          in: path
-          required: true
-          schema:
-            type: string
+        - $ref: "#/components/parameters/SuiteSlug"
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/LaterPhaseBody"
+              $ref: "#/components/schemas/BenchmarkTrialRequest"
       responses:
-        "201": { $ref: "#/components/responses/LaterPhaseOk" }
+        "201":
+          description: The trial.
+          headers:
+            Location:
+              description: The trial's run.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BenchmarkTrial"
+          links:
+            GetRun:
+              operationId: getRun
+              parameters:
+                factory: $response.body#/factory
+                runId: $response.body#/run
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "501": { $ref: "#/components/responses/NotImplemented" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "500": { $ref: "#/components/responses/InternalError" }
 components:
   securitySchemes:
     operatorToken:
@@ -1137,6 +1190,13 @@ components:
       name: runId
       in: path
       required: true
+      schema:
+        type: string
+    SuiteSlug:
+      name: suite
+      in: path
+      required: true
+      description: The suite's directory under `benchmarks/`.
       schema:
         type: string
     SessionId:
@@ -1221,12 +1281,6 @@ components:
         application/problem+json:
           schema:
             $ref: "#/components/schemas/Problem"
-    LaterPhaseOk:
-      description: Defined by the phase that lands this operation.
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/LaterPhaseBody"
   schemas:
     Problem:
       type: object
@@ -1264,10 +1318,6 @@ components:
         content:
           type: string
           description: For a 412 from `putFactoryResource`, the file's current text.
-    LaterPhaseBody:
-      type: object
-      description: Placeholder. The phase that lands the operation defines this body.
-      additionalProperties: true
     Severity:
       type: string
       enum: [error, warning, note]
@@ -1785,7 +1835,9 @@ components:
           description: Directory in the session workspace, `repos/<owner>/<name>`.
         revision:
           type: string
-          description: The commit to check out. Absent means the default branch.
+          description: |
+            The commit to check out. Absent means the default branch. A benchmark trial sets it
+            from the task's `startingRepoRefs`.
     Budget:
       type: object
       required: [maxStageVisits, maxAttemptsPerVisit, maxWallClockMinutes, stageVisits, elapsedMinutes]
@@ -1836,6 +1888,8 @@ components:
           description: The automation that started the run, if one did.
         trigger:
           $ref: "#/components/schemas/RunTrigger"
+        trial:
+          $ref: "#/components/schemas/RunTrial"
         createdAt:
           type: string
           format: date-time
@@ -1845,6 +1899,221 @@ components:
         finishedAt:
           type: string
           format: date-time
+    RunTrial:
+      type: object
+      required: [id, suite, task, configuration]
+      description: The benchmark trial that started the run.
+      properties:
+        id:
+          type: string
+        suite:
+          type: string
+        task:
+          type: string
+        configuration:
+          type: string
+    BenchmarkTrialRequest:
+      type: object
+      required: [task]
+      additionalProperties: false
+      properties:
+        task:
+          type: string
+          description: A task slug from the suite's `tasks`.
+        configuration:
+          type: string
+          description: |
+            A configuration `name`. Required when the suite declares configurations; otherwise
+            the trial's configuration is `default`.
+    StartingRepoRef:
+      type: object
+      required: [codeForge, owner, name, ref]
+      properties:
+        codeForge:
+          type: string
+        owner:
+          type: string
+        name:
+          type: string
+        ref:
+          type: string
+          description: The commit the trial checks out.
+    TrialRunnerRecord:
+      type: object
+      properties:
+        image:
+          type: string
+          description: The runner file's `platform.linux.dockerImage`.
+        digest:
+          type: string
+          description: The image digest a runner reported for one of the run's sessions.
+    TrialRecord:
+      type: object
+      required: [snapshot, executors, runners]
+      description: What the trial ran, for comparing trials.
+      properties:
+        factoryCommit:
+          type: string
+          description: The factory's git commit, when it is in a git checkout.
+        snapshot:
+          type: string
+          description: The content hash of the factory snapshot the run used.
+        factoryRef:
+          type: string
+          description: The configuration's `x-forge.factoryRef`, when it ran another revision.
+        executors:
+          type: object
+          description: The executor argv template for each harness the trial uses, the judge's included.
+          additionalProperties:
+            type: array
+            items:
+              type: string
+        runners:
+          type: object
+          description: The image for each runner the trial uses (`host` for the host provider).
+          additionalProperties:
+            $ref: "#/components/schemas/TrialRunnerRecord"
+    TrialCorrectness:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [waiting, skipped, queued, scored, failed, cancelled, none]
+          description: |
+            `waiting` until the run is done, then the judge's sample status. `none` when the run
+            failed or was cancelled, so nothing is judged.
+        result:
+          type: string
+          enum: [pass, fail]
+        error:
+          type: string
+    TrialScore:
+      type: object
+      required: [scorer, label, score, passed]
+      properties:
+        scorer:
+          type: string
+        label:
+          type: string
+        score:
+          type: number
+        passed:
+          type: boolean
+        visit:
+          type: integer
+          format: int64
+    BenchmarkTrial:
+      type: object
+      required:
+        - id
+        - factory
+        - suite
+        - suiteName
+        - task
+        - configuration
+        - run
+        - runStatus
+        - stageVisits
+        - wallClockSeconds
+        - startingRepoRefs
+        - record
+        - correctness
+        - scores
+        - createdAt
+      properties:
+        id:
+          type: string
+        factory:
+          type: string
+        suite:
+          type: string
+          description: The suite's directory slug.
+        suiteName:
+          type: string
+        task:
+          type: string
+        configuration:
+          type: string
+        run:
+          type: string
+        runStatus:
+          $ref: "#/components/schemas/RunStatus"
+        stageVisits:
+          type: integer
+          format: int64
+        wallClockSeconds:
+          type: integer
+          format: int64
+          description: From the run's start to its end, or to now while it runs.
+        startingRepoRefs:
+          type: array
+          items:
+            $ref: "#/components/schemas/StartingRepoRef"
+        record:
+          $ref: "#/components/schemas/TrialRecord"
+        correctness:
+          $ref: "#/components/schemas/TrialCorrectness"
+        scores:
+          type: array
+          description: The run's scores from the factory's scorers, oldest first.
+          items:
+            $ref: "#/components/schemas/TrialScore"
+        createdAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+    BenchmarkRow:
+      type: object
+      required: [configuration, trials, comparable, differs, trial]
+      properties:
+        configuration:
+          type: string
+        trials:
+          type: integer
+          format: int64
+          description: How many trials ran this task in this configuration.
+        comparable:
+          type: boolean
+        differs:
+          type: array
+          description: |
+            What in this row's record differs from the record most rows share, such as
+            `executor argv for claude-code` or `image for runner linux`.
+          items:
+            type: string
+        trial:
+          $ref: "#/components/schemas/BenchmarkTrial"
+    BenchmarkTask:
+      type: object
+      required: [task, rows]
+      properties:
+        task:
+          type: string
+        rows:
+          type: array
+          items:
+            $ref: "#/components/schemas/BenchmarkRow"
+    BenchmarkComparison:
+      type: object
+      required: [factory, suite, name, tasks, trials]
+      properties:
+        factory:
+          type: string
+        suite:
+          type: string
+        name:
+          type: string
+        tasks:
+          type: array
+          items:
+            $ref: "#/components/schemas/BenchmarkTask"
+        trials:
+          type: array
+          items:
+            $ref: "#/components/schemas/BenchmarkTrial"
     RunTrigger:
       type: object
       required: [automation, kind]
@@ -2292,6 +2561,8 @@ components:
           description: The automation that started the run, if one did.
         trigger:
           $ref: "#/components/schemas/RunTrigger"
+        trial:
+          $ref: "#/components/schemas/RunTrial"
         createdAt:
           type: string
           format: date-time

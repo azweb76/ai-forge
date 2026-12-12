@@ -7,8 +7,8 @@ use crate::api_doc::{self, Operation};
 use crate::console::{self, Console};
 use crate::db::{Db, OperatorToken};
 use crate::{
-    api_factories, api_factory, api_intake, api_runs, factories, git, inspect, runs, scheduler, schemas, tokens,
-    validate,
+    api_bench, api_factories, api_factory, api_intake, api_runs, factories, git, inspect, runs, scheduler, schemas,
+    tokens, validate,
 };
 use anyhow::{Context, bail};
 use axum::Router;
@@ -464,6 +464,12 @@ pub fn handlers() -> BTreeMap<&'static str, Handler> {
     m.insert("cancelRun", |s, r| Box::pin(api_runs::cancel_run(s, r)));
     m.insert("answerGate", |s, r| Box::pin(api_runs::answer_gate(s, r)));
     m.insert("scoreRun", |s, r| Box::pin(api_runs::score_run(s, r)));
+    m.insert("createBenchmarkTrial", |s, r| {
+        Box::pin(api_bench::create_benchmark_trial(s, r))
+    });
+    m.insert("listBenchmarkTrials", |s, r| {
+        Box::pin(api_bench::list_benchmark_trials(s, r))
+    });
     m.insert("registerRunner", |s, r| Box::pin(api_runs::register_runner(s, r)));
     m.insert("listRunners", |s, r| Box::pin(api_runs::list_runners(s, r)));
     m.insert("claimSession", |s, r| Box::pin(api_runs::claim_session(s, r)));

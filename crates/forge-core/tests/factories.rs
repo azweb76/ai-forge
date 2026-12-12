@@ -437,7 +437,7 @@ async fn a_phase_4_database_keeps_its_runs_and_tokens_under_default() {
         .unwrap();
     }
     let db = Db::open_with(&db_path, None).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 6);
+    assert_eq!(db.schema_version().unwrap(), 7);
     assert_eq!(db.factories().unwrap().len(), 1);
     assert_eq!(
         db.executors().unwrap().len(),

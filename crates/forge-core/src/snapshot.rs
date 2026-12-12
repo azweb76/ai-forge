@@ -119,6 +119,25 @@ impl Snapshot {
         Blueprint::read(&self.factory)
     }
 
+    /// The blueprint, or, for a factory without one, the foreman alone (spec §5.8: without a
+    /// blueprint the foreman drives the task on its own). `None` when there is neither.
+    pub fn plan(&self) -> Option<Blueprint> {
+        self.blueprint()
+            .or_else(|| self.foreman().map(|f| Blueprint::foreman_only(&f)))
+    }
+
+    /// The one worker whose `workerRole` is `foreman`.
+    pub fn foreman(&self) -> Option<String> {
+        let mut it = self
+            .workers
+            .iter()
+            .filter(|(_, w)| w.front.get("workerRole").and_then(Value::as_str) == Some("foreman"));
+        match (it.next(), it.next()) {
+            (Some((name, _)), None) => Some(name.clone()),
+            _ => None,
+        }
+    }
+
     /// A worker's skills: factory skills, with a worker skill of the same name in its place.
     pub fn skills_for(&self, worker: &str) -> Vec<&Skill> {
         let own: Vec<&Skill> = self

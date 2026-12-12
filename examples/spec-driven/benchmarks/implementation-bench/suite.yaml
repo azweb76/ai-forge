@@ -1,0 +1,22 @@
+name: Implementation bench
+description: >-
+  The implementer alone on small, checkable changes to acme/widgets, on Claude Code at two models. Each task
+  starts from a pinned commit, so trials of the same task compare.
+worker: implementer
+correctnessScorer:
+  runner: linux
+  model: sonnet
+configurations:
+  - name: sonnet
+    workers:
+      - worker: implementer
+        harness:
+          type: claude-code
+          model: sonnet
+  - name: opus
+    workers:
+      - worker: implementer
+        harness:
+          type: claude-code
+          model: opus
+tasks: [dry-run-flag]

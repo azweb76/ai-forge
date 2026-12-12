@@ -1,8 +1,10 @@
+pub mod api_bench;
 pub mod api_doc;
 pub mod api_factories;
 pub mod api_factory;
 pub mod api_intake;
 pub mod api_runs;
+pub mod bench;
 pub mod blueprint;
 pub mod console;
 pub mod cron;

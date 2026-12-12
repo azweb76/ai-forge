@@ -89,6 +89,7 @@ Operator operations take the factory in the path, `/factories/{factory}/...`. Ru
 | `getDelivery` | `GET /factories/{factory}/deliveries/{deliveryId}` | 5 |
 | `scoreRun` | `POST /factories/{factory}/runs/{runId}/scores` | 6 |
 | `createBenchmarkTrial` | `POST /factories/{factory}/benchmarks/{suite}/trials` | 7 |
+| `listBenchmarkTrials` | `GET /factories/{factory}/benchmarks/{suite}/trials` | 7 |
 | `listReadySessions` | `GET /sessions/ready` | 9 |
 | `getRunnerEndpoint` | `GET /factories/{factory}/runner-endpoints/{name}` | 9 |
 
@@ -112,7 +113,7 @@ SQLite is the runtime record. The Open Factory Spec stays the files in the repo.
 | `webhook_deliveries` | Factory id, webhook or provider name, event, sender's delivery id, duplicate flag, status, each automation's filter result, run ids | 5 |
 | `scorer_samples` | Factory id, run, visit or none for a task scorer, scorer, sampling rate, the draw and whether it was sampled, the judge's session, status | 6 |
 | `scores` | Scorer name, label, numeric score, passing score and whether it passed, visit or run id | 6 |
-| `benchmark_trials` | Factory id, suite, task slug, configuration, run id, pinned SHAs, factory revision, executor argv, image digest, correctness result | 7 |
+| `benchmark_trials` | Factory id, suite, task slug, configuration, run id, pinned SHAs, factory revision (commit, snapshot hash, `x-forge.factoryRef`), executor argv per harness, image per runner, the correctness judge's settings, correctness result. Image digests are read from the run's sessions. | 7 |
 
 Migrations live in `crates/forge-core`. The runner receives a packet file in its workspace. Log chunks arrive during the session through `appendSessionLog`. After the session, the server copies the result into SQLite.
 

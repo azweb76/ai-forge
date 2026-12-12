@@ -9,6 +9,7 @@ import Runners from "./Runners";
 import Deliveries, { DeliveryView } from "./Deliveries";
 import Factory from "./Factory";
 import Blueprint from "./Blueprint";
+import Benchmarks from "./Benchmarks";
 import Setup from "./Setup";
 
 /** A signed-in token, with the factory the view works on. */
@@ -30,6 +31,7 @@ const NAV: [string, string][] = [
   ["/runners", "Runners"],
   ["/factory", "Factory"],
   ["/blueprint", "Blueprint"],
+  ["/benchmarks", "Benchmarks"],
   ["/setup", "Setup"],
 ];
 
@@ -104,6 +106,9 @@ export default function App() {
       break;
     case "blueprint":
       view = <Blueprint session={session} />;
+      break;
+    case "benchmarks":
+      view = <Benchmarks session={session} suite={id || null} />;
       break;
     case "setup":
       view = <Setup session={session} onFactoriesChanged={refresh} />;

@@ -354,6 +354,32 @@ const MIGRATION_6: &str = "
     CREATE INDEX sessions_ready_by_factory ON sessions (status, factory_id, created_at);
 ";
 
+/// Phase 7: benchmarks. One row for each trial: the run it started, what it pinned, and what it
+/// ran (the factory revision, each harness's executor argv, each runner's image), so two trials
+/// can be compared. `judge` is the correctness judge's model and runner, resolved when the trial
+/// started. `correctness` is the judge's `pass` or `fail` once it is stored.
+const MIGRATION_7: &str = "
+    CREATE TABLE benchmark_trials (
+        id              TEXT PRIMARY KEY,
+        factory_id      TEXT NOT NULL REFERENCES factories(id),
+        suite           TEXT NOT NULL,
+        suite_name      TEXT NOT NULL,
+        task            TEXT NOT NULL,
+        configuration   TEXT NOT NULL,
+        run_id          TEXT NOT NULL UNIQUE REFERENCES runs(id),
+        starting_refs   TEXT NOT NULL,
+        factory_commit  TEXT,
+        snapshot_hash   TEXT NOT NULL,
+        factory_ref     TEXT,
+        executors       TEXT NOT NULL,
+        runners         TEXT NOT NULL,
+        judge           TEXT NOT NULL,
+        correctness     TEXT CHECK (correctness IN ('pass', 'fail')),
+        created_at      INTEGER NOT NULL
+    );
+    CREATE INDEX benchmark_trials_by_suite ON benchmark_trials (factory_id, suite, created_at);
+";
+
 /// The factory id an existing install's rows move under.
 pub const DEFAULT_FACTORY: &str = "default";
 
@@ -592,6 +618,10 @@ impl Db {
         if current < 6 {
             tx.execute_batch(MIGRATION_6)?;
             tx.execute("INSERT INTO schema_migrations (version) VALUES (6)", [])?;
+        }
+        if current < 7 {
+            tx.execute_batch(MIGRATION_7)?;
+            tx.execute("INSERT INTO schema_migrations (version) VALUES (7)", [])?;
         }
         let broken: Option<String> = tx
             .query_row("SELECT \"table\" FROM pragma_foreign_key_check LIMIT 1", [], |r| {

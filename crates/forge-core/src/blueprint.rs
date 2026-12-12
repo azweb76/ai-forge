@@ -65,6 +65,23 @@ pub struct Stage {
 }
 
 impl Blueprint {
+    /// The plan of a factory with no blueprint: one root scope that the foreman drives alone,
+    /// with no stages. A run of it is one `solo` visit of the foreman.
+    pub fn foreman_only(foreman: &str) -> Blueprint {
+        Blueprint {
+            worker: foreman.to_string(),
+            scopes: vec![Scope {
+                owner: None,
+                pointer: "/blueprint".into(),
+                worker: foreman.to_string(),
+                start: Vec::new(),
+                stages: Vec::new(),
+                depth: 0,
+            }],
+            stages: Vec::new(),
+        }
+    }
+
     pub fn read(factory: &Value) -> Option<Blueprint> {
         let bp = factory.get("blueprint")?.as_object()?;
         let worker = bp.get("worker").and_then(Value::as_str).unwrap_or("").to_string();

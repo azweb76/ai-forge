@@ -4,6 +4,8 @@
 // and lists the runner that registered. See design/phases/04-console.md. Phase 4b: a second
 // factory opens at /console/f/payments/runs and the header switches back to default. Phase 5: a
 // signed Sentry delivery shows on Deliveries with its matched automation and the run it opened.
+// Phase 7: two configurations of the reference suite's task run from its pinned commit and are
+// judged, and the comparison marks the trial that ran a different executor argv.
 import { expect, test, type Page } from "@playwright/test";
 import { createHmac } from "node:crypto";
 import { cpSync, readFileSync, writeFileSync } from "node:fs";
@@ -271,6 +273,66 @@ test("a signed Sentry delivery shows its matched automation and its run", async 
   await expect(page.getByTestId("run-trigger")).toContainText("webhook sentry");
   const r = await api(`/factories/default/runs/${runId}/cancel`, { method: "POST" });
   expect(r.status).toBe(200);
+});
+
+test("benchmark trials compare per configuration and mark a different executor argv", async ({ page }) => {
+  // Three trials, each a stage session and a judge on the one agent.
+  test.setTimeout(360_000);
+  await signIn(page);
+  await page.getByRole("link", { name: "Benchmarks" }).click();
+  await page.getByRole("table", { name: "Suites" }).getByRole("link", { name: "Implementation bench" }).click();
+  await expect(page.getByRole("heading", { name: "Implementation bench" })).toBeVisible();
+
+  const start = async (configuration: string) => {
+    await page.getByLabel("Task").selectOption("dry-run-flag");
+    await page.getByLabel("Configuration").selectOption(configuration);
+    await page.getByRole("button", { name: "Start trial" }).click();
+    await expect(page.getByRole("status").filter({ hasText: `Started ${configuration} on dry-run-flag` })).toBeVisible();
+  };
+  const row = (configuration: string) => page.getByTestId(`trial-dry-run-flag-${configuration}`);
+
+  // The fake implementer fails unless the widgets checkout is at the task's pinned commit, so a
+  // pass from the judge means the trial started there.
+  await start("sonnet");
+  await expect(row("sonnet")).toContainText("pass", { timeout: 90_000 });
+  await start("opus");
+  await expect(row("opus")).toContainText("pass", { timeout: 90_000 });
+  await expect(row("sonnet").getByRole("cell").last()).toHaveText("yes");
+  await expect(row("opus").getByRole("cell").last()).toHaveText("yes");
+
+  // The operator changes the claude-code argv; the next sonnet trial ran something else.
+  const script = join(e2eState().root, "fake-agent.sh");
+  const put = await api("/factories/default/executors/claude-code", {
+    method: "PUT",
+    body: JSON.stringify({ argv: ["/bin/sh", script, "--verbose"] }),
+  });
+  expect(put.status).toBe(200);
+  try {
+    await start("sonnet");
+    await expect(row("sonnet")).toContainText("latest of 2");
+    await expect(row("sonnet")).toContainText("pass", { timeout: 90_000 });
+    await expect(row("sonnet")).toHaveClass(/differs/);
+    await expect(row("sonnet")).toContainText("differs: executor argv for claude-code");
+    await expect(row("opus")).not.toHaveClass(/differs/);
+
+    const cmp = await api<{ tasks: { rows: { configuration: string; comparable: boolean; differs: string[] }[] }[] }>(
+      "/factories/default/benchmarks/implementation-bench/trials",
+    );
+    expect(cmp.body.tasks[0].rows).toEqual([
+      expect.objectContaining({ configuration: "sonnet", comparable: false, differs: ["executor argv for claude-code"] }),
+      expect.objectContaining({ configuration: "opus", comparable: true }),
+    ]);
+
+    // The run view links back to its trial.
+    await row("sonnet").getByRole("link").first().click();
+    await expect(page.getByTestId("run-trial")).toContainText("implementation-bench");
+    await expect(page.getByTestId("run-trial")).toContainText("configuration sonnet");
+  } finally {
+    await api("/factories/default/executors/claude-code", {
+      method: "PUT",
+      body: JSON.stringify({ argv: ["/bin/sh", script] }),
+    });
+  }
 });
 
 async function cancel(id: string) {

@@ -118,6 +118,28 @@ pub struct Origin {
     /// Set by `create_run`: for a delivery, the target worker's secrets. No session gets others.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_cap: Option<Vec<String>>,
+    /// For a benchmark trial (kind `benchmark`): the trial, its configuration's overrides and
+    /// the commits it pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub benchmark: Option<Trial>,
+}
+
+/// What a benchmark trial adds to its run (phase 7).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Trial {
+    /// The `benchmark_trials` row.
+    pub id: String,
+    /// The suite's directory slug.
+    pub suite: String,
+    pub task: String,
+    pub configuration: String,
+    /// `model` or `harness` overrides by worker, from the configuration.
+    #[serde(default)]
+    pub overrides: BTreeMap<String, Value>,
+    /// The task's `startingRepoRefs`, each as `{ codeForge, owner, name, ref }`.
+    #[serde(default)]
+    pub refs: Vec<Value>,
 }
 
 impl Origin {
@@ -140,6 +162,14 @@ impl Origin {
 
     /// The `trigger` field of the `Run` view.
     pub fn view(&self) -> Value {
+        if let Some(t) = &self.benchmark {
+            return json!({
+                "id": t.id,
+                "suite": t.suite,
+                "task": t.task,
+                "configuration": t.configuration,
+            });
+        }
         let mut m = Map::new();
         m.insert("automation".into(), json!(self.automation));
         m.insert("kind".into(), json!(self.kind));
@@ -387,8 +417,8 @@ fn load_ctx(tx: &Transaction, run_id: &str) -> R<Ctx> {
     let snap: Snapshot = serde_json::from_str(&tree)
         .map_err(|e| EngineError::Conflict(format!("the run's snapshot does not load: {e}")))?;
     let bp = snap
-        .blueprint()
-        .ok_or_else(|| EngineError::Conflict("the run's snapshot has no blueprint".into()))?;
+        .plan()
+        .ok_or_else(|| EngineError::Conflict("the run's snapshot has no blueprint and no foreman".into()))?;
     let executors = load_executors(tx, &run.factory)?;
     Ok(Ctx {
         run,
@@ -431,7 +461,7 @@ impl Ctx {
 
 /// Resolves `worker` for a run: its inheritance, then, for the worker an automation targets, the
 /// automation's overrides, then the cap on secrets a delivery's run may hold.
-fn resolve_in(snap: &Snapshot, origin: Option<&Origin>, worker: &str) -> Result<Resolved, String> {
+pub(crate) fn resolve_in(snap: &Snapshot, origin: Option<&Origin>, worker: &str) -> Result<Resolved, String> {
     let front = snap
         .workers
         .get(worker)
@@ -439,8 +469,12 @@ fn resolve_in(snap: &Snapshot, origin: Option<&Origin>, worker: &str) -> Result<
         .ok_or_else(|| format!("worker `{worker}` is not in the run's snapshot"))?;
     let mut r = resolve::resolve(&snap.factory, worker, &front)?;
     if let Some(o) = origin {
-        if o.worker.as_deref() == Some(worker) {
+        if o.worker.as_deref() == Some(worker) && o.benchmark.is_none() {
             r = resolve::apply_automation(&snap.factory, r, &o.front)?;
+        }
+        // A benchmark configuration overrides `model` or `harness` for the workers it names.
+        if let Some(ov) = o.benchmark.as_ref().and_then(|t| t.overrides.get(worker)) {
+            r = resolve::apply_automation(&snap.factory, r, ov)?;
         }
         if let Some(cap) = &o.secret_cap {
             r.secrets.retain(|s| cap.contains(s));
@@ -590,6 +624,27 @@ fn repositories(
         .collect())
 }
 
+/// Checks out each pinned commit: a repository the run already prepares gets its `revision`; one it
+/// does not is added. A trial ignores the factory's default branch for the repositories it pins.
+fn pin(repos: &mut Vec<Value>, refs: &[Value]) {
+    for p in refs {
+        let key = |r: &Value| (r["codeForge"].clone(), r["owner"].clone(), r["name"].clone());
+        match repos.iter_mut().find(|r| key(r) == key(p)) {
+            Some(r) => r["revision"] = p["ref"].clone(),
+            None => {
+                let (o, n) = (p["owner"].as_str().unwrap_or(""), p["name"].as_str().unwrap_or(""));
+                repos.push(json!({
+                    "codeForge": p["codeForge"],
+                    "owner": o,
+                    "name": n,
+                    "path": format!("repos/{o}/{n}"),
+                    "revision": p["ref"],
+                }));
+            }
+        }
+    }
+}
+
 /// Validates the factory, stores the snapshot and the run, and queues the first session.
 pub fn create_run(
     tx: &Transaction,
@@ -621,14 +676,16 @@ pub fn create_run(
             vec![diagnostic("snapshot", "", "", e)],
         )
     })?;
-    let bp = snap.blueprint().ok_or_else(|| {
+    // Without a blueprint, the foreman drives the run alone.
+    let has_blueprint = snap.blueprint().is_some();
+    let bp = snap.plan().ok_or_else(|| {
         EngineError::Unprocessable(
-            "factory.yaml has no blueprint; phase 2 runs blueprints".into(),
+            "factory.yaml has no blueprint and no foreman".into(),
             vec![diagnostic(
                 "run-blueprint",
                 "factory.yaml",
                 "/blueprint",
-                "a run needs a blueprint".into(),
+                "a run needs a blueprint or a foreman".into(),
             )],
         )
     })?;
@@ -638,7 +695,10 @@ pub fn create_run(
     let mut origin = origin;
     let mut solo: Option<String> = None;
     if let Some(o) = origin.as_mut() {
-        let file = format!("automations/{}/automation.md", o.automation);
+        let file = match &o.benchmark {
+            Some(t) => format!("benchmarks/{}/suite.yaml", t.suite),
+            None => format!("automations/{}/automation.md", o.automation),
+        };
         if let Some(stage) = o.stage().map(str::to_string) {
             if bp.stage(&stage).is_none() {
                 diags.push(diagnostic(
@@ -669,6 +729,9 @@ pub fn create_run(
             }
             o.worker = Some(w);
         }
+    }
+    if !has_blueprint && solo.is_none() && origin.as_ref().and_then(|o| o.stage()).is_none() {
+        solo = Some(bp.scopes[0].worker.clone());
     }
     let mut workers: Vec<&str> = bp.scopes.iter().map(|s| s.worker.as_str()).collect();
     workers.extend(bp.stages.iter().map(|s| s.worker.as_str()));
@@ -710,7 +773,12 @@ pub fn create_run(
         }
     };
     let repos = match repositories(&snap.factory, &required, &req.repositories) {
-        Ok(r) => r,
+        Ok(mut r) => {
+            if let Some(t) = origin.as_ref().and_then(|o| o.benchmark.as_ref()) {
+                pin(&mut r, &t.refs);
+            }
+            r
+        }
         Err(d) => {
             diags.extend(d);
             Vec::new()
@@ -781,6 +849,65 @@ pub fn create_run(
         (None, None) => enter_scope(tx, env, &mut ctx, 0)?,
     }
     Ok(id)
+}
+
+/// What a run will run, for a benchmark trial's record: the snapshot's hash and git commit, the
+/// executor argv template of each harness its workers resolve to, and each runner they name,
+/// with the image its runner file gives. A run that is one `solo` visit counts that worker only.
+#[allow(clippy::type_complexity)]
+pub(crate) fn run_record(
+    tx: &Transaction,
+    run: &str,
+) -> R<(
+    String,
+    Option<String>,
+    BTreeMap<String, Vec<String>>,
+    BTreeMap<String, Value>,
+)> {
+    let ctx = load_ctx(tx, run)?;
+    let (hash, commit): (String, Option<String>) = tx.query_row(
+        "SELECT s.content_hash, s.git_commit FROM runs r JOIN factory_snapshots s ON s.id = r.snapshot_id
+         WHERE r.id = ?1",
+        [run],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let solo: Option<String> = tx
+        .query_row(
+            "SELECT worker FROM stage_visits WHERE run_id = ?1 AND mode = 'solo' ORDER BY seq LIMIT 1",
+            [run],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let workers: Vec<String> = match solo {
+        Some(w) => vec![w],
+        None => {
+            let mut ws: Vec<String> = ctx.bp.scopes.iter().map(|s| s.worker.clone()).collect();
+            ws.extend(ctx.bp.stages.iter().map(|s| s.worker.clone()));
+            ws
+        }
+    };
+    let mut executors = BTreeMap::new();
+    let mut runners = BTreeMap::new();
+    for w in workers {
+        let Ok(r) = ctx.resolve(&w) else { continue };
+        if let Some(argv) = ctx.executors.get(r.executor()) {
+            executors.insert(r.executor().to_string(), argv.clone());
+        }
+        let name = r.runner.clone().unwrap_or_else(|| HOST_RUNNER.to_string());
+        runners.insert(name.clone(), runner_image(ctx.snap.runners.get(&name)));
+    }
+    Ok((hash, commit, executors, runners))
+}
+
+/// `{ "image": ... }` from a runner file's Linux Docker image, or `{}` for a runner with none.
+pub(crate) fn runner_image(spec: Option<&Value>) -> Value {
+    match spec
+        .and_then(|s| s.pointer("/platform/linux/dockerImage"))
+        .and_then(Value::as_str)
+    {
+        Some(i) => json!({ "image": i }),
+        None => json!({}),
+    }
 }
 
 // ---- moving through the blueprint ----------------------------------------------------------
@@ -2093,9 +2220,15 @@ fn summary(tx: &rusqlite::Connection, run: &str) -> R<Map<String, Value>> {
                 let origin: Option<Origin> = r
                     .get::<_, Option<String>>(11)?
                     .and_then(|o| serde_json::from_str(&o).ok());
-                put(&mut m, "automation", origin.as_ref().map(|o| o.automation.clone()));
-                if let Some(o) = origin {
-                    m.insert("trigger".into(), o.view());
+                match origin {
+                    Some(o) if o.benchmark.is_some() => {
+                        m.insert("trial".into(), o.view());
+                    }
+                    Some(o) => {
+                        m.insert("automation".into(), Value::String(o.automation.clone()));
+                        m.insert("trigger".into(), o.view());
+                    }
+                    None => {}
                 }
                 Ok(m)
             },

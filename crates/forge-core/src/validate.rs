@@ -921,7 +921,15 @@ impl<'a> Ctx<'a> {
                 );
             }
             if let Some(name) = s(v, "name") {
-                if let Some(other) = names.get(&name) {
+                if name == crate::bench::CORRECTNESS {
+                    self.err(
+                        "scorer-name-reserved",
+                        &sc.file,
+                        Some(doc),
+                        "/name",
+                        format!("scorer name `{name}` is Forge's benchmark correctness judge; choose another"),
+                    );
+                } else if let Some(other) = names.get(&name) {
                     self.err(
                         "scorer-name-unique",
                         &sc.file,

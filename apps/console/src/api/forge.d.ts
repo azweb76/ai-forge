@@ -607,9 +607,29 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Compare a suite's trials.
+         * @description The suite's trials in this factory, grouped by task. Each task has one row per
+         *     configuration, holding that configuration's latest trial and what in its record (starting
+         *     commits, factory revision, executor argv per harness, image per runner) differs from the
+         *     record most of the task's rows share. A row with differences is not comparable with the
+         *     others apart from the configuration under test. `trials` lists every trial, newest first,
+         *     up to 200. `suite` is the suite's directory slug under `benchmarks/`.
+         */
+        get: operations["listBenchmarkTrials"];
         put?: never;
-        /** Start a benchmark trial. */
+        /**
+         * Start a benchmark trial.
+         * @description Runs one task of the suite in one configuration. The factory must validate, as for
+         *     `createRun`: a suite whose task file is missing answers 422 with that diagnostic. The run's
+         *     intent is the task's `prompt`; it starts where the suite targets (`worker`, `stage`, or the
+         *     whole task for `scopeMode: task`, which needs no blueprint), with the configuration's
+         *     `model` or `harness` for the workers it names, and each repository in `startingRepoRefs`
+         *     checked out at its commit. A configuration with `x-forge.factoryRef` runs the factory as it
+         *     is at that git ref. When the run is `done`, Forge's correctness judge grades it against the
+         *     task's `successCriteria` and stores `pass` or `fail` on the trial. A disabled factory
+         *     answers 409.
+         */
         post: operations["createBenchmarkTrial"];
         delete?: never;
         options?: never;
@@ -643,10 +663,6 @@ export interface components {
             etag?: string;
             /** @description For a 412 from `putFactoryResource`, the file's current text. */
             content?: string;
-        };
-        /** @description Placeholder. The phase that lands the operation defines this body. */
-        LaterPhaseBody: {
-            [key: string]: unknown;
         };
         /** @enum {string} */
         Severity: "error" | "warning" | "note";
@@ -925,7 +941,10 @@ export interface components {
             name: string;
             /** @description Directory in the session workspace, `repos/<owner>/<name>`. */
             path: string;
-            /** @description The commit to check out. Absent means the default branch. */
+            /**
+             * @description The commit to check out. Absent means the default branch. A benchmark trial sets it
+             *     from the task's `startingRepoRefs`.
+             */
             revision?: string;
         };
         Budget: {
@@ -960,12 +979,131 @@ export interface components {
             /** @description The automation that started the run, if one did. */
             automation?: string;
             trigger?: components["schemas"]["RunTrigger"];
+            trial?: components["schemas"]["RunTrial"];
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
             updatedAt: string;
             /** Format: date-time */
             finishedAt?: string;
+        };
+        /** @description The benchmark trial that started the run. */
+        RunTrial: {
+            id: string;
+            suite: string;
+            task: string;
+            configuration: string;
+        };
+        BenchmarkTrialRequest: {
+            /** @description A task slug from the suite's `tasks`. */
+            task: string;
+            /**
+             * @description A configuration `name`. Required when the suite declares configurations; otherwise
+             *     the trial's configuration is `default`.
+             */
+            configuration?: string;
+        };
+        StartingRepoRef: {
+            codeForge: string;
+            owner: string;
+            name: string;
+            /** @description The commit the trial checks out. */
+            ref: string;
+        };
+        TrialRunnerRecord: {
+            /** @description The runner file's `platform.linux.dockerImage`. */
+            image?: string;
+            /** @description The image digest a runner reported for one of the run's sessions. */
+            digest?: string;
+        };
+        /** @description What the trial ran, for comparing trials. */
+        TrialRecord: {
+            /** @description The factory's git commit, when it is in a git checkout. */
+            factoryCommit?: string;
+            /** @description The content hash of the factory snapshot the run used. */
+            snapshot: string;
+            /** @description The configuration's `x-forge.factoryRef`, when it ran another revision. */
+            factoryRef?: string;
+            /** @description The executor argv template for each harness the trial uses, the judge's included. */
+            executors: {
+                [key: string]: string[];
+            };
+            /** @description The image for each runner the trial uses (`host` for the host provider). */
+            runners: {
+                [key: string]: components["schemas"]["TrialRunnerRecord"];
+            };
+        };
+        TrialCorrectness: {
+            /**
+             * @description `waiting` until the run is done, then the judge's sample status. `none` when the run
+             *     failed or was cancelled, so nothing is judged.
+             * @enum {string}
+             */
+            status: "waiting" | "skipped" | "queued" | "scored" | "failed" | "cancelled" | "none";
+            /** @enum {string} */
+            result?: "pass" | "fail";
+            error?: string;
+        };
+        TrialScore: {
+            scorer: string;
+            label: string;
+            score: number;
+            passed: boolean;
+            /** Format: int64 */
+            visit?: number;
+        };
+        BenchmarkTrial: {
+            id: string;
+            factory: string;
+            /** @description The suite's directory slug. */
+            suite: string;
+            suiteName: string;
+            task: string;
+            configuration: string;
+            run: string;
+            runStatus: components["schemas"]["RunStatus"];
+            /** Format: int64 */
+            stageVisits: number;
+            /**
+             * Format: int64
+             * @description From the run's start to its end, or to now while it runs.
+             */
+            wallClockSeconds: number;
+            startingRepoRefs: components["schemas"]["StartingRepoRef"][];
+            record: components["schemas"]["TrialRecord"];
+            correctness: components["schemas"]["TrialCorrectness"];
+            /** @description The run's scores from the factory's scorers, oldest first. */
+            scores: components["schemas"]["TrialScore"][];
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            finishedAt?: string;
+        };
+        BenchmarkRow: {
+            configuration: string;
+            /**
+             * Format: int64
+             * @description How many trials ran this task in this configuration.
+             */
+            trials: number;
+            comparable: boolean;
+            /**
+             * @description What in this row's record differs from the record most rows share, such as
+             *     `executor argv for claude-code` or `image for runner linux`.
+             */
+            differs: string[];
+            trial: components["schemas"]["BenchmarkTrial"];
+        };
+        BenchmarkTask: {
+            task: string;
+            rows: components["schemas"]["BenchmarkRow"][];
+        };
+        BenchmarkComparison: {
+            factory: string;
+            suite: string;
+            name: string;
+            tasks: components["schemas"]["BenchmarkTask"][];
+            trials: components["schemas"]["BenchmarkTrial"][];
         };
         /** @description How an automation started the run. */
         RunTrigger: {
@@ -1246,6 +1384,7 @@ export interface components {
             /** @description The automation that started the run, if one did. */
             automation?: string;
             trigger?: components["schemas"]["RunTrigger"];
+            trial?: components["schemas"]["RunTrial"];
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -1850,20 +1989,13 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description Defined by the phase that lands this operation. */
-        LaterPhaseOk: {
-            headers: {
-                [name: string]: unknown;
-            };
-            content: {
-                "application/json": components["schemas"]["LaterPhaseBody"];
-            };
-        };
     };
     parameters: {
         /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
         FactoryId: string;
         RunId: string;
+        /** @description The suite's directory under `benchmarks/`. */
+        SuiteSlug: string;
         SessionId: string;
         /**
          * @description A spec kind and id, with each `/` percent-encoded: `factory`, `blueprint`,
@@ -2888,6 +3020,35 @@ export interface operations {
             500: components["responses"]["InternalError"];
         };
     };
+    listBenchmarkTrials: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+                /** @description The suite's directory under `benchmarks/`. */
+                suite: components["parameters"]["SuiteSlug"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The comparison. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BenchmarkComparison"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
     createBenchmarkTrial: {
         parameters: {
             query?: never;
@@ -2895,20 +3056,36 @@ export interface operations {
             path: {
                 /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
                 factory: components["parameters"]["FactoryId"];
-                suite: string;
+                /** @description The suite's directory under `benchmarks/`. */
+                suite: components["parameters"]["SuiteSlug"];
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["LaterPhaseBody"];
+                "application/json": components["schemas"]["BenchmarkTrialRequest"];
             };
         };
         responses: {
-            201: components["responses"]["LaterPhaseOk"];
+            /** @description The trial. */
+            201: {
+                headers: {
+                    /** @description The trial's run. */
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BenchmarkTrial"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             421: components["responses"]["MisdirectedRequest"];
-            501: components["responses"]["NotImplemented"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
         };
     };
 }
