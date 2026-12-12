@@ -16,6 +16,7 @@ import TableRow from "@mui/material/TableRow";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import { DataTable, Field, Hint, Notice, Panel, Pre, SelectField, Tone, When, usePoll } from "./ui";
+import { HelpHeading } from "./Docs";
 
 /** `listRunners`: the machines that registered and the endpoints with tokens. `putRunnerEndpoint`
  * issues an endpoint's token, shown once. */
@@ -100,9 +101,9 @@ export default function Runners({ session }: { session: Session }) {
         )}
       </Panel>
       <Panel>
-        <Typography variant="h2" gutterBottom>
+        <HelpHeading variant="h2" topic="runners.endpoints">
           Endpoints
-        </Typography>
+        </HelpHeading>
         {list ? (
           <DataTable label="Endpoints">
             <TableHead>

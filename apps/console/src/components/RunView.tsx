@@ -15,6 +15,7 @@ import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import Typography from "@mui/material/Typography";
 import { A, DataTable, Field, Hint, Muted, Notice, Panel, Pre, Status, Tone, When, at, usePoll } from "./ui";
+import { HelpHeading } from "./Docs";
 
 const FINISHED = new Set(["done", "failed", "cancelled"]);
 const SESSION_FINISHED = new Set(["finished", "failed", "cancelled"]);
@@ -112,9 +113,9 @@ export default function RunView({ session, runId }: { session: Session; runId: s
       ))}
 
       <Panel>
-        <Typography variant="h2" gutterBottom>
+        <HelpHeading variant="h2" topic="run.visits">
           Stage visits
-        </Typography>
+        </HelpHeading>
         <DataTable label="Stage visits">
           <TableHead>
             <TableRow>
@@ -165,9 +166,9 @@ export default function RunView({ session, runId }: { session: Session; runId: s
       ) : null}
 
       <Panel>
-        <Typography variant="h2" gutterBottom>
+        <HelpHeading variant="h2" topic="run.sessions">
           Sessions
-        </Typography>
+        </HelpHeading>
         <DataTable label="Sessions">
           <TableHead>
             <TableRow>
@@ -278,9 +279,9 @@ function GateForm({
 
   return (
     <Panel label={`Gate ${gate.stage}/${gate.name}`} sx={{ borderColor: "warning.main" }}>
-      <Typography variant="h2" gutterBottom>
+      <HelpHeading variant="h2" topic="run.gate">
         Gate <code>{gate.stage}/{gate.name}</code> is waiting for you
-      </Typography>
+      </HelpHeading>
       <Typography sx={{ whiteSpace: "pre-wrap" }}>{gate.prompt}</Typography>
       <Hint sx={{ mt: 1 }}>Expected answer: {gate.outputs}</Hint>
       <form onSubmit={submit}>

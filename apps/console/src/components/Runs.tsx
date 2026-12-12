@@ -14,6 +14,7 @@ import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import Typography from "@mui/material/Typography";
 import { A, DataTable, Diagnostics, Field, Hint, Muted, Notice, Panel, Status, When, at, usePoll } from "./ui";
+import { HelpHeading } from "./Docs";
 
 type Repo = { owner: string; name: string; codeForge?: string; deferred?: boolean };
 
@@ -122,9 +123,9 @@ function NewRun({ session }: { session: Session }) {
 
   return (
     <Panel>
-      <Typography variant="h2" gutterBottom>
+      <HelpHeading variant="h2" topic="runs.start">
         Start a run
-      </Typography>
+      </HelpHeading>
       <form onSubmit={submit}>
         <Field
           id="intent"

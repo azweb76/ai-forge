@@ -363,3 +363,18 @@ async function cancel(id: string) {
   const r = await api(`/factories/payments/runs/${id}/cancel`, { method: "POST" });
   expect(r.status).toBe(200);
 }
+
+test("the guides open from the nav and from a page's help button", async ({ page }) => {
+  await signIn(page, "/console/f/default/runs");
+  await page.getByRole("button", { name: /^Help: Choosing repositories/ }).click();
+  const help = page.getByRole("dialog");
+  await expect(help.getByRole("heading", { name: "Deferred repositories: choose per run" })).toBeVisible();
+  await help.getByRole("link", { name: "Open the full guide" }).click();
+  await expect(page).toHaveURL(/#\/f\/default\/docs\/repositories\/deferred-repositories-choose-per-run$/);
+  await expect(page.getByRole("heading", { name: "Point a run at any repository", level: 1 })).toBeVisible();
+
+  await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Docs" }).click();
+  await expect(page.getByRole("heading", { name: "Docs", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Start a feature in a new repository" }).click();
+  await expect(page.getByText("Not designed yet.")).toBeVisible();
+});

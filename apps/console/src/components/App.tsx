@@ -23,6 +23,7 @@ import Factory from "./Factory";
 import Blueprint from "./Blueprint";
 import Benchmarks from "./Benchmarks";
 import Setup from "./Setup";
+import Docs, { DocsFactory } from "./Docs";
 
 /** A signed-in token, with the factory the view works on. */
 export type Session = {
@@ -45,6 +46,7 @@ const NAV: [string, string][] = [
   ["/blueprint", "Blueprint"],
   ["/benchmarks", "Benchmarks"],
   ["/setup", "Setup"],
+  ["/docs", "Docs"],
 ];
 
 /** Signs in with an admin or operator token, then shows the view the hash names. Factory views
@@ -87,6 +89,17 @@ export default function App() {
     }
   }
   const signOut = () => setSigned(null);
+  if (!factory && section === "docs") {
+    // More than one factory and none picked: the guides still open, outside any factory.
+    return (
+      <>
+        <Header signed={signed} factory={null} section="docs" onSignOut={signOut} />
+        <Main>
+          <Docs factory={null} slug={rest[0] ? decodeURIComponent(rest[0]) : undefined} section={rest[1] ? decodeURIComponent(rest[1]) : undefined} />
+        </Main>
+      </>
+    );
+  }
   if (!factory || !ids.includes(factory)) {
     return (
       <>
@@ -125,13 +138,18 @@ export default function App() {
     case "setup":
       view = <Setup session={session} onFactoriesChanged={refresh} />;
       break;
+    case "docs":
+      view = <Docs factory={factory} slug={rest[0] ? decodeURIComponent(rest[0]) : undefined} section={rest[1] ? decodeURIComponent(rest[1]) : undefined} />;
+      break;
     default:
       view = <Runs session={session} />;
   }
   return (
     <>
       <Header signed={signed} factory={factory} section={section} onSignOut={signOut} />
-      <Main key={factory}>{view}</Main>
+      <Main key={factory}>
+        <DocsFactory.Provider value={factory}>{view}</DocsFactory.Provider>
+      </Main>
     </>
   );
 }
@@ -185,6 +203,11 @@ function Header({
           <Button href="#/factories" color="inherit" size="medium">
             Factories
           </Button>
+          {factory ? null : (
+            <Button href="#/docs" color="inherit" size="medium">
+              Docs
+            </Button>
+          )}
           <Button href="/docs" target="_blank" rel="noreferrer" color="inherit" size="medium" endIcon={<OpenInNew fontSize="small" />}>
             API docs
           </Button>

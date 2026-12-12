@@ -10,6 +10,7 @@ import Button from "@mui/material/Button";
 import Grid from "@mui/material/Grid";
 import Typography from "@mui/material/Typography";
 import { A, Diagnostics, Field, Hint, Notice, Panel, at } from "./ui";
+import { HelpHeading } from "./Docs";
 import { AddFactory } from "./App";
 
 type Step = { label: string; state: "waiting" | "done" | "skipped" | "failed"; detail?: string; problem?: Schemas["Problem"] };
@@ -270,9 +271,9 @@ function Executor({ session }: { session: Session }) {
 
   return (
     <Panel>
-      <Typography variant="h2" gutterBottom>
+      <HelpHeading variant="h2" topic="setup.executor">
         Agent command
-      </Typography>
+      </HelpHeading>
       <Hint>
         The command <code>forge agent</code> runs for workers of one harness type, one argument per line, run without a
         shell. Forge fills in <code>{"{model}"}</code>, <code>{"{reasoningLevel}"}</code>, <code>{"{packet}"}</code>,{" "}

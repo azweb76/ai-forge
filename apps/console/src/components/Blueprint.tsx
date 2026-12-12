@@ -13,6 +13,7 @@ import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Typography from "@mui/material/Typography";
 import { A, Diagnostics, Field, Hint, Muted, Notice, Panel, SelectField, at } from "./ui";
+import { HelpHeading } from "./Docs";
 
 type Edge = { stage: string; when?: string; [k: string]: unknown };
 type Gate = { prompt?: string; outputs?: string; [k: string]: unknown };
@@ -105,9 +106,9 @@ export default function Blueprint({ session }: { session: Session }) {
 
   return (
     <>
-      <Typography variant="h1" gutterBottom>
+      <HelpHeading variant="h1" topic="blueprint">
         Blueprint
-      </Typography>
+      </HelpHeading>
       <Panel>
         <Stack direction="row" spacing={2} useFlexGap sx={{ alignItems: "center", flexWrap: "wrap" }}>
           <ToggleButtonGroup size="small" exclusive value={mode} aria-label="Blueprint view">

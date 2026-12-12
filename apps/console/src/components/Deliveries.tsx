@@ -9,6 +9,7 @@ import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import Typography from "@mui/material/Typography";
 import { A, DataTable, Hint, Muted, Notice, Panel, Status, Tone, When, at, usePoll } from "./ui";
+import { HelpHeading } from "./Docs";
 
 /** Where a delivery came from: `webhooks/<name>` or the provider. */
 function source(d: Schemas["DeliverySummary"]): string {
@@ -168,9 +169,9 @@ export function DeliveryView({ session, deliveryId }: { session: Session; delive
         {d.detail ? <Notice tone={d.status === "dispatched" ? "warn" : "bad"}>{d.detail}</Notice> : null}
       </Panel>
       <Panel>
-        <Typography variant="h2" gutterBottom>
+        <HelpHeading variant="h2" topic="deliveries.automations">
           Automations
-        </Typography>
+        </HelpHeading>
         {d.matches.length === 0 ? (
           <Hint sx={{ mb: 0 }}>
             {d.status === "duplicate"

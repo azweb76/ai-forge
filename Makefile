@@ -25,9 +25,10 @@ node_modules/.modules.yaml: package.json pnpm-lock.yaml pnpm-workspace.yaml
 console: node
 	$(PNPM) --filter @forge/console run build
 
-## console-check: the console's API types match the OpenAPI document, and it type-checks.
+## console-check: the console's API types match the OpenAPI document, its guides match docs/guides, and it type-checks.
 console-check: node
 	$(PNPM) --filter @forge/console run check:api
+	$(PNPM) --filter @forge/console run check:docs
 	$(PNPM) --filter @forge/console run typecheck
 
 ## e2e: drive the console in a browser against a real forge serve and forge agent.

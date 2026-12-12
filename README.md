@@ -27,6 +27,7 @@ design/overview.md          shared architecture, auth, runs, persistence
 design/security.md          threat model, secrets, untrusted input
 design/spec-gaps.md         Open Factory Spec gaps and Forge's interpretation
 design/phases/01-read.md    through 10-contributions.md
+docs/guides/                how-to guides, also served by the console's Docs page
 ```
 
 Phase 1 accepts the whole factory tree and enforces every cross-file invariant. Later phases turn each resource on. A call to an `operationId` whose phase has not landed returns 501 and echoes that id.
@@ -51,7 +52,7 @@ export FORGE_TOKEN=forge_op_...
 ./target/release/forge validate --json   # the raw ValidationReport
 ```
 
-The console is at <http://127.0.0.1:8740/console/>; sign in with the admin token or an operator token. It keeps the token in the page's memory only, so a reload asks again. Swagger UI is at `/docs` and the document is at `/openapi.json`. To replace a lost token, restart with `forge serve --rotate-admin-token` or `--rotate-host-runner-token`.
+The console is at <http://127.0.0.1:8740/console/>; sign in with the admin token or an operator token. Its Docs page serves the guides in [docs/guides](docs/guides), on building a feature in any repository from the request to the pull request, and the help buttons beside its section headings open the guide section for that page. It keeps the token in the page's memory only, so a reload asks again. Swagger UI is at `/docs` and the document is at `/openapi.json`. To replace a lost token, restart with `forge serve --rotate-admin-token` or `--rotate-host-runner-token`.
 
 The CLI picks the one factory your token can see. When it sees more than one, pass `--factory ID` or set `FORGE_FACTORY_ID`.
 

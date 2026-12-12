@@ -12,6 +12,7 @@ import TableRow from "@mui/material/TableRow";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import { A, DataTable, Diagnostics, Field, Hint, Muted, Notice, Panel, Pre, Tone, at } from "./ui";
+import { HelpHeading } from "./Docs";
 
 type View = Schemas["FactoryView"];
 type Item = { resource: string; file: string; etag: string; source?: string; kind: string; label: string };
@@ -109,9 +110,9 @@ function Overview({ session, view, reload }: { session: Session; view: View; rel
       </Panel>
       <GitPanel git={view.git} />
       <Panel>
-        <Typography variant="h2" gutterBottom>
+        <HelpHeading variant="h2" topic="factory.files">
           Files
-        </Typography>
+        </HelpHeading>
         <DataTable label="Factory files">
           <TableHead>
             <TableRow>
