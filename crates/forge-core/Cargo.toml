@@ -16,6 +16,7 @@ chrono.workspace = true
 indexmap.workspace = true
 jsonschema.workspace = true
 rand.workspace = true
+ring = "0.17"
 rusqlite.workspace = true
 rustls.workspace = true
 serde.workspace = true

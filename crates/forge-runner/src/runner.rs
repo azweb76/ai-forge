@@ -36,6 +36,112 @@ impl Provider {
     }
 }
 
+/// An operating system a runner can advertise (phase 8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Os {
+    Linux,
+    Macos,
+    Windows,
+}
+
+impl Os {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Os::Linux => "linux",
+            Os::Macos => "macos",
+            Os::Windows => "windows",
+        }
+    }
+
+    /// The OS this binary runs on.
+    pub fn current() -> Os {
+        match std::env::consts::OS {
+            "macos" => Os::Macos,
+            "windows" => Os::Windows,
+            _ => Os::Linux,
+        }
+    }
+}
+
+/// What this machine advertises in `registerRunner`, and checks each claimed session against.
+#[derive(Clone, Debug)]
+pub struct Platform {
+    pub os: Os,
+    pub arch: String,
+    pub mac_version: Option<String>,
+    pub computer_use: bool,
+}
+
+impl Platform {
+    pub fn capabilities(&self) -> Value {
+        let mut c = json!({ "os": self.os.as_str(), "arch": self.arch, "computerUse": self.computer_use });
+        if let Some(v) = &self.mac_version {
+            c["macVersion"] = json!(v);
+        }
+        c
+    }
+
+    /// Why this machine refuses a session, if it does: the runner file asks for another OS,
+    /// architecture or macOS version, or for computer use this machine did not register.
+    pub fn refuses(&self, s: &types::ClaimedSession) -> Option<String> {
+        let name = runner_name(s);
+        let want = s.platform.as_ref();
+        let os = want
+            .and_then(|p| serde_json::to_value(p.os).ok())
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "linux".into());
+        if os != self.os.as_str() {
+            return Some(format!(
+                "provider error: runners/{name}.yaml asks for {os}, and this runner advertised {}",
+                self.os.as_str()
+            ));
+        }
+        if let Some(arch) = want
+            .and_then(|p| p.arch)
+            .and_then(|a| serde_json::to_value(a).ok())
+            .and_then(|v| v.as_str().map(str::to_string))
+            && arch != self.arch
+        {
+            return Some(format!(
+                "provider error: runners/{name}.yaml asks for {arch}, and this runner advertised {}",
+                self.arch
+            ));
+        }
+        if let Some(v) = want.and_then(|p| p.mac.as_ref()).and_then(|m| m.version.as_deref()) {
+            match &self.mac_version {
+                Some(have) if have == v || have.starts_with(&format!("{v}.")) => {}
+                Some(have) => {
+                    return Some(format!(
+                        "provider error: runners/{name}.yaml asks for macOS {v}, and this runner advertised {have}"
+                    ));
+                }
+                None => {
+                    return Some(format!(
+                        "provider error: runners/{name}.yaml asks for macOS {v}, and this runner advertised no version"
+                    ));
+                }
+            }
+        }
+        let computer_use = s.capabilities.as_ref().and_then(|c| c.computer_use).unwrap_or(false);
+        if computer_use && !self.computer_use {
+            return Some(format!(
+                "provider error: runners/{name}.yaml asks for capabilities.computerUse, which this runner did not register"
+            ));
+        }
+        None
+    }
+}
+
+/// The macOS version of this machine, from `sw_vers`.
+fn detect_mac_version() -> Option<String> {
+    let out = std::process::Command::new("sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()?;
+    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !v.is_empty()).then_some(v)
+}
+
 #[derive(clap::Args, Clone, Debug)]
 pub struct RunnerArgs {
     /// Base URL of `forge serve`.
@@ -80,6 +186,23 @@ pub struct RunnerArgs {
     /// The internal Docker network containers join when their policy allows some egress.
     #[arg(long, default_value = "forge-egress")]
     pub docker_network: String,
+    /// The OS this machine runs sessions on, advertised at registration. Defaults to this
+    /// machine's own. The runner refuses a session whose runner file asks for another.
+    #[arg(long, value_enum)]
+    pub os: Option<Os>,
+    /// The CPU architecture to advertise, `x86_64` or `aarch64`. Defaults to this machine's.
+    #[arg(long, value_parser = ["x86_64", "aarch64"])]
+    pub arch: Option<String>,
+    /// The macOS version to advertise, such as 15.2. Defaults to `sw_vers` on a Mac.
+    #[arg(long)]
+    pub mac_version: Option<String>,
+    /// Register the computer-use capability: this machine gives sessions a desktop and GUI
+    /// tooling. Without it the runner refuses sessions that ask for `capabilities.computerUse`.
+    #[arg(long)]
+    pub computer_use: bool,
+    /// PowerShell for Windows `setupCommands` (host provider).
+    #[arg(long, env = "FORGE_POWERSHELL", default_value = "pwsh")]
+    pub powershell: String,
 }
 
 /// Programs the runner may start, from `FORGE_RUNNER_ALLOWED_EXECUTABLES` (comma-separated).
@@ -138,6 +261,10 @@ pub struct Ctx {
     pub keep: bool,
     pub machine: String,
     pub docker: Option<Docker>,
+    pub platform: Platform,
+    pub powershell: String,
+    pub cloud: crate::cloud::Endpoints,
+    pub http: reqwest::Client,
 }
 
 pub async fn run(mut args: RunnerArgs, program: &str) -> anyhow::Result<std::process::ExitCode> {
@@ -159,6 +286,20 @@ pub async fn run(mut args: RunnerArgs, program: &str) -> anyhow::Result<std::pro
         .or_else(|| std::env::var("HOSTNAME").ok())
         .filter(|m| !m.trim().is_empty())
         .unwrap_or_else(|| "host".to_string());
+    let os = args.os.unwrap_or_else(Os::current);
+    if args.provider == Provider::Docker && (os != Os::Linux || args.computer_use) {
+        bail!("the docker provider runs linux containers only; drop --os and --computer-use, or use --provider host");
+    }
+    let platform = Platform {
+        os,
+        arch: args.arch.clone().unwrap_or_else(|| std::env::consts::ARCH.to_string()),
+        mac_version: args.mac_version.clone().filter(|v| !v.trim().is_empty()).or_else(|| {
+            (os == Os::Macos && Os::current() == Os::Macos)
+                .then(detect_mac_version)
+                .flatten()
+        }),
+        computer_use: args.computer_use,
+    };
     std::fs::create_dir_all(args.workdir.join("sessions"))
         .with_context(|| format!("create {}", args.workdir.display()))?;
     let docker = match args.provider {
@@ -177,6 +318,10 @@ pub async fn run(mut args: RunnerArgs, program: &str) -> anyhow::Result<std::pro
         keep: args.keep_workspaces,
         machine: machine.clone(),
         docker,
+        platform,
+        powershell: args.powershell.clone(),
+        cloud: crate::cloud::Endpoints::from_env(),
+        http: crate::cloud::client()?,
     };
     let reg = ctx
         .client
@@ -184,16 +329,23 @@ pub async fn run(mut args: RunnerArgs, program: &str) -> anyhow::Result<std::pro
             "machine": machine,
             "names": args.names,
             "provider": args.provider.as_str(),
+            "capabilities": ctx.platform.capabilities(),
         }))?)
         .await
         .map_err(|e| describe(&ctx.api, e))?
         .into_inner();
     eprintln!(
-        "{program}: {} registered as {} for [{}] with the {} provider; lease {}s; running {}",
+        "{program}: {} registered as {} for [{}] with the {} provider on {}{}; lease {}s; running {}",
         reg.machine,
         reg.machine_id,
         reg.names.join(", "),
         args.provider.as_str(),
+        ctx.platform.os.as_str(),
+        if ctx.platform.computer_use {
+            " with computer use"
+        } else {
+            ""
+        },
         reg.lease_seconds,
         ctx.allowed.join(", ")
     );
@@ -380,7 +532,14 @@ pub struct Log {
 }
 
 impl Log {
-    pub fn start(client: &client::Client, s: &types::ClaimedSession, lost: watch::Receiver<bool>) -> Log {
+    /// `redact` holds `(name, value)` pairs the runner made itself, such as cloud credentials,
+    /// which the server does not know to redact. Their values are replaced with `[secret:NAME]`.
+    pub fn start(
+        client: &client::Client,
+        s: &types::ClaimedSession,
+        lost: watch::Receiver<bool>,
+        redact: Vec<(String, String)>,
+    ) -> Log {
         let (tx, mut rx) = mpsc::channel::<String>(256);
         let (client, sid, lease_id) = (client.clone(), s.session_id.clone(), s.lease_id.clone());
         let task = tokio::spawn(async move {
@@ -408,7 +567,7 @@ impl Log {
                     while !buf.is_char_boundary(end) {
                         end -= 1;
                     }
-                    let chunk: String = buf.drain(..end).collect();
+                    let chunk: String = redacted(buf.drain(..end).collect(), &redact);
                     let req = json!({ "leaseId": lease_id, "seq": seq, "chunk": chunk });
                     let Ok(req) = serde_json::from_value::<types::LogChunkRequest>(req) else {
                         break;
@@ -440,6 +599,20 @@ impl Log {
         self.tx.take();
         let _ = (&mut self.task).await;
     }
+}
+
+/// Replaces each value in `redact` with `[secret:NAME]`.
+pub fn redacted(mut text: String, redact: &[(String, String)]) -> String {
+    for (name, value) in redact {
+        // The whole value, and each `key = value` line's value, as in a credentials file.
+        let parts = value.lines().filter_map(|l| l.split_once('=').map(|(_, v)| v.trim()));
+        for part in std::iter::once(value.trim()).chain(parts) {
+            if part.len() >= 8 && text.contains(part) {
+                text = text.replace(part, &format!("[secret:{name}]"));
+            }
+        }
+    }
+    text
 }
 
 /// Runs `cmd` with `stdin`, sends its output lines to the log, and kills it when the lease is
@@ -553,14 +726,45 @@ impl Ctx {
             s.attempt,
             runner_name(&s),
         );
+        let mut s = s;
         let lease = Lease::start(&self.client, &s, lease);
-        let log = Log::start(&self.client, &s, lease.lost.clone());
-        let outcome = match self.prepare(&s, &ws, &lease).await {
-            Err(e) => Outcome::failed(127, format!("{e:#}")),
-            Ok(()) if lease.is_lost() => Outcome::lost(),
-            Ok(()) => match &self.docker {
-                None => crate::host::execute(self, &s, &ws, &lease, &log).await,
-                Some(d) => d.execute(self, &s, &ws, &lease, &log).await,
+        // Phase 8: the platform check and the cloud exchange come before anything else, and a
+        // failure in either fails the attempt as a provider error.
+        let mut early = self.platform.refuses(&s);
+        let mut redact = Vec::new();
+        if early.is_none()
+            && let Some(id) = s.cloud_identity.take()
+        {
+            match crate::cloud::exchange(&self.http, &self.cloud, &s.session_id, &id).await {
+                Ok(creds) => {
+                    for (name, value) in creds {
+                        if s.secrets.contains_key(&name) {
+                            early = Some(format!(
+                                "provider error: the session declares the secret {name}, which the runner sets for cloud credentials"
+                            ));
+                            break;
+                        }
+                        redact.push((name.clone(), value.clone()));
+                        s.secrets.insert(name, value);
+                    }
+                }
+                Err(e) => early = Some(format!("provider error: could not get cloud credentials: {e:#}")),
+            }
+        }
+        let log = Log::start(&self.client, &s, lease.lost.clone(), redact.clone());
+        let outcome = match early {
+            Some(why) => {
+                eprintln!("{program}: {why}");
+                log.line(format!("forge runner: {why}")).await;
+                Outcome::failed(125, why)
+            }
+            None => match self.prepare(&s, &ws, &lease).await {
+                Err(e) => Outcome::failed(127, format!("{e:#}")),
+                Ok(()) if lease.is_lost() => Outcome::lost(),
+                Ok(()) => match &self.docker {
+                    None => crate::host::execute(self, &s, &ws, &lease, &log).await,
+                    Some(d) => d.execute(self, &s, &ws, &lease, &log).await,
+                },
             },
         };
         log.finish().await;
@@ -568,7 +772,7 @@ impl Ctx {
         let result = if lost {
             None
         } else {
-            Some(self.submit(&s, &ws, outcome).await)
+            Some(self.submit(&s, &ws, outcome, &redact).await)
         };
         drop(lease);
         if !self.keep {
@@ -666,13 +870,21 @@ impl Ctx {
         Ok(())
     }
 
-    async fn submit(&self, s: &types::ClaimedSession, ws: &Path, o: Outcome) -> anyhow::Result<types::ResultAccepted> {
+    async fn submit(
+        &self,
+        s: &types::ClaimedSession,
+        ws: &Path,
+        o: Outcome,
+        redact: &[(String, String)],
+    ) -> anyhow::Result<types::ResultAccepted> {
         let mut req = json!({ "leaseId": s.lease_id, "exitCode": o.exit_code });
-        let mut error = o.error;
+        let mut error = o.error.map(|e| redacted(e, redact));
         match std::fs::read(ws.join(".forge/result.json")) {
-            Ok(bytes) => match serde_json::from_slice::<Value>(&bytes)
-                .map_err(|e| e.to_string())
-                .and_then(|v| serde_json::from_value::<types::SessionResult>(v).map_err(|e| e.to_string()))
+            Ok(bytes) => match serde_json::from_slice::<Value>(
+                redacted(String::from_utf8_lossy(&bytes).into_owned(), redact).as_bytes(),
+            )
+            .map_err(|e| e.to_string())
+            .and_then(|v| serde_json::from_value::<types::SessionResult>(v).map_err(|e| e.to_string()))
             {
                 Ok(r) => req["result"] = serde_json::to_value(r)?,
                 Err(e) => error = Some(format!("result.json does not match the contract: {e}")),
@@ -719,6 +931,19 @@ mod tests {
     fn a_judges_label_survives_the_result_contract() {
         let r: types::SessionResult = serde_json::from_value(json!({ "label": "approve" })).unwrap();
         assert_eq!(serde_json::to_value(r).unwrap()["label"], "approve");
+    }
+
+    #[test]
+    fn runner_made_secrets_are_redacted() {
+        let r = vec![(
+            "FORGE_AWS_CREDENTIALS".to_string(),
+            "[default]\naws_access_key_id = ASIAEXAMPLEKEY\naws_secret_access_key = s3cr3tv4lue\n".to_string(),
+        )];
+        let out = redacted("key ASIAEXAMPLEKEY and s3cr3tv4lue in [default]".into(), &r);
+        assert_eq!(
+            out,
+            "key [secret:FORGE_AWS_CREDENTIALS] and [secret:FORGE_AWS_CREDENTIALS] in [default]"
+        );
     }
 
     #[test]

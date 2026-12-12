@@ -436,6 +436,22 @@ pub async fn ingest_provider_event(state: Arc<AppState>, req: Request) -> Respon
             json!({}),
         );
     };
+    // Phase 8: Slack, Linear and Jira are integrations the factory opts into.
+    if provider != "github" {
+        let listed = checked
+            .tree
+            .factory_value()
+            .and_then(|f| f.get("integrations"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|i| i.get("type").and_then(Value::as_str) == Some(provider.as_str()));
+        if !listed {
+            return not_found(format!(
+                "factory.yaml does not list `{provider}` under integrations, so this factory takes no {provider} events"
+            ));
+        }
+    }
     let secret_name = checked
         .tree
         .factory_value()
@@ -467,34 +483,30 @@ pub async fn ingest_provider_event(state: Arc<AppState>, req: Request) -> Respon
             )),
         );
     };
-    if let Err(r) = intake::check_signature(&provider, &secret, &inc) {
+    if let Err(r) = intake::check_provider(&provider, &secret, &inc) {
         return refused(OP, &factory, &provider, r);
-    }
-    let kind = headers
-        .get("x-github-event")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if kind == "ping" {
-        return (
-            StatusCode::ACCEPTED,
-            axum::Json(json!({ "status": "ping", "duplicate": false, "runs": [] })),
-        )
-            .into_response();
-    }
-    if kind.is_empty() {
-        return problem(
-            StatusCode::BAD_REQUEST,
-            "the delivery has no X-GitHub-Event header",
-            json!({}),
-        );
     }
     let payload = match payload(&bytes) {
         Ok(p) => p,
         Err(r) => return r,
     };
-    let (event, supported) = intake::github_event(&kind, &payload);
+    let (event, supported, delivery_id) = match intake::provider_delivery(&provider, &headers, &payload) {
+        Ok(intake::ProviderDelivery::Handshake(body)) => {
+            // GitHub's ping is acknowledged like a delivery; Slack's challenge must come back as 200.
+            let status = if provider == "github" {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::OK
+            };
+            return (status, axum::Json(body)).into_response();
+        }
+        Ok(intake::ProviderDelivery::Event {
+            event,
+            supported,
+            delivery_id,
+        }) => (event, supported, delivery_id),
+        Err(e) => return problem(StatusCode::BAD_REQUEST, e, json!({})),
+    };
     let d = Delivery {
         factory,
         factory_enabled: enabled,
@@ -504,7 +516,7 @@ pub async fn ingest_provider_event(state: Arc<AppState>, req: Request) -> Respon
         provider,
         event,
         supported,
-        delivery_id: intake::delivery_id(&headers, Some("x-github-delivery")),
+        delivery_id,
         payload,
         checked,
     };

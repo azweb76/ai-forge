@@ -3,10 +3,79 @@
 //! It writes each secret to `.forge/secrets/<NAME>` (mode 0600), then runs `argv` with no shell,
 //! in the workspace, with the prompt on stdin. The child does not get the runner or operator
 //! token. Secrets reach it as files, named by `FORGE_SECRETS_DIR`, never as environment variables.
+//!
+//! Phase 8: on a machine that advertised macOS or Windows, the runner file's `setupCommands` run
+//! first, in the workspace: one `bash -e` script on macOS, one PowerShell script on Windows that
+//! stops at the first command that fails. A linux runner file's `setupCommands` stay for its
+//! container; the host provider on Linux does not run them, as before. Cloud credentials are
+//! secrets like any other, and `CLOUDSDK_AUTH_ACCESS_TOKEN_FILE` and `AWS_SHARED_CREDENTIALS_FILE`
+//! name their files. `FORGE_OS` is the advertised OS, and `FORGE_COMPUTER_USE=1` is set when the
+//! session asked for computer use on a machine that registered it.
 
 use crate::client::types;
-use crate::runner::{ALLOWED_ENV, Ctx, Lease, Log, Outcome, exited, kind, model, run_logged, runner_name};
+use crate::runner::{ALLOWED_ENV, Ctx, Lease, Log, Os, Outcome, exited, kind, model, run_logged, runner_name};
+use serde_json::Value;
 use std::path::Path;
+
+/// The PowerShell script for `setupCommands`: stop at the first error, and at the first native
+/// command that exits non-zero.
+pub fn powershell_script(commands: &[&str]) -> String {
+    let mut out = String::from("$ErrorActionPreference = 'Stop'\n");
+    for c in commands {
+        out.push_str(c);
+        out.push_str("\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\n");
+    }
+    out
+}
+
+/// Runs the runner file's `setupCommands` on this machine, for macOS and Windows.
+async fn setup(ctx: &Ctx, s: &types::ClaimedSession, ws: &Path, lease: &Lease, log: &Log) -> Option<Outcome> {
+    if ctx.platform.os == Os::Linux {
+        return None;
+    }
+    let commands: Vec<&str> = s
+        .runner
+        .as_ref()
+        .and_then(|r| r.spec.get("setupCommands"))
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if commands.is_empty() {
+        return None;
+    }
+    log.line(format!("forge runner: running {} setup command(s)", commands.len()))
+        .await;
+    let (mut cmd, stdin) = if ctx.platform.os == Os::Windows {
+        let script = ws.join(".forge/setup.ps1");
+        if let Err(e) = std::fs::write(&script, powershell_script(&commands)) {
+            return Some(Outcome::failed(125, format!("could not write the setup script: {e}")));
+        }
+        let mut c = tokio::process::Command::new(&ctx.powershell);
+        c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&script);
+        (c, None)
+    } else {
+        let mut c = tokio::process::Command::new("bash");
+        c.args(["-e", "-s"]);
+        (c, Some(format!("{}\n", commands.join("\n")).into_bytes()))
+    };
+    cmd.current_dir(ws)
+        .env_remove("FORGE_RUNNER_TOKEN")
+        .env_remove("FORGE_TOKEN")
+        .env_remove(ALLOWED_ENV)
+        .env("FORGE_WORKSPACE", ws)
+        .env("FORGE_OS", ctx.platform.os.as_str())
+        .env("FORGE_SECRETS_DIR", ws.join(".forge/secrets"));
+    match run_logged(cmd, stdin, log, lease.lost.clone()).await {
+        Ok(None) => Some(Outcome::lost()),
+        Ok(Some(st)) if st.success() => None,
+        Ok(Some(st)) => Some(Outcome::failed(
+            st.code().unwrap_or(-1),
+            format!("setupCommands failed with exit code {}", st.code().unwrap_or(-1)),
+        )),
+        Err(e) => Some(Outcome::failed(125, format!("could not run setupCommands: {e}"))),
+    }
+}
 
 fn write_secrets(s: &types::ClaimedSession, ws: &Path) -> std::io::Result<()> {
     let dir = ws.join(".forge/secrets");
@@ -23,9 +92,12 @@ fn write_secrets(s: &types::ClaimedSession, ws: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub async fn execute(_ctx: &Ctx, s: &types::ClaimedSession, ws: &Path, lease: &Lease, log: &Log) -> Outcome {
+pub async fn execute(ctx: &Ctx, s: &types::ClaimedSession, ws: &Path, lease: &Lease, log: &Log) -> Outcome {
     if let Err(e) = write_secrets(s, ws) {
         return Outcome::failed(127, format!("could not write the secrets: {e}"));
+    }
+    if let Some(o) = setup(ctx, s, ws, lease, log).await {
+        return o;
     }
     let mut cmd = tokio::process::Command::new(&s.argv[0]);
     cmd.args(&s.argv[1..])
@@ -45,7 +117,16 @@ pub async fn execute(_ctx: &Ctx, s: &types::ClaimedSession, ws: &Path, lease: &L
         .env("FORGE_PACKET", ".forge/packet.json")
         .env("FORGE_PROMPT", ".forge/prompt.md")
         .env("FORGE_RESULT", ".forge/result.json")
-        .env("FORGE_SECRETS_DIR", ws.join(".forge/secrets"));
+        .env("FORGE_SECRETS_DIR", ws.join(".forge/secrets"))
+        .env("FORGE_OS", ctx.platform.os.as_str());
+    if s.capabilities.as_ref().and_then(|c| c.computer_use).unwrap_or(false) {
+        cmd.env("FORGE_COMPUTER_USE", "1");
+    }
+    let names: Vec<&str> = s.secrets.keys().map(String::as_str).collect();
+    let dir = ws.join(".forge/secrets");
+    for (k, v) in crate::cloud::env(&names, |n| dir.join(n).display().to_string()) {
+        cmd.env(k, v);
+    }
     if !lease.running(None).await {
         return Outcome::lost();
     }

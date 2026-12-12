@@ -32,7 +32,7 @@ Phase 1 accepts the whole factory tree and enforces every cross-file invariant. 
 
 ## Running it
 
-Phases 1 to 7 and 4b are built. `forge serve` hosts one or more factory trees, validates and inspects them, opens runs, walks their blueprints, and stores every result. `forge agent` is a runner: it claims each session for its runner names, runs the executor on this machine (`--provider host`) or in a fresh container (`--provider docker`), and submits the result. `forge-runner` is the same runner as a binary of its own. Automations start runs on their own: `forge serve` fires cron schedules, and each factory takes signed deliveries at `/factories/{factory}/webhooks/{name}` and GitHub events at `/factories/{factory}/providers/github/events`. Scorers grade each stored visit and each finished run: `forge serve` queues a judge session for every scorer it samples and stores the label it returns. Benchmark trials replay a suite's task from its pinned commits in one configuration, and Forge's correctness judge grades each finished trial `pass` or `fail`. The console at `/console/` shows runs, gates, logs, scores, deliveries, runners and benchmark comparisons, and edits the factory tree. An operation that a later phase adds answers 501 until that phase lands.
+Phases 1 to 8 and 4b are built. `forge serve` hosts one or more factory trees, validates and inspects them, opens runs, walks their blueprints, and stores every result. `forge agent` is a runner: it claims each session for its runner names, runs the executor on this machine (`--provider host`) or in a fresh container (`--provider docker`), and submits the result. `forge-runner` is the same runner as a binary of its own. Automations start runs on their own: `forge serve` fires cron schedules, and each factory takes signed deliveries at `/factories/{factory}/webhooks/{name}` and GitHub, Slack, Linear and Jira events at `/factories/{factory}/providers/{provider}/events`. Scorers grade each stored visit and each finished run: `forge serve` queues a judge session for every scorer it samples and stores the label it returns. Benchmark trials replay a suite's task from its pinned commits in one configuration, and Forge's correctness judge grades each finished trial `pass` or `fail`. The console at `/console/` shows runs, gates, logs, scores, deliveries, runners and benchmark comparisons, and edits the factory tree. An operation that a later phase adds answers 501 until that phase lands.
 
 You need Rust 1.88 or newer, Node 22 and pnpm 12, and Docker for the docker provider. `make` builds the console and the `forge` and `forge-runner` binaries, with the console embedded in `forge`, and `make check` runs everything CI runs except the browser test, which is `make e2e`.
 
@@ -106,7 +106,7 @@ Each session gets a new container from `platform.linux.dockerImage`, with `insta
 
 The container never reaches the Forge API. A worker with `networkPolicy: {}` gets no network at all. Any other session joins the internal Docker network `forge-egress`, whose only way out is the runner's egress proxy (`HTTP_PROXY` and `HTTPS_PROXY`), which applies `allowedHosts` and `deniedHosts` exactly as written and always refuses the API, loopback and link-local addresses. The runner refuses to start when the API answers on that network's gateway, so run `forge serve` on one address rather than `0.0.0.0` on a machine that also runs docker runners.
 
-A registry credential for a private image is `user:password` in the runner's environment, in the variable that `registryCredentialSecretName` names. It never reaches the server. A runner file for macOS or computer use passes validation, but a docker runner's claim for it is refused, and the session waits for a provider that can run it.
+A registry credential for a private image is `user:password` in the runner's environment, in the variable that `registryCredentialSecretName` names. It never reaches the server. A runner file for macOS, Windows or computer use passes validation, but a docker runner's claim for it is refused, and the session waits for a provider that can run it.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -126,6 +126,9 @@ A registry credential for a private image is `user:password` in the runner's env
 | `FORGE_RUNNER_ALLOWED_EXECUTABLES` | unset | Runner: comma-separated programs it may run. Required. |
 | `FORGE_AGENT_REPO_URL` | `https://{host}/{owner}/{name}.git` | Runner: where to clone each repository from. |
 | `FORGE_DOCKER` | `docker` | Docker runner: the Docker CLI. |
+| `FORGE_POWERSHELL` | `pwsh` | Host runner on Windows: the PowerShell that runs `setupCommands`. |
+| `FORGE_OIDC_KEY` | `<FORGE_DB>.oidc-key` | Server: the PKCS#8 file of the key that signs cloud identity tokens. Created with mode 0600 when missing. |
+| `FORGE_RUNNER_GCP_STS_URL`, `FORGE_RUNNER_GCP_IAM_URL`, `FORGE_RUNNER_AWS_STS_URL` | Google's and AWS's | Runner: the endpoints for the cloud credential exchange. |
 | `FORGE_LOG` | unset | Log filter, such as `info`. |
 
 ### More than one factory
@@ -153,10 +156,19 @@ An automation in `automations/<name>/automation.md` starts a run when one of its
 - `provider: schedule`, `event: cron_fired`: `forge serve` fires the cron in UTC. A tick missed while the server was down is not replayed.
 - `provider: webhook`, `event: received`, `filter.webhook: <name>`: the sender posts JSON to `FORGE_API/factories/{factory}/webhooks/<name>`, authenticated as `webhooks/<name>.yaml` says (`token`, `url-token`, or `signature` with `github`, `sentry`, `stripe`, `standard-webhooks` or `pagerduty`).
 - `provider: github`, `event: issue_labeled`: point a GitHub webhook (content type `application/json`) at `FORGE_API/factories/{factory}/providers/github/events`, with the secret in the variable that `x-forge.providers.github.secretName` in `factory.yaml` names.
+- `provider: slack`, `linear` or `jira`: list the type under `integrations` in `factory.yaml`, name its signing secret in `x-forge.providers.<provider>.secretName`, and point the app's events at `FORGE_API/factories/{factory}/providers/<provider>/events`. Slack's URL check is answered. Event names are Slack's `event.type` (`app_mention`), Linear's type and action (`issue_created`), and Jira's `webhookEvent` (`issue_created`).
 
 Each factory has its own URLs and secrets. A sender's delivery id is kept, so a redelivery opens no second run. The payload is untrusted: it reaches the agent as data in the packet's materials, and the run's sessions get only the secrets the target worker declares. Deliveries, with each automation's filter result and the runs they opened, are on the console's Deliveries page and at `GET /factories/{factory}/deliveries`.
 
 The webhook routes check the `Host` header like every other route, so a proxy or tunnel in front of `forge serve` must pass the `FORGE_API` host.
+
+### Mac, Windows and computer use
+
+The host provider runs sessions for the OS it advertises: `forge agent --provider host --os macos` (or `windows`), with `--arch` and, on a Mac, `--mac-version` read from `sw_vers`. A session for another OS or version, or one with `computerUse: true` on a runner started without `--computer-use`, fails its attempt with a provider error. A Mac host runs `setupCommands` with `bash -e`, a Windows host with PowerShell (`--powershell`); a Linux host skips them. The docker provider is Linux only.
+
+### Cloud identity
+
+Each factory is an OIDC issuer at `FORGE_API/factories/{factory}/oidc`, so `FORGE_API` must be reachable by the cloud provider. Register that issuer once: with a GCP workload identity pool provider, or as an AWS IAM OIDC provider with the audience `sts.amazonaws.com`, and pin the token's `sub`, `factory:<factory>:worker:<worker>`, in the trust policy. A factory's `cloudProviders.gcp` (project number, pool and provider ids, optional service account) or `cloudProviders.aws.roleArn` then gives each session a five-minute token, which the runner trades for short-lived credentials. The agent finds them through `CLOUDSDK_AUTH_ACCESS_TOKEN_FILE` and `AWS_SHARED_CREDENTIALS_FILE`. No key is stored in the factory, SQLite or the packet.
 
 ### Benchmarks
 

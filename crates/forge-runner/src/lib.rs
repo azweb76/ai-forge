@@ -11,6 +11,7 @@ pub mod client {
 }
 
 pub mod api;
+pub mod cloud;
 pub mod docker;
 pub mod host;
 pub mod proxy;

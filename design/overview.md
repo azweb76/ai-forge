@@ -90,6 +90,8 @@ Operator operations take the factory in the path, `/factories/{factory}/...`. Ru
 | `scoreRun` | `POST /factories/{factory}/runs/{runId}/scores` | 6 |
 | `createBenchmarkTrial` | `POST /factories/{factory}/benchmarks/{suite}/trials` | 7 |
 | `listBenchmarkTrials` | `GET /factories/{factory}/benchmarks/{suite}/trials` | 7 |
+| `getOidcConfiguration` | `GET /factories/{factory}/oidc/.well-known/openid-configuration` | 8 |
+| `getOidcKeys` | `GET /factories/{factory}/oidc/jwks` | 8 |
 | `listReadySessions` | `GET /sessions/ready` | 9 |
 | `getRunnerEndpoint` | `GET /factories/{factory}/runner-endpoints/{name}` | 9 |
 

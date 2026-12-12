@@ -18,7 +18,7 @@ pub const MAX_MATERIAL: usize = 64 * 1024;
 /// Signature schemes `authMode: signature` accepts.
 pub const SIGNATURE_SCHEMES: [&str; 5] = ["github", "sentry", "standard-webhooks", "stripe", "pagerduty"];
 /// First-party providers `ingestProviderEvent` accepts.
-pub const EVENT_PROVIDERS: [&str; 1] = ["github"];
+pub const EVENT_PROVIDERS: [&str; 4] = ["github", "slack", "linear", "jira"];
 
 // ---- HMAC ----------------------------------------------------------------------------------
 
@@ -265,6 +265,197 @@ pub fn check_signature(scheme: &str, secret: &str, inc: &Incoming) -> Result<(),
     }
 }
 
+/// Checks a delivery for `ingestProviderEvent`. GitHub uses the webhook scheme of the same name;
+/// Slack, Linear and Jira each sign their own way (phase 8).
+pub fn check_provider(provider: &str, secret: &str, inc: &Incoming) -> Result<(), Refused> {
+    let missing = |h: &str| Refused::Credential(format!("the delivery has no {h} header"));
+    let wrong = || Refused::Credential("the signature does not match".into());
+    let mac = |msg: &[u8]| hmac_sha256(secret.as_bytes(), msg);
+    match provider {
+        "github" => check_signature("github", secret, inc),
+        // https://api.slack.com/authentication/verifying-requests-from-slack
+        "slack" => {
+            let ts = inc
+                .header("x-slack-request-timestamp")
+                .ok_or_else(|| missing("X-Slack-Request-Timestamp"))?;
+            let sig = inc
+                .header("x-slack-signature")
+                .ok_or_else(|| missing("X-Slack-Signature"))?;
+            let given = sig.strip_prefix("v0=").and_then(unhex).ok_or_else(wrong)?;
+            let mut msg = format!("v0:{ts}:").into_bytes();
+            msg.extend_from_slice(inc.body);
+            if !ct_eq(&given, &mac(&msg)) {
+                return Err(wrong());
+            }
+            inc.fresh(ts).map_err(Refused::Credential)
+        }
+        // Linear signs the raw body and puts `webhookTimestamp` (milliseconds) in it.
+        "linear" => {
+            let sig = inc
+                .header("linear-signature")
+                .ok_or_else(|| missing("Linear-Signature"))?;
+            let given = unhex(sig).ok_or_else(wrong)?;
+            if !ct_eq(&given, &mac(inc.body)) {
+                return Err(wrong());
+            }
+            let ts = serde_json::from_slice::<Value>(inc.body)
+                .ok()
+                .and_then(|v| v.get("webhookTimestamp").and_then(Value::as_i64))
+                .ok_or_else(|| Refused::Credential("the delivery has no webhookTimestamp".into()))?;
+            inc.fresh(&(ts / 1000).to_string()).map_err(Refused::Credential)
+        }
+        // A Jira Cloud webhook with a secret sends `X-Hub-Signature: sha256=<hex>`.
+        "jira" => {
+            let sig = inc
+                .header("x-hub-signature")
+                .ok_or_else(|| missing("X-Hub-Signature"))?;
+            let given = sig.strip_prefix("sha256=").and_then(unhex).ok_or_else(wrong)?;
+            ct_eq(&given, &mac(inc.body)).then_some(()).ok_or_else(wrong)
+        }
+        other => Err(Refused::Setup(format!("Forge takes no `{other}` provider events"))),
+    }
+}
+
+/// What a signed provider delivery is, once its signature checks out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderDelivery {
+    /// Answered at once and not recorded, such as GitHub's `ping` or Slack's
+    /// `url_verification`. The value is the response body.
+    Handshake(Value),
+    /// An event: its Forge name, whether Forge dispatches it, and its idempotency key.
+    Event {
+        event: String,
+        supported: bool,
+        delivery_id: Option<String>,
+    },
+}
+
+/// Names a provider delivery. `Err` is a 400 detail.
+pub fn provider_delivery(provider: &str, headers: &HeaderMap, payload: &Value) -> Result<ProviderDelivery, String> {
+    let s = |v: &Value, ptr: &str| {
+        v.pointer(ptr)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string()
+    };
+    match provider {
+        "github" => {
+            let kind = headers
+                .get("x-github-event")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if kind == "ping" {
+                return Ok(ProviderDelivery::Handshake(
+                    json!({ "status": "ping", "duplicate": false, "runs": [] }),
+                ));
+            }
+            if kind.is_empty() {
+                return Err("the delivery has no X-GitHub-Event header".into());
+            }
+            let (event, supported) = github_event(&kind, payload);
+            Ok(ProviderDelivery::Event {
+                event,
+                supported,
+                delivery_id: delivery_id(headers, Some("x-github-delivery")),
+            })
+        }
+        "slack" => match s(payload, "/type").as_str() {
+            "url_verification" => Ok(ProviderDelivery::Handshake(
+                json!({ "challenge": s(payload, "/challenge") }),
+            )),
+            "event_callback" => {
+                let event = s(payload, "/event/type");
+                if event.is_empty() {
+                    return Err("the Slack event has no event.type".into());
+                }
+                let id = s(payload, "/event_id");
+                Ok(ProviderDelivery::Event {
+                    event,
+                    supported: true,
+                    delivery_id: (!id.is_empty()).then(|| id.chars().take(200).collect()),
+                })
+            }
+            "" => Err("the Slack delivery has no type".into()),
+            other => Ok(ProviderDelivery::Event {
+                event: other.to_string(),
+                supported: false,
+                delivery_id: None,
+            }),
+        },
+        "linear" => {
+            let kind = s(payload, "/type");
+            let action = s(payload, "/action");
+            if kind.is_empty() || action.is_empty() {
+                return Err("the Linear delivery has no type or action".into());
+            }
+            let past = match action.as_str() {
+                "create" => "created".to_string(),
+                "update" => "updated".to_string(),
+                "remove" => "removed".to_string(),
+                "restore" => "restored".to_string(),
+                other => snake(other),
+            };
+            Ok(ProviderDelivery::Event {
+                event: format!("{}_{past}", snake(&kind)),
+                supported: true,
+                delivery_id: delivery_id(headers, Some("linear-delivery")),
+            })
+        }
+        "jira" => {
+            let kind = s(payload, "/webhookEvent");
+            if kind.is_empty() {
+                return Err("the Jira delivery has no webhookEvent".into());
+            }
+            let event = kind.strip_prefix("jira:").unwrap_or(&kind).to_string();
+            Ok(ProviderDelivery::Event {
+                event,
+                supported: true,
+                delivery_id: delivery_id(headers, Some("x-atlassian-webhook-identifier")),
+            })
+        }
+        other => Err(format!("Forge takes no `{other}` provider events")),
+    }
+}
+
+/// `IssueLabel` to `issue_label`.
+fn snake(s: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Jira descriptions are either text or Atlassian document format; this keeps the text.
+fn adf_text(v: &Value, out: &mut String) {
+    match v {
+        Value::String(s) => out.push_str(s),
+        Value::Object(o) => {
+            if let Some(t) = o.get("text").and_then(Value::as_str) {
+                out.push_str(t);
+            }
+            if let Some(c) = o.get("content") {
+                adf_text(c, out);
+            }
+            if matches!(o.get("type").and_then(Value::as_str), Some("paragraph" | "heading")) {
+                out.push('\n');
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| adf_text(x, out)),
+        _ => {}
+    }
+}
+
 /// The idempotency key: the value of `header`, when the delivery carries it.
 pub fn delivery_id(headers: &HeaderMap, header: Option<&str>) -> Option<String> {
     let v = headers.get(header?)?.to_str().ok()?.trim();
@@ -301,8 +492,16 @@ impl Event<'_> {
     /// The event's title, where the provider has one.
     pub fn title(&self) -> Option<String> {
         let p = self.payload;
+        if self.provider == "slack" {
+            // A Slack message has no title; its first line stands in.
+            let text = p.pointer("/event/text").and_then(Value::as_str)?;
+            let first = text.lines().next().unwrap_or("").trim();
+            return (!first.is_empty()).then(|| truncate(first, 200));
+        }
         let paths: &[&str] = match self.provider {
             "github" => &["/issue/title", "/pull_request/title"],
+            "linear" => &["/data/title"],
+            "jira" => &["/issue/fields/summary"],
             _ => &[
                 "/data/issue/title",
                 "/data/event/title",
@@ -321,13 +520,33 @@ impl Event<'_> {
     /// The event's body: the issue text for GitHub; the payload itself for a custom webhook,
     /// whose shape Forge does not know.
     pub fn body(&self) -> String {
-        match self.provider {
-            "github" => self
-                .payload
-                .pointer("/issue/body")
+        let text = |ptr: &str| {
+            self.payload
+                .pointer(ptr)
                 .and_then(Value::as_str)
                 .map(|b| truncate(b, MAX_MATERIAL))
-                .unwrap_or_default(),
+                .unwrap_or_default()
+        };
+        match self.provider {
+            "github" => text("/issue/body"),
+            "slack" => text("/event/text"),
+            "linear" => match self.payload.pointer("/data/description") {
+                Some(_) => text("/data/description"),
+                None => text("/data/body"),
+            },
+            "jira" => {
+                let mut out = String::new();
+                if let Some(d) = self.payload.pointer("/issue/fields/description") {
+                    adf_text(d, &mut out);
+                }
+                if let Some(c) = self.payload.pointer("/comment/body") {
+                    if !out.is_empty() {
+                        out.push_str("\n\n");
+                    }
+                    adf_text(c, &mut out);
+                }
+                truncate(out.trim(), MAX_MATERIAL)
+            }
             _ => truncate(
                 &serde_json::to_string_pretty(self.payload).unwrap_or_default(),
                 MAX_MATERIAL,
@@ -336,11 +555,27 @@ impl Event<'_> {
     }
 
     fn url(&self) -> Option<String> {
-        self.payload
-            .pointer("/issue/html_url")
-            .or_else(|| self.payload.pointer("/data/issue/web_url"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
+        let p = self.payload;
+        match self.provider {
+            "linear" => p
+                .pointer("/url")
+                .or_else(|| p.pointer("/data/url"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            // `self` is the REST URL; the browse URL is on the same site.
+            "jira" => {
+                let api = p.pointer("/issue/self").and_then(Value::as_str)?;
+                let key = p.pointer("/issue/key").and_then(Value::as_str)?;
+                let site = api.find("/rest/").map(|i| &api[..i])?;
+                Some(format!("{site}/browse/{key}"))
+            }
+            "slack" => None,
+            _ => p
+                .pointer("/issue/html_url")
+                .or_else(|| p.pointer("/data/issue/web_url"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        }
     }
 
     /// The values a filter key compares against. `None` when the key does not apply to this
@@ -363,6 +598,75 @@ impl Event<'_> {
             ("github", "issue_labeled", "assignees") => Some(logins("/issue/assignees")),
             ("github", "issue_labeled", "states") => Some(s("/issue/state")),
             ("webhook", _, "webhook") => Some(self.webhook.map(|w| json!(w)).into_iter().collect()),
+            // Slack: the channel is the message's or, for a reaction, the item's.
+            ("slack", _, "channel_ids" | "channels") => Some(
+                s("/event/channel")
+                    .into_iter()
+                    .chain(s("/event/item/channel"))
+                    .collect(),
+            ),
+            ("slack", _, "user_ids") => Some(s("/event/user")),
+            ("slack", _, "emojis") => Some(s("/event/reaction")),
+            ("slack", _, "item_user_ids") => Some(s("/event/item_user")),
+            // Linear: the payload's `data` is the issue, or a comment with its `issue`.
+            ("linear", _, "team_ids") => Some(
+                s("/data/teamId")
+                    .into_iter()
+                    .chain(s("/data/team/id"))
+                    .chain(s("/data/issue/teamId"))
+                    .collect(),
+            ),
+            ("linear", _, "teams") => Some(
+                s("/data/team/key")
+                    .into_iter()
+                    .chain(s("/data/team/name"))
+                    .chain(s("/data/issue/team/key"))
+                    .collect(),
+            ),
+            ("linear", _, "project_ids") => {
+                Some(s("/data/projectId").into_iter().chain(s("/data/project/id")).collect())
+            }
+            ("linear", _, "labels") => Some(
+                p.pointer("/data/labels")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|l| l.get("name").cloned())
+                    .collect(),
+            ),
+            ("linear", _, "state_ids") => Some(s("/data/stateId").into_iter().chain(s("/data/state/id")).collect()),
+            ("linear", _, "assignee_ids") => Some(
+                s("/data/assigneeId")
+                    .into_iter()
+                    .chain(s("/data/assignee/id"))
+                    .collect(),
+            ),
+            ("linear", _, "creator_ids") => Some(
+                s("/data/creatorId")
+                    .into_iter()
+                    .chain(s("/data/userId"))
+                    .chain(s("/actor/id"))
+                    .collect(),
+            ),
+            ("linear", _, "issue_ids") => Some(
+                s("/data/issueId")
+                    .into_iter()
+                    .chain(s("/data/issue/id"))
+                    .chain(if p.get("type").and_then(Value::as_str) == Some("Issue") {
+                        s("/data/id")
+                    } else {
+                        Vec::new()
+                    })
+                    .collect(),
+            ),
+            ("jira", _, "project_keys") => Some(s("/issue/fields/project/key")),
+            ("jira", _, "labels") => Some(
+                p.pointer("/issue/fields/labels")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+            ("jira", _, "status_ids") => Some(s("/issue/fields/status/id")),
             _ => None,
         }
     }
@@ -411,7 +715,15 @@ fn check(event: &Event, key: &str, expected: &Value) -> Result<Option<Value>, St
             }
             return Ok(None);
         }
-        ("github", "keywords") => {
+        ("jira", "jql") => {
+            return Err("Forge does not evaluate jql; use project_keys, labels and status_ids".into());
+        }
+        ("linear", "mentioned_user_ids") => {
+            return Err(
+                "Linear's webhook payload does not list mentions, so Forge cannot filter on mentioned_user_ids".into(),
+            );
+        }
+        ("github" | "slack" | "linear" | "jira", "keywords") => {
             let words = wanted(expected).ok_or("keywords takes a word or a list of words")?;
             let text = event.text().to_lowercase();
             let hit = words
@@ -464,7 +776,8 @@ fn check(event: &Event, key: &str, expected: &Value) -> Result<Option<Value>, St
         ));
     };
     let want = wanted(expected).ok_or_else(|| format!("{key} takes a value, a list, or {{in: [...]}}"))?;
-    let fold = event.provider == "github";
+    // Logins, labels and keys compare without case; webhook payload values compare exactly.
+    let fold = event.provider != "webhook";
     match facts.iter().find(|f| want.iter().any(|w| same(w, f, fold))) {
         Some(hit) => Ok(Some(hit.clone())),
         None => Err(format!(

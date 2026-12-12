@@ -16,6 +16,7 @@ pub mod git;
 pub mod inspect;
 pub mod intake;
 pub mod loader;
+pub mod oidc;
 pub mod packet;
 pub mod resolve;
 pub mod runs;

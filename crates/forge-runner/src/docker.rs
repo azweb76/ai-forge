@@ -466,7 +466,10 @@ impl Docker {
             ("FORGE_PROMPT".into(), ws_env(".forge/prompt.md")),
             ("FORGE_RESULT".into(), ws_env(".forge/result.json")),
             ("FORGE_SECRETS_DIR".into(), SECRETS.into()),
+            ("FORGE_OS".into(), "linux".into()),
         ];
+        let names: Vec<&str> = s.secrets.keys().map(String::as_str).collect();
+        env.extend(crate::cloud::env(&names, |n| format!("{SECRETS}/{n}")));
         if uid != 0 {
             // The image may have no account for this user.
             env.push(("HOME".into(), "/tmp".into()));

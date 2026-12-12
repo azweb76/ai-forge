@@ -31,6 +31,14 @@ A scorer judge never receives secrets unless its scorer file declares them. Its 
 - On Kubernetes (phase 9), secrets go only to a memory-backed volume in the session's pod, never to a Kubernetes Secret, so they do not reach etcd. The kubelet keeps container output on the node's disk, so `forge-exec` replaces secret values with `[secret:NAME]` before anything reaches stdout.
 - MCP `headers` and `env` values that look like credentials (`Authorization`, `*_TOKEN`, `*_KEY`) are a validation warning. Forge reads `${secret:NAME}` in those values and substitutes it at claim time. See [spec-gaps.md](spec-gaps.md).
 
+## Cloud identity
+
+- Each factory is its own OIDC issuer (phase 8). Its discovery document and JWKS are public, because the cloud provider fetches them without a credential. They reveal the factory's id and the public key only.
+- One P-256 private key signs for every factory. It lives in `FORGE_OIDC_KEY` or in a file beside the database with mode 0600, never in SQLite. Anyone who reads it can mint tokens for any factory, so it gets the same care as the database.
+- A token lives five minutes and names the factory, run, stage, worker, and session. A cloud trust policy should pin `sub` (`factory:<factory>:worker:<worker>`), so one factory's worker cannot assume another's role.
+- Tokens are signed at claim time and never stored. The packet holds only the factory's provider settings. A session sealed by `x-forge.untrustedIntake` gets no cloud identity.
+- `forge-runner` makes the exchange and hands the agent only the resulting short-lived credentials, as secret files. It replaces their values with `[secret:NAME]` in the log and result it sends, since the server cannot redact what it never saw.
+
 ## Runner tokens
 
 A runner endpoint belongs to one factory, and its own token serves only that endpoint. A runner serves several factories only through a shared token from `createRunnerToken`, and only for endpoints whose factory set `shared: true`. Such a runner receives the secrets of every session it runs, from each of those factories, and runs each factory's `setupCommands` as root in that session's container. The console marks shared endpoints. A session pod on Kubernetes mounts its own endpoint's token, never a shared token.

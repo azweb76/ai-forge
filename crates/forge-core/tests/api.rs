@@ -295,8 +295,8 @@ async fn later_phase_operations_answer_501_with_their_operation_id() {
         let expected = if op.needs_credential() { 401 } else { 501 };
         assert_eq!(resp.status(), expected, "{} without a token", op.id);
     }
-    // Phase 7 landed the last operation the document defines ahead of time; phase 8 adds no new
-    // operation ids, so this loop has nothing to check until a later phase documents one.
+    // Phase 8 landed the last operations the document defines ahead of time (the OIDC issuer),
+    // so this loop has nothing to check until a later phase documents one.
     let _ = later;
 }
 

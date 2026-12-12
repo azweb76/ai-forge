@@ -228,6 +228,9 @@ pub struct Options {
     pub secrets: SecretSource,
     /// The console served under `/console/`: the embedded export, or `FORGE_CONSOLE_DIR`.
     pub console: Console,
+    /// The key that signs session identity tokens (phase 8). `forge serve` keeps it in a file
+    /// beside the database; tests use a key held in memory.
+    pub oidc: Option<Arc<crate::oidc::Signer>>,
 }
 
 impl Default for Options {
@@ -236,6 +239,7 @@ impl Default for Options {
             lease_seconds: 60,
             secrets: Arc::new(|name: &str| std::env::var(name).ok().filter(|v| !v.is_empty())),
             console: Console::embedded(),
+            oidc: None,
         }
     }
 }
@@ -308,6 +312,8 @@ pub struct AppState {
     service_hash: String,
     /// What the scheduler has fired.
     pub(crate) scheduler: Mutex<scheduler::Timers>,
+    /// Signs each session's cloud identity tokens.
+    pub oidc: Arc<crate::oidc::Signer>,
 }
 
 impl AppState {
@@ -335,6 +341,7 @@ impl AppState {
             service_hash: tokens::hash(&service_token),
             service_token,
             scheduler: Mutex::new(scheduler::Timers::default()),
+            oidc: opts.oidc.unwrap_or_else(|| Arc::new(crate::oidc::Signer::ephemeral())),
         }))
     }
 
@@ -507,7 +514,47 @@ pub fn handlers() -> BTreeMap<&'static str, Handler> {
     });
     m.insert("listDeliveries", |s, r| Box::pin(api_intake::list_deliveries(s, r)));
     m.insert("getDelivery", |s, r| Box::pin(api_intake::get_delivery(s, r)));
+    m.insert("getOidcConfiguration", |s, r| Box::pin(oidc_configuration(s, r)));
+    m.insert("getOidcKeys", |s, r| Box::pin(oidc_keys(s, r)));
     m
+}
+
+/// The factory of a public route, when it exists and is not removed.
+fn public_factory(state: &AppState, req: &Request) -> Option<String> {
+    let id = api_runs::segment(req, 2);
+    if !factories::id_ok(&id) {
+        return None;
+    }
+    state
+        .db()
+        .factory(&id)
+        .ok()
+        .flatten()
+        .filter(|f| f.removed_at.is_none())
+        .map(|f| f.id)
+}
+
+fn cacheable(body: Value) -> Response {
+    let mut r = axum::Json(body).into_response();
+    r.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=300"));
+    r
+}
+
+/// `GET /factories/{factory}/oidc/.well-known/openid-configuration`: the factory's issuer.
+async fn oidc_configuration(state: Arc<AppState>, req: Request) -> Response {
+    match public_factory(&state, &req) {
+        Some(f) => cacheable(crate::oidc::configuration(&state.config.api, &f)),
+        None => problem(StatusCode::NOT_FOUND, "no such issuer", json!({})),
+    }
+}
+
+/// `GET /factories/{factory}/oidc/jwks`: the key that signs session tokens.
+async fn oidc_keys(state: Arc<AppState>, req: Request) -> Response {
+    match public_factory(&state, &req) {
+        Some(_) => cacheable(state.oidc.jwks()),
+        None => problem(StatusCode::NOT_FOUND, "no such issuer", json!({})),
+    }
 }
 
 /// The factory `dispatch` resolved for this request.
@@ -899,6 +946,17 @@ pub fn app(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
+/// Where `forge serve` keeps the OIDC signing key when `FORGE_OIDC_KEY` is unset: beside the
+/// database, as `<database file>.oidc-key`.
+pub fn oidc_key_path(db: &std::path::Path) -> PathBuf {
+    let mut name = db
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| "forge.sqlite".into());
+    name.push(".oidc-key");
+    db.with_file_name(name)
+}
+
 pub struct ServeOptions {
     pub rotate_admin_token: bool,
     pub rotate_host_runner_token: bool,
@@ -1028,6 +1086,11 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
             .filter(|n: &i64| *n > 0)
             .context("FORGE_LEASE_SECONDS must be a positive whole number")?;
     }
+    let key_path = std::env::var_os("FORGE_OIDC_KEY")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| oidc_key_path(&config.db));
+    options.oidc = Some(Arc::new(crate::oidc::Signer::load_or_create(&key_path)?));
     let factory_list = db.factories()?;
     let state = AppState::with_options(config.clone(), db, options)?;
     // A weak reference, so the database (and its lock) closes when the server stops.

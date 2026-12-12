@@ -345,8 +345,9 @@ export interface paths {
          *     session's secrets. `claimed` is false when nothing is ready. The claimed session is
          *     `preparing` until the runner reports `running` on `heartbeatSession`.
          *
-         *     When the machine's provider cannot run the session's runner file (a macOS or computer-use
-         *     runner on `docker`, or a runner with no `platform.linux.dockerImage`), the answer is 422
+         *     When the machine's provider cannot run the session's runner file (a macOS, Windows or
+         *     computer-use runner on `docker`, or a runner with no `platform.linux.dockerImage`), the
+         *     answer is 422
          *     with type `urn:forge:problem:provider-refused`. No container starts and no attempt is used;
          *     the session stays ready with the refusal as its `error`.
          */
@@ -518,19 +519,78 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Receive an event from a first-party provider such as GitHub.
-         * @description Authenticated by the provider's signature, not a Forge credential. Phase 5 takes
-         *     `github`: set the GitHub webhook's payload URL to this path, its content type to
-         *     `application/json`, and its secret to the value of the environment variable that
-         *     `factory.yaml` names in `x-forge.providers.github.secretName`. Each factory has its own
-         *     URL and secret. `X-Hub-Signature-256` is checked with a constant-time compare; a bad or
-         *     missing signature is 401 and writes nothing. `X-GitHub-Delivery` is the idempotency key.
+         * Receive an event from a first-party provider such as GitHub, Slack, Linear or Jira.
+         * @description Authenticated by the provider's signature, not a Forge credential. Each factory has its
+         *     own URL, and its secret is the value of the environment variable that `factory.yaml`
+         *     names in `x-forge.providers.<provider>.secretName`. A bad or missing signature is 401
+         *     and writes nothing. Signatures are checked with a constant-time compare.
          *
-         *     `issues` with action `labeled` is the Forge event `issue_labeled`; it is dispatched to
-         *     each enabled automation with a `github`/`issue_labeled` trigger whose filter matches.
-         *     Other events are recorded as `unsupported`. A `ping` is answered and not recorded.
+         *     - `github` (phase 5): `X-Hub-Signature-256`; `X-GitHub-Delivery` is the idempotency key.
+         *       `issues` with action `labeled` is the Forge event `issue_labeled`. Other events are
+         *       recorded as `unsupported`. A `ping` is answered and not recorded.
+         *     - `slack` (phase 8): the Events API's `X-Slack-Signature` over
+         *       `v0:{X-Slack-Request-Timestamp}:{body}`, at most 5 minutes old. The event is the inner
+         *       `event.type`, such as `app_mention`; `event_id` is the idempotency key. A
+         *       `url_verification` request is answered with its `challenge` (200) and not recorded.
+         *     - `linear` (phase 8): `Linear-Signature`, hex HMAC-SHA256 of the body, and
+         *       `webhookTimestamp` at most 5 minutes old. The event is the payload's `type` and
+         *       `action` in snake case, such as `issue_created`; `Linear-Delivery` is the idempotency
+         *       key.
+         *     - `jira` (phase 8): `X-Hub-Signature` as `sha256=<hex>`. The event is `webhookEvent`
+         *       without its `jira:` prefix, such as `issue_created`;
+         *       `X-Atlassian-Webhook-Identifier` is the idempotency key.
+         *
+         *     Slack, Linear and Jira events are taken only when the factory lists the provider under
+         *     `integrations` (404 otherwise). Each event is dispatched through `createRun` to each
+         *     enabled automation with a trigger for that provider and event whose filter matches.
          */
         post: operations["ingestProviderEvent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/factories/{factory}/oidc/.well-known/openid-configuration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The OpenID Connect discovery document of a factory's issuer.
+         * @description Each factory is its own issuer, `{FORGE_API}/factories/{factory}/oidc`. A cloud provider
+         *     that trusts one factory's issuer does not trust another factory's sessions. Register the
+         *     issuer URL once with GCP workload identity federation or as an AWS IAM OIDC provider;
+         *     the provider fetches this document and the keys from `FORGE_API`, so it must reach it.
+         *     Public, like any OIDC discovery document. Phase 8.
+         */
+        get: operations["getOidcConfiguration"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/factories/{factory}/oidc/jwks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The keys that sign a factory's session tokens.
+         * @description A JWKS with the ES256 key that signs every session token. The private key stays in a
+         *     file beside the database (`FORGE_OIDC_KEY` names another path) and never in SQLite.
+         *     Public. Phase 8.
+         */
+        get: operations["getOidcKeys"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -697,7 +757,11 @@ export interface components {
             notes: number;
             diagnostics: components["schemas"]["Diagnostic"][];
         };
-        /** @description Which phase executes a resource, and whether that phase has landed here. */
+        /**
+         * @description Which phase executes a resource, and whether that phase has landed here. `active` is
+         *     also false for an automation with a trigger provider that no phase executes, such as
+         *     `gitlab`; Forge executes `github`, `webhook`, `schedule`, `slack`, `linear` and `jira`.
+         */
         Execution: {
             /** Format: int32 */
             phase: number;
@@ -1542,6 +1606,14 @@ export interface components {
             networkPolicy?: {
                 [key: string]: unknown;
             } | null;
+            /**
+             * @description The factory's `cloudProviders` (phase 8): project numbers, pool and provider ids,
+             *     service accounts and role ARNs, never keys. Absent when the factory has none and for a
+             *     session with no network. The claim's `cloudIdentity` carries the tokens.
+             */
+            cloud?: {
+                [key: string]: unknown;
+            };
             repositories: components["schemas"]["PreparedRepository"][];
             instructions: components["schemas"]["Instructions"];
             materials: components["schemas"]["Materials"];
@@ -1566,7 +1638,85 @@ export interface components {
              * @enum {string}
              */
             provider: "host" | "docker";
-            capabilities?: {
+            capabilities?: components["schemas"]["RunnerCapabilities"];
+        };
+        /**
+         * @description What the machine advertises (phase 8). A runner refuses a session whose runner file asks
+         *     for another OS, or for `computerUse` when it did not advertise it.
+         */
+        RunnerCapabilities: {
+            /**
+             * @description The OS sessions run on. Defaults to `linux`.
+             * @enum {string}
+             */
+            os?: "linux" | "macos" | "windows";
+            /** @enum {string} */
+            arch?: "x86_64" | "aarch64";
+            /** @description The macOS version, such as `15.2`, when `os` is `macos`. */
+            macVersion?: string;
+            /** @description Whether this machine gives sessions GUI and computer-use tooling. */
+            computerUse?: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        OidcConfiguration: {
+            issuer: string;
+            jwks_uri: string;
+            response_types_supported?: string[];
+            subject_types_supported?: string[];
+            id_token_signing_alg_values_supported: string[];
+            claims_supported?: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        Jwks: {
+            keys: {
+                [key: string]: unknown;
+            }[];
+        };
+        ProviderChallenge: {
+            challenge: string;
+        };
+        /**
+         * @description `IngestResult` for a delivery (202), or `ProviderChallenge` for Slack's
+         *     `url_verification` (200).
+         */
+        ProviderEventAnswer: components["schemas"]["IngestResult"] | components["schemas"]["ProviderChallenge"];
+        /** @description The platform the session's runner file asks for (phase 8). */
+        SessionPlatform: {
+            /** @enum {string} */
+            os: "linux" | "macos" | "windows";
+            /** @enum {string} */
+            arch?: "x86_64" | "aarch64";
+            mac?: {
+                version?: string;
+            };
+        };
+        SessionCapabilities: {
+            /** @description The runner file asks for GUI and computer-use tooling. */
+            computerUse?: boolean;
+        };
+        /**
+         * @description One short-lived ES256 token per cloud provider in `factory.yaml` `cloudProviders`, signed
+         *     by the factory's issuer (phase 8). The runner exchanges it for cloud credentials and
+         *     gives the agent only those, as files. Nothing here is stored.
+         */
+        CloudIdentity: {
+            gcp?: {
+                projectNumber: string;
+                workloadIdentityFederationPoolId: string;
+                workloadIdentityFederationProviderId: string;
+                serviceAccountEmail?: string;
+                /** @description The STS audience, `//iam.googleapis.com/projects/.../providers/...`. */
+                audience: string;
+                token: string;
+            } & {
+                [key: string]: unknown;
+            };
+            aws?: {
+                roleArn: string;
+                token: string;
+            } & {
                 [key: string]: unknown;
             };
         };
@@ -1657,6 +1807,9 @@ export interface components {
             /** @description Declared secrets the server's environment does not set. */
             missingSecrets: string[];
             runner?: components["schemas"]["SessionRunner"];
+            platform?: components["schemas"]["SessionPlatform"];
+            capabilities?: components["schemas"]["SessionCapabilities"];
+            cloudIdentity?: components["schemas"]["CloudIdentity"];
         };
         ClaimResponse: {
             claimed: boolean;
@@ -2888,7 +3041,7 @@ export interface operations {
             path: {
                 /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
                 factory: components["parameters"]["FactoryId"];
-                /** @description The provider. Phase 5 takes `github`. */
+                /** @description The provider. Phase 5 takes `github`; phase 8 adds `slack`, `linear`, and `jira`. */
                 provider: string;
             };
             cookie?: never;
@@ -2899,13 +3052,22 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Accepted and recorded. */
+            /** @description A Slack `url_verification` request, answered with its challenge. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderEventAnswer"];
+                };
+            };
+            /** @description Accepted and recorded, or a GitHub `ping`. */
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["IngestResult"];
+                    "application/json": components["schemas"]["ProviderEventAnswer"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -2914,6 +3076,56 @@ export interface operations {
             415: components["responses"]["UnsupportedMediaType"];
             421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
+        };
+    };
+    getOidcConfiguration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The discovery document. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OidcConfiguration"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+        };
+    };
+    getOidcKeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The key set. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Jwks"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
         };
     };
     listDeliveries: {

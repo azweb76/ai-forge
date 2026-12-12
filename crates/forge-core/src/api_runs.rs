@@ -754,8 +754,57 @@ pub async fn claim_session(state: Arc<AppState>, req: Request) -> Response {
         "missingSecrets": c.missing_secrets,
         "runner": runner_view(&c.runner, c.runner_spec.as_ref()),
     });
+    let (platform, capabilities) = session_platform(c.runner_spec.as_ref());
+    session["platform"] = platform;
+    session["capabilities"] = capabilities;
+    if let Some(cloud) = c.packet.get("cloud") {
+        let who = crate::oidc::Subject {
+            factory: &c.factory,
+            run: &c.run_id,
+            stage: &c.stage,
+            worker: c.packet.get("worker").and_then(Value::as_str).unwrap_or(""),
+            session: &c.session_id,
+            attempt: c.attempt,
+            kind: &c.kind,
+        };
+        let now_s = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        if let Some(id) = crate::oidc::identity(&state.oidc, &state.config.api, &who, cloud, now_s) {
+            session["cloudIdentity"] = id;
+        }
+    }
     session["packet"] = c.packet;
     json_ok(json!({ "claimed": true, "session": session }))
+}
+
+/// The platform and capabilities a session's runner file asks for (phase 8). A runner file with
+/// a `platform.mac` block and no `platform.os` is macOS; no runner file is linux.
+pub(crate) fn session_platform(spec: Option<&Value>) -> (Value, Value) {
+    let platform = spec.and_then(|s| s.get("platform"));
+    let os = platform.and_then(|p| p.get("os")).and_then(Value::as_str).unwrap_or(
+        if platform.and_then(|p| p.get("mac")).is_some() {
+            "macos"
+        } else {
+            "linux"
+        },
+    );
+    let mut out = json!({ "os": os });
+    if let Some(arch) = platform.and_then(|p| p.get("arch")).and_then(Value::as_str) {
+        out["arch"] = json!(arch);
+    }
+    if os == "macos"
+        && let Some(v) = platform.and_then(|p| p.pointer("/mac/version"))
+    {
+        let v = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
+        out["mac"] = json!({ "version": v });
+    }
+    let computer_use = spec
+        .and_then(|s| s.pointer("/capabilities/computerUse"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    (out, json!({ "computerUse": computer_use }))
 }
 
 /// The runner a session was placed on: its name and, when it has one, its runner file.

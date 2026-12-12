@@ -1441,6 +1441,7 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
     p.insert("secrets".into(), json!(resolved.secrets));
     p.insert("mcpServers".into(), Value::Object(resolved.mcp_servers.clone()));
     let mut network_policy = resolved.network_policy.clone();
+    let mut sealed = false;
     if ctx.run.origin.as_ref().is_some_and(Origin::untrusted_intake) {
         // The first stage that does work, and any routing before or after it, gets no network.
         let first: Option<i64> = tx.query_row(
@@ -1450,10 +1451,20 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
         )?;
         if first.is_none_or(|f| visit.seq <= f) {
             network_policy = Some(json!({}));
+            sealed = true;
         }
     }
     if let Some(np) = &network_policy {
         p.insert("networkPolicy".into(), np.clone());
+    }
+    // Phase 8: the factory's cloud identity settings, which hold project numbers, pools and role
+    // ARNs and never keys. `claimSession` signs a token from them for each attempt. A session
+    // that has no network gets none.
+    if !sealed
+        && let Some(cloud) = ctx.snap.factory.get("cloudProviders").and_then(Value::as_object)
+        && !cloud.is_empty()
+    {
+        p.insert("cloud".into(), Value::Object(cloud.clone()));
     }
     p.insert("repositories".into(), ctx.run.repositories.clone());
     p.insert("instructions".into(), Value::Object(instructions));
@@ -1684,9 +1695,10 @@ pub enum ClaimOutcome {
     },
 }
 
-/// Why `provider` cannot run a session whose runner file is `spec`, if it cannot. Phase 3
-/// executes Linux only: a runner file for macOS or Windows, or one that asks for
-/// `capabilities.computerUse`, still validates, and every provider refuses its sessions.
+/// Why `provider` cannot run a session whose runner file is `spec`, if it cannot. The `docker`
+/// provider runs Linux images only, so it refuses a runner file for macOS or Windows or one that
+/// asks for `capabilities.computerUse`. A `host` runner takes them all and checks the OS and
+/// capabilities it advertised itself (phase 8).
 pub fn provider_refuses(provider: &str, runner: &str, spec: Option<&Value>) -> Option<String> {
     let Some(spec) = spec else {
         return (provider != "host")
@@ -1700,9 +1712,15 @@ pub fn provider_refuses(provider: &str, runner: &str, spec: Option<&Value>) -> O
             "linux"
         },
     );
+    // Phase 8: a host runner may run macOS, Windows and computer-use sessions; it checks the
+    // OS and capability it advertised itself and fails the attempt on a mismatch. A container
+    // provider runs linux images only.
+    if provider == "host" {
+        return None;
+    }
     if os != "linux" {
         return Some(format!(
-            "runners/{runner}.yaml asks for {os}; this server executes linux runners only, so the `{provider}` runner refuses the session"
+            "runners/{runner}.yaml asks for {os}; a `{provider}` runner executes linux runners only, so it refuses the session"
         ));
     }
     if spec

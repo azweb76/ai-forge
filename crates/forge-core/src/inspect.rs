@@ -19,8 +19,11 @@ pub mod phase {
     pub const PROVIDERS: i64 = 8;
 }
 
-/// Trigger providers that phase 5 executes. Others wait for phase 8.
+/// Trigger providers that phase 5 executes.
 const INTAKE_PROVIDERS: [&str; 3] = ["github", "webhook", "schedule"];
+/// Trigger providers that phase 8 adds. A trigger for any other provider (GitLab, Teams, Azure
+/// DevOps) validates, but no phase executes it, so its automation reads as inactive.
+const PROVIDER_EVENTS: [&str; 3] = ["slack", "linear", "jira"];
 
 fn execution(phase: i64) -> Value {
     json!({ "phase": phase, "active": phase <= SERVER_PHASE })
@@ -172,19 +175,27 @@ pub fn view(checked: &Checked) -> (Value, String) {
             files.push((a.file.clone(), a.etag.clone()));
             let (front, body) = markdown(a);
             // The phase in which every trigger of the automation dispatches.
-            let later = front
+            let providers: Vec<&str> = front
                 .get("triggers")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
                 .filter_map(|tr| tr.get("provider").and_then(Value::as_str))
-                .any(|p| !INTAKE_PROVIDERS.contains(&p));
+                .collect();
+            let later = providers.iter().any(|p| !INTAKE_PROVIDERS.contains(p));
+            let unplanned = providers
+                .iter()
+                .any(|p| !INTAKE_PROVIDERS.contains(p) && !PROVIDER_EVENTS.contains(p));
+            let mut execution = execution(if later { phase::PROVIDERS } else { phase::INTAKE });
+            if unplanned {
+                execution["active"] = json!(false);
+            }
             json!({
                 "id": a.id,
                 "resource": format!("automations/{}", a.id),
                 "file": a.file,
                 "etag": a.etag,
-                "execution": execution(if later { phase::PROVIDERS } else { phase::INTAKE }),
+                "execution": execution,
                 "frontmatter": front,
                 "body": body,
             })
