@@ -3,7 +3,14 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { describe, type Schemas } from "@/api/client";
 import type { Session } from "./App";
-import { at, Diagnostics, Notice, Status, usePoll } from "./ui";
+import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
+import TableBody from "@mui/material/TableBody";
+import TableCell from "@mui/material/TableCell";
+import TableHead from "@mui/material/TableHead";
+import TableRow from "@mui/material/TableRow";
+import Typography from "@mui/material/Typography";
+import { A, DataTable, Diagnostics, Hint, Muted, Notice, Panel, SelectField, Status, Tone, at, usePoll } from "./ui";
 
 type Suite = Schemas["SuiteView"];
 type Configuration = { name?: string };
@@ -25,10 +32,12 @@ export default function Benchmarks({ session, suite }: { session: Session; suite
   if (suite) {
     return (
       <>
-        <p>
-          <a href={at(session.factory, "/benchmarks")}>All suites</a>
-        </p>
-        <h1>{current?.name ?? suite}</h1>
+        <Typography sx={{ mb: 1 }}>
+          <A href={at(session.factory, "/benchmarks")}>All suites</A>
+        </Typography>
+        <Typography variant="h1" gutterBottom>
+          {current?.name ?? suite}
+        </Typography>
         {error ? <Notice tone="bad">{error}</Notice> : null}
         {current ? <StartTrial session={session} suite={current} /> : null}
         <Comparison session={session} suite={suite} />
@@ -37,45 +46,47 @@ export default function Benchmarks({ session, suite }: { session: Session; suite
   }
   return (
     <>
-      <h1>Benchmarks</h1>
-      <section className="panel">
+      <Typography variant="h1" gutterBottom>
+        Benchmarks
+      </Typography>
+      <Panel>
         {error ? <Notice tone="bad">{error}</Notice> : null}
         {suites === null ? (
-          <p className="muted">Loading…</p>
+          <Hint sx={{ mb: 0 }}>Loading…</Hint>
         ) : suites.length === 0 ? (
-          <p className="muted">
+          <Hint sx={{ mb: 0 }}>
             This factory has no suite. Add <code>benchmarks/&lt;suite&gt;/suite.yaml</code> and its task files.
-          </p>
+          </Hint>
         ) : (
-          <table aria-label="Suites">
-            <thead>
-              <tr>
-                <th>Suite</th>
-                <th>Benchmarks</th>
-                <th>Tasks</th>
-                <th>Configurations</th>
-              </tr>
-            </thead>
-            <tbody>
+          <DataTable label="Suites">
+            <TableHead>
+              <TableRow>
+                <TableCell>Suite</TableCell>
+                <TableCell>Benchmarks</TableCell>
+                <TableCell>Tasks</TableCell>
+                <TableCell>Configurations</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
               {suites.map((s) => {
                 const doc = s.document as { worker?: string; stage?: string; scopeMode?: string; configurations?: Configuration[] };
                 return (
-                  <tr key={s.slug}>
-                    <td>
-                      <a href={at(session.factory, `/benchmarks/${encodeURIComponent(s.slug)}`)}>{s.name ?? s.slug}</a>
-                    </td>
-                    <td>
+                  <TableRow key={s.slug} hover>
+                    <TableCell>
+                      <A href={at(session.factory, `/benchmarks/${encodeURIComponent(s.slug)}`)}>{s.name ?? s.slug}</A>
+                    </TableCell>
+                    <TableCell>
                       {doc.worker ? `worker ${doc.worker}` : doc.stage ? `stage ${doc.stage}` : doc.scopeMode ? "the whole task" : "-"}
-                    </td>
-                    <td>{s.tasks.length}</td>
-                    <td>{(doc.configurations ?? []).map((c) => c.name).join(", ") || "default"}</td>
-                  </tr>
+                    </TableCell>
+                    <TableCell>{s.tasks.length}</TableCell>
+                    <TableCell>{(doc.configurations ?? []).map((c) => c.name).join(", ") || "default"}</TableCell>
+                  </TableRow>
                 );
               })}
-            </tbody>
-          </table>
+            </TableBody>
+          </DataTable>
         )}
-      </section>
+      </Panel>
     </>
   );
 }
@@ -106,28 +117,31 @@ function StartTrial({ session, suite }: { session: Session; suite: Suite }) {
   }
 
   return (
-    <section className="panel">
-      <h2>Start a trial</h2>
+    <Panel>
+      <Typography variant="h2" gutterBottom>
+        Start a trial
+      </Typography>
       <form onSubmit={submit}>
-        <label htmlFor="trial-task">Task</label>
-        <select id="trial-task" value={task} onChange={(e) => setTask(e.target.value)}>
+        <SelectField id="trial-task" label="Task" value={task} onChange={(e) => setTask(e.target.value)}>
           {tasks.map((t) => (
             <option key={t} value={t}>
               {t}
             </option>
           ))}
-        </select>
+        </SelectField>
         {configurations.length > 0 ? (
-          <>
-            <label htmlFor="trial-configuration">Configuration</label>
-            <select id="trial-configuration" value={configuration} onChange={(e) => setConfiguration(e.target.value)}>
-              {configurations.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-          </>
+          <SelectField
+            id="trial-configuration"
+            label="Configuration"
+            value={configuration}
+            onChange={(e) => setConfiguration(e.target.value)}
+          >
+            {configurations.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </SelectField>
         ) : null}
         {problem ? (
           <Notice tone="bad">
@@ -138,18 +152,16 @@ function StartTrial({ session, suite }: { session: Session; suite: Suite }) {
         {started ? (
           <Notice tone="good">
             Started {started.configuration} on {started.task}:{" "}
-            <a href={at(session.factory, `/runs/${encodeURIComponent(started.run)}`)}>
+            <A href={at(session.factory, `/runs/${encodeURIComponent(started.run)}`)}>
               <code>{started.run}</code>
-            </a>
+            </A>
           </Notice>
         ) : null}
-        <p>
-          <button className="primary" type="submit" disabled={busy || !task}>
-            Start trial
-          </button>
-        </p>
+        <Button variant="contained" type="submit" disabled={busy || !task} sx={{ mt: 1 }}>
+          Start trial
+        </Button>
       </form>
-    </section>
+    </Panel>
   );
 }
 
@@ -160,11 +172,9 @@ function minutes(seconds: number): string {
 }
 
 function Correctness({ c }: { c: Schemas["TrialCorrectness"] }) {
-  if (c.result) return <span className={`status ${c.result === "pass" ? "done" : "failed"}`}>{c.result}</span>;
+  if (c.result) return <Status value={c.result} />;
   return (
-    <span className="muted" title={c.error ?? undefined}>
-      {c.status === "none" ? "not judged" : c.status}
-    </span>
+    <Muted title={c.error ?? undefined}>{c.status === "none" ? "not judged" : c.status}</Muted>
   );
 }
 
@@ -191,75 +201,90 @@ function Comparison({ session, suite }: { session: Session; suite: string }) {
   );
 
   return (
-    <section className="panel">
-      <h2>Comparison</h2>
+    <Panel>
+      <Typography variant="h2" gutterBottom>
+        Comparison
+      </Typography>
       {error ? <Notice tone="bad">{error}</Notice> : null}
       {cmp === null ? (
-        <p className="muted">Loading…</p>
+        <Hint sx={{ mb: 0 }}>Loading…</Hint>
       ) : cmp.tasks.length === 0 ? (
-        <p className="muted">No trials yet. Start one above.</p>
+        <Hint sx={{ mb: 0 }}>No trials yet. Start one above.</Hint>
       ) : (
         cmp.tasks.map((t) => (
-          <div key={t.task}>
-            <h3>{t.task}</h3>
-            <table aria-label={`Trials of ${t.task}`}>
-              <thead>
-                <tr>
-                  <th>Configuration</th>
-                  <th>Correctness</th>
-                  <th>Scorer labels</th>
-                  <th>Stage visits</th>
-                  <th>Wall clock</th>
-                  <th>Run</th>
-                  <th>Compares</th>
-                </tr>
-              </thead>
-              <tbody>
+          <Box key={t.task} sx={{ mb: 2 }}>
+            <Typography variant="h3" sx={{ mb: 1 }}>
+              {t.task}
+            </Typography>
+            <DataTable label={`Trials of ${t.task}`}>
+              <TableHead>
+                <TableRow>
+                  <TableCell>Configuration</TableCell>
+                  <TableCell>Correctness</TableCell>
+                  <TableCell>Scorer labels</TableCell>
+                  <TableCell>Stage visits</TableCell>
+                  <TableCell>Wall clock</TableCell>
+                  <TableCell>Run</TableCell>
+                  <TableCell>Compares</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
                 {t.rows.map((r) => (
-                  <tr key={r.configuration} className={r.comparable ? undefined : "differs"} data-testid={`trial-${t.task}-${r.configuration}`}>
-                    <td>
+                  <TableRow
+                    key={r.configuration}
+                    className={r.comparable ? undefined : "differs"}
+                    data-testid={`trial-${t.task}-${r.configuration}`}
+                    sx={r.comparable ? undefined : (theme) => ({ bgcolor: `rgba(${theme.vars?.palette.error.mainChannel} / 0.08)` })}
+                  >
+                    <TableCell>
                       {r.configuration}
-                      {r.trials > 1 ? <span className="muted"> (latest of {r.trials})</span> : null}
-                    </td>
-                    <td>
+                      {r.trials > 1 ? <Muted> (latest of {r.trials})</Muted> : null}
+                    </TableCell>
+                    <TableCell>
                       <Correctness c={r.trial.correctness} />
-                    </td>
-                    <td>
+                    </TableCell>
+                    <TableCell>
                       {r.trial.scores.length === 0 ? (
-                        <span className="muted">-</span>
+                        <Muted>-</Muted>
                       ) : (
                         r.trial.scores.map((s, i) => (
-                          <span key={i} className={s.passed ? "" : "bad"}>
+                          <span key={i}>
                             {i > 0 ? ", " : ""}
-                            {s.scorer}: {s.label}
+                            {s.passed ? (
+                              `${s.scorer}: ${s.label}`
+                            ) : (
+                              <Tone tone="bad">
+                                {s.scorer}: {s.label}
+                              </Tone>
+                            )}
                           </span>
                         ))
                       )}
-                    </td>
-                    <td>{r.trial.stageVisits}</td>
-                    <td>{minutes(r.trial.wallClockSeconds)}</td>
-                    <td>
+                    </TableCell>
+                    <TableCell>{r.trial.stageVisits}</TableCell>
+                    <TableCell>{minutes(r.trial.wallClockSeconds)}</TableCell>
+                    <TableCell>
                       <Status value={r.trial.runStatus} />{" "}
-                      <a href={at(session.factory, `/runs/${encodeURIComponent(r.trial.run)}`)}>
+                      <A href={at(session.factory, `/runs/${encodeURIComponent(r.trial.run)}`)}>
                         <code>{r.trial.run}</code>
-                      </a>
-                    </td>
-                    <td>
+                      </A>
+                    </TableCell>
+                    <TableCell title={r.comparable ? undefined : "This trial's record differs from the other rows'"}>
                       {r.comparable ? (
                         "yes"
                       ) : (
-                        <strong className="bad" title="This trial's record differs from the other rows'">
+                        <Tone tone="bad" strong>
                           differs: {r.differs.join(", ")}
-                        </strong>
+                        </Tone>
                       )}
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
-          </div>
+              </TableBody>
+            </DataTable>
+          </Box>
         ))
       )}
-    </section>
+    </Panel>
   );
 }

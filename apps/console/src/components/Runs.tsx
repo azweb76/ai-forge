@@ -3,7 +3,17 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { describe, type Schemas } from "@/api/client";
 import type { Session } from "./App";
-import { at, Diagnostics, Notice, Status, When, usePoll } from "./ui";
+import Button from "@mui/material/Button";
+import Checkbox from "@mui/material/Checkbox";
+import FormControlLabel from "@mui/material/FormControlLabel";
+import FormControl from "@mui/material/FormControl";
+import FormLabel from "@mui/material/FormLabel";
+import TableBody from "@mui/material/TableBody";
+import TableCell from "@mui/material/TableCell";
+import TableHead from "@mui/material/TableHead";
+import TableRow from "@mui/material/TableRow";
+import Typography from "@mui/material/Typography";
+import { A, DataTable, Diagnostics, Field, Hint, Muted, Notice, Panel, Status, When, at, usePoll } from "./ui";
 
 type Repo = { owner: string; name: string; codeForge?: string; deferred?: boolean };
 
@@ -23,50 +33,54 @@ export default function Runs({ session }: { session: Session }) {
 
   return (
     <>
-      <h1>Runs</h1>
+      <Typography variant="h1" gutterBottom>
+        Runs
+      </Typography>
       <NewRun session={session} />
-      <section className="panel">
-        <h2>Recent runs</h2>
+      <Panel>
+        <Typography variant="h2" gutterBottom>
+          Recent runs
+        </Typography>
         {error ? <Notice tone="bad">{error}</Notice> : null}
         {runs === null ? (
-          <p className="muted">Loading…</p>
+          <Hint>Loading…</Hint>
         ) : runs.length === 0 ? (
-          <p className="muted">No runs yet. Start one above, or with the CLI.</p>
+          <Hint>No runs yet. Start one above, or with the CLI.</Hint>
         ) : (
-          <table aria-label="Runs">
-            <thead>
-              <tr>
-                <th>Run</th>
-                <th>Status</th>
-                <th>Stage</th>
-                <th>Visits</th>
-                <th>Intent</th>
-                <th>Updated</th>
-              </tr>
-            </thead>
-            <tbody>
+          <DataTable label="Runs">
+            <TableHead>
+              <TableRow>
+                <TableCell>Run</TableCell>
+                <TableCell>Status</TableCell>
+                <TableCell>Stage</TableCell>
+                <TableCell>Visits</TableCell>
+                <TableCell>Intent</TableCell>
+                <TableCell>Updated</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
               {runs.map((r) => (
-                <tr key={r.id}>
-                  <td>
-                    <a href={at(session.factory, `/runs/${encodeURIComponent(r.id)}`)}>
+                <TableRow key={r.id} hover>
+                  <TableCell>
+                    <A href={at(session.factory, `/runs/${encodeURIComponent(r.id)}`)}>
                       <code>{r.id}</code>
-                    </a>
-                  </td>
-                  <td>
+                    </A>
+                  </TableCell>
+                  <TableCell>
                     <Status value={r.status} />
-                  </td>
-                  <td>{r.stage ?? <span className="muted">-</span>}</td>
-                  <td>{r.stageVisits}</td>
-                  <td>{r.intent.length > 120 ? `${r.intent.slice(0, 120)}…` : r.intent}</td>
-                  <td>
+                  </TableCell>
+                  <TableCell>{r.stage ?? <Muted>-</Muted>}</TableCell>
+                  <TableCell>{r.stageVisits}</TableCell>
+                  <TableCell>{r.intent.length > 120 ? `${r.intent.slice(0, 120)}…` : r.intent}</TableCell>
+                  <TableCell>
                     <When at={r.updatedAt} />
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
               ))}
-            </tbody>
-          </table>
+            </TableBody>
+          </DataTable>
         )}
-      </section>
+      </Panel>
     </>
   );
 }
@@ -107,40 +121,44 @@ function NewRun({ session }: { session: Session }) {
   }
 
   return (
-    <section className="panel">
-      <h2>Start a run</h2>
+    <Panel>
+      <Typography variant="h2" gutterBottom>
+        Start a run
+      </Typography>
       <form onSubmit={submit}>
-        <label htmlFor="intent">Intent</label>
-        <textarea
+        <Field
           id="intent"
-          style={{ minHeight: "5rem" }}
+          label="Intent"
+          rows={3}
           value={intent}
           onChange={(e) => setIntent(e.target.value)}
           placeholder="What should the factory do?"
         />
         {deferred.length > 0 ? (
-          <fieldset style={{ border: 0, padding: 0, margin: "0.5rem 0" }}>
-            <legend>Also prepare these deferred repositories</legend>
+          <FormControl component="fieldset" sx={{ display: "flex", my: 1 }}>
+            <FormLabel component="legend">Also prepare these deferred repositories</FormLabel>
             {deferred.map((r) => {
               const key = `${r.owner}/${r.name}`;
               return (
-                <label key={key} style={{ fontWeight: 400 }}>
-                  <input
-                    type="checkbox"
-                    style={{ width: "auto", marginRight: "0.4rem" }}
-                    checked={picked.has(key)}
-                    onChange={(e) => {
-                      const next = new Set(picked);
-                      if (e.target.checked) next.add(key);
-                      else next.delete(key);
-                      setPicked(next);
-                    }}
-                  />
-                  {key}
-                </label>
+                <FormControlLabel
+                  key={key}
+                  label={key}
+                  control={
+                    <Checkbox
+                      size="small"
+                      checked={picked.has(key)}
+                      onChange={(e) => {
+                        const next = new Set(picked);
+                        if (e.target.checked) next.add(key);
+                        else next.delete(key);
+                        setPicked(next);
+                      }}
+                    />
+                  }
+                />
               );
             })}
-          </fieldset>
+          </FormControl>
         ) : null}
         {problem ? (
           <Notice tone="bad">
@@ -148,12 +166,10 @@ function NewRun({ session }: { session: Session }) {
             <Diagnostics items={problem.diagnostics} />
           </Notice>
         ) : null}
-        <p>
-          <button className="primary" type="submit" disabled={busy || !intent.trim()}>
-            Start run
-          </button>
-        </p>
+        <Button variant="contained" type="submit" disabled={busy || !intent.trim()} sx={{ mt: 1 }}>
+          Start run
+        </Button>
       </form>
-    </section>
+    </Panel>
   );
 }
