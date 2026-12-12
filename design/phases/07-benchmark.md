@@ -6,7 +6,7 @@ Spec: §5.8. The spec's gaps around configurations, repository refs, and the cor
 
 ## What lands
 
-- `createBenchmarkTrial` (`POST /benchmarks/{suite}/trials`).
+- `createBenchmarkTrial` (`POST /factories/{factory}/benchmarks/{suite}/trials`).
 - Forge's correctness scorer, which the suite's `correctnessScorer` field configures.
 - Table `benchmark_trials`.
 - A comparison view in the console: one row per configuration for a task, with pass or fail, the scorer labels, the number of stage visits, and the wall-clock time.
@@ -17,7 +17,7 @@ The reference factory gains `benchmarks/implementation-bench/suite.yaml` and one
 
 | operationId | Method and path | Effect |
 | --- | --- | --- |
-| `createBenchmarkTrial` | `POST /benchmarks/{suite}/trials` | Starts a run for one task and one configuration. The trial row points at that run. |
+| `createBenchmarkTrial` | `POST /factories/{factory}/benchmarks/{suite}/trials` | Starts a run for one task and one configuration. The trial row points at that run. |
 
 The trial uses `createRun` and the session operations. The configuration overrides `model` or `harness` for the workers it names. Everything else stays the factory default.
 
@@ -31,7 +31,7 @@ When the trial's run reaches `done`, the correctness scorer judges it against th
 
 A trial records what it ran: the factory revision, the executor argv for each harness used, and the image digest for each runner. Two trials are comparable only when those match apart from the configuration under test, and the console marks a row whose record differs.
 
-The console reads `benchmark_trials` for the suite and groups them by task slug and configuration name.
+The console reads `benchmark_trials` for the suite and groups them by task slug and configuration name. A suite and its trials belong to one factory. Comparing across factories is out of scope; `x-forge.factoryRef` compares git refs of the same factory.
 
 ## Done when
 

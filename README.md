@@ -10,6 +10,7 @@ This repository holds the design, split by phase. The shared decisions are in [d
 | 2. Feature run | [design/phases/02-feature-run.md](design/phases/02-feature-run.md) | Walk a blueprint on a host runner and record the run |
 | 3. Runners | [design/phases/03-runners.md](design/phases/03-runners.md) | Run stages in containers on this machine or another |
 | 4. Console | [design/phases/04-console.md](design/phases/04-console.md) | Monitor runs and edit the factory |
+| 4b. Factories | [design/phases/04b-factories.md](design/phases/04b-factories.md) | Host several factories on one forge, with scoped tokens and opt-in shared runners |
 | 5. Intake | [design/phases/05-intake.md](design/phases/05-intake.md) | Start runs from automations, webhooks, and GitHub events |
 | 6. Score | [design/phases/06-score.md](design/phases/06-score.md) | Grade a finished stage or task |
 | 7. Benchmark | [design/phases/07-benchmark.md](design/phases/07-benchmark.md) | Replay pinned tasks across configurations |

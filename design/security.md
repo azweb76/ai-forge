@@ -6,9 +6,10 @@ Forge runs LLM agents with repository write access, secrets, and network egress.
 
 | Source | Trust |
 | --- | --- |
-| Factory files in `FORGE_FACTORY` | Trusted configuration, written by operators. |
-| Operator token holders | Trusted. |
-| Runner token holders | Trusted to run sessions for the runner names the token is bound to. |
+| Factory files in a registered factory's tree | Trusted configuration, written by that factory's operators. |
+| Admin token holders | Trusted with the whole forge. |
+| Operator token holders | Trusted with the factories the token is bound to. |
+| Runner token holders | Trusted to run sessions for the runner endpoints (factory and name) the token is bound to. |
 | Webhook and provider payloads | Untrusted, even after the signature checks out. A valid signature proves the sender, not the content. |
 | Stage outputs, diffs, logs, and transcripts | Untrusted. An agent's output can carry instructions planted in a repository, an issue, or a web page. |
 
@@ -23,6 +24,7 @@ A scorer judge never receives secrets unless its scorer file declares them. Its 
 ## Secrets
 
 - A session receives only the secrets that its resolved worker, automation, or scorer declares, never the factory's whole list.
+- Every factory reads secrets by name from the one environment of `forge serve`. Each factory's root `secrets` list is its allowlist, but a factory's files can name any variable in that environment. Adding a factory (an admin act) means trusting its files with the whole server environment. To keep two factories' credentials apart, give them different names, such as `PAYMENTS_GITHUB_TOKEN`.
 - The server reads a secret value from its own environment when it builds the claim response. The value is sent only over TLS or loopback, and only to the runner that holds the lease.
 - `forge-runner` exposes secrets to the container as files under a tmpfs mount, not as environment variables, so a child process does not inherit them by default.
 - Before a log chunk or result is stored, the server replaces every value it sent in that session with `[secret:NAME]`.
@@ -31,11 +33,13 @@ A scorer judge never receives secrets unless its scorer file declares them. Its 
 
 ## Runner tokens
 
+A runner endpoint belongs to one factory, and its own token serves only that endpoint. A runner serves several factories only through a shared token from `createRunnerToken`, and only for endpoints whose factory set `shared: true`. Such a runner receives the secrets of every session it runs, from each of those factories, and runs each factory's `setupCommands` as root in that session's container. The console marks shared endpoints. A session pod on Kubernetes mounts its own endpoint's token, never a shared token.
+
 A container that runs an agent never holds a runner token. On a docker runner (phase 3), the agent container also has no route to `FORGE_API`. On Kubernetes (phase 9), network policy applies to the whole pod, so the agent container can reach the API host but has no credential for it. The runner token is a Kubernetes Secret mounted as a file into the runner container only.
 
 ## Executor
 
-`putExecutor` sets the command that every runner executes, so it requires the operator token and is recorded with who changed it and when. A runner refuses an argv whose first element is not on the runner's own allowlist (`FORGE_RUNNER_ALLOWED_EXECUTABLES`).
+`putExecutor` sets the command that every runner of that factory executes, so it requires an operator token for that factory and is recorded with who changed it and when. A runner refuses an argv whose first element is not on the runner's own allowlist (`FORGE_RUNNER_ALLOWED_EXECUTABLES`).
 
 ## Gates
 

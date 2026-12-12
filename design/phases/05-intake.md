@@ -6,22 +6,22 @@ Spec: §5.4 automations and §5.6 webhooks. The spec has no field that binds a t
 
 ## What lands
 
-- A scheduler inside `forge serve` for `provider: schedule` and `event: cron_fired`. When a cron is due, the scheduler calls `createRun` on `FORGE_API` with the service credential. The automation body is the prompt.
-- `ingestWebhook` (`POST /webhooks/{name}`) for custom sources declared in `webhooks/<name>.yaml`, such as Sentry or PagerDuty.
-- `ingestProviderEvent` (`POST /providers/{provider}/events`) for first-party provider events. This phase implements `github`, starting with `issue_labeled`, verified with the GitHub webhook signature and a secret named in `x-forge.providers.github.secretName`.
+- A scheduler inside `forge serve` for `provider: schedule` and `event: cron_fired`. It walks the automations of every enabled factory. When a cron is due, the scheduler calls `createRun` for that factory on `FORGE_API` with the service credential. The automation body is the prompt. A disabled factory's schedules do not fire.
+- `ingestWebhook` (`POST /factories/{factory}/webhooks/{name}`) for custom sources declared in `webhooks/<name>.yaml`, such as Sentry or PagerDuty.
+- `ingestProviderEvent` (`POST /factories/{factory}/providers/{provider}/events`) for first-party provider events. This phase implements `github`, starting with `issue_labeled`, verified with the GitHub webhook signature and a secret named in that factory's `x-forge.providers.github.secretName`. Each factory has its own URL and secret, so a GitHub webhook is set up once per factory. There is no forge-wide provider URL.
 - Table `webhook_deliveries`.
 - Console detail for a delivery: matched automation, filter result, and the run id when one was opened.
 
 The reference factory gains `automations/issue-labeled/automation.md` with a `provider: github`, `event: issue_labeled` trigger, and `webhooks/sentry.yaml` with `authMode: signature`, `signatureScheme: sentry`, and an automation whose trigger is `provider: webhook` with `filter.webhook: sentry`. Events can target the foreman or a blueprint stage.
 
-Phase 5 publishes an ingress address for `POST /webhooks/{name}` and `POST /providers/{provider}/events`. Those routes authenticate the sender. Every other route keeps its credential from [overview](../overview.md#authentication).
+Phase 5 publishes an ingress address for `POST /factories/{factory}/webhooks/{name}` and `POST /factories/{factory}/providers/{provider}/events`. Those routes authenticate the sender. Every other route keeps its credential from [overview](../overview.md#authentication).
 
 ## API
 
 | operationId | Method and path | Effect |
 | --- | --- | --- |
-| `ingestWebhook` | `POST /webhooks/{name}` | Checks the webhook auth, stores the delivery id, and calls `createRun` when an automation filter matches. |
-| `ingestProviderEvent` | `POST /providers/{provider}/events` | Checks the provider's signature, maps the payload to an event name, stores the delivery id, and calls `createRun` when an automation filter matches. |
+| `ingestWebhook` | `POST /factories/{factory}/webhooks/{name}` | Checks the webhook auth, stores the delivery id, and calls `createRun` when an automation filter matches. |
+| `ingestProviderEvent` | `POST /factories/{factory}/providers/{provider}/events` | Checks the provider's signature, maps the payload to an event name, stores the delivery id, and calls `createRun` when an automation filter matches. |
 
 The scheduler has no operation of its own. It is an HTTP client of `createRun`.
 
@@ -35,7 +35,7 @@ Cron is interpreted in UTC. At most one inline schedule per automation omits `sc
 
 Inheritance for a worker-targeted automation is `workerDefaults`, then the worker, then the automation. `requiredRepos` on the automation are prepared in addition to the worker's list.
 
-Webhook `authMode` is `token`, `url-token`, or `signature`. `secretName` names the environment variable. `signatureScheme` is required only for `signature`. Signature checks use a constant-time compare and reject a timestamp older than five minutes where the scheme carries one. `deliveryIdHeader` supplies the idempotency key when present. A repeated delivery id for that webhook or provider does not open a second run. `enabled: false` on the webhook or the automation accepts the HTTP request and does not dispatch.
+Webhook `authMode` is `token`, `url-token`, or `signature`. `secretName` names the environment variable. `signatureScheme` is required only for `signature`. Signature checks use a constant-time compare and reject a timestamp older than five minutes where the scheme carries one. `deliveryIdHeader` supplies the idempotency key when present. A repeated delivery id for that factory and webhook or provider does not open a second run. The same delivery sent to two factories opens a run in each. `enabled: false` on the webhook or the automation, or a disabled factory, accepts the HTTP request and does not dispatch.
 
 The delivery payload is untrusted. The fields an automation's filter matched, and the event's title and body, go in the packet's `materials` section, never in its instructions. A run started this way gets only the secrets its target worker declares. See [security](../security.md).
 

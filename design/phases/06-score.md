@@ -6,7 +6,7 @@ Spec: §5.7.
 
 ## What lands
 
-- `scoreRun` (`POST /runs/{runId}/scores`).
+- `scoreRun` (`POST /factories/{factory}/runs/{runId}/scores`).
 - Scorer sessions, the third session kind from [phase 2](02-feature-run.md#sessions).
 - Table `scores`.
 - The run detail in the console shows the label, the numeric score, and whether it met `passingScore`.
@@ -15,9 +15,9 @@ Spec: §5.7.
 
 | operationId | Method and path | Effect |
 | --- | --- | --- |
-| `scoreRun` | `POST /runs/{runId}/scores` | Selects scorers for a finished visit or the finished run, applies `samplingRate`, and queues one scorer session for each one selected. Calling it again for the same visit and scorer does not queue a second session. |
+| `scoreRun` | `POST /factories/{factory}/runs/{runId}/scores` | Selects scorers for a finished visit or the finished run, applies `samplingRate`, and queues one scorer session for each one selected. Calling it again for the same visit and scorer does not queue a second session. |
 
-After `submitSessionResult` stores a stage visit, or a run reaches `done`, the server's scorer client calls `scoreRun` on `FORGE_API` with the service credential. The scorer session is queued like any other session and claimed by a runner that advertised the scorer's resolved runner. The scorer's model and runner come from `scorerDefaults`, then the scorer file. They do not inherit `workerDefaults.model`. A scorer has no harness field, so it uses the `default` executor.
+After `submitSessionResult` stores a stage visit, or a run reaches `done`, the server's scorer client calls `scoreRun` for the run's factory on `FORGE_API` with the service credential. The scorer file comes from that factory's tree. The scorer session is queued like any other session and claimed by a runner bound to that factory's endpoint for the scorer's resolved runner. The scorer's model and runner come from `scorerDefaults`, then the scorer file. They do not inherit `workerDefaults.model`. A scorer has no harness field, so it uses the factory's `default` executor, or the forge-wide one.
 
 ## Rules
 
