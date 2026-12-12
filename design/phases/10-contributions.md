@@ -70,7 +70,25 @@ A repository is identified by host, owner and name. `owner` may contain `/` for 
 
 The CLI takes the URL: `forge run start "Fix the flaky test" --repo https://github.com/someone/tool`.
 
-An automation chooses its repository with `x-forge.repository: delivery`. A GitHub `issue_labeled` delivery then targets the issue's repository; Linear, Jira and Slack deliveries carry no repository, so the automation must name one or the run takes the factory's list. The repository from a delivery is untrusted input and passes the same policy as any other.
+An automation chooses its repository with `x-forge.repository: delivery`. A GitHub `issue_labeled` delivery then targets the issue's repository. Jira and Linear issues carry no repository, so Forge reads it from a label:
+
+```yaml
+# automations/jira-ready/automation.md frontmatter
+x-forge:
+  repository: delivery
+  repositoryLabels:
+    prefix: "repo:"                       # repo:github.com/acme/tools
+    map:                                  # optional short names
+      tools: github.com/acme/tools
+      payments: git.example.com/platform/payments
+```
+
+- A label that starts with `prefix` names the repository by `host/owner/name` (Jira labels cannot hold spaces, and `/` and `:` are allowed). The default prefix is `repo:`.
+- A label that is a key of `map` names the repository it maps to, so an issue can carry a short label such as `tools`.
+- Each matching label adds one repository to the run. An issue with no matching label falls back to the automation's `requiredRepos`, then to the factory's list; with none of those, the delivery is recorded as `no-repository` and opens no run.
+- Slack deliveries carry no labels and use `requiredRepos` or the factory's list.
+
+The repository from a delivery is untrusted input: whoever can label the issue chooses it. It passes the same policy as any other.
 
 ## Repository policy
 
@@ -191,6 +209,7 @@ These rules go into [security.md](../security.md) when this phase lands.
 - An implement session with `contribute: true` receives a GitHub App token that can write only to `acme/tools`. The agent's environment and secret files hold no write token. The runner pushes `forge/<run>` and refuses a push to `main`.
 - A second implement visit after audit pushes to the same branch, and the handoff stage opens one pull request. A retried handoff updates that request and opens no second one.
 - A run against a repository where the app is not installed, under `write: auto`, forks it into `forkNamespace` and opens a pull request from the fork.
+- A Jira `issue_created` delivery labelled `repo:github.com/acme/tools` opens a run against that repository; one labelled with a `map` key opens a run against the mapped repository; one with no matching label and no fallback opens no run and is recorded as `no-repository`.
 - A GitLab host with a token opens a merge request. A `git` host ends at a pushed branch.
 - A merged pull request moves its contribution to `merged` from the provider event, and the branch is deleted.
 - `maxOpenContributions: 1` refuses a second run against the same target while the first request is open.
@@ -199,8 +218,7 @@ These rules go into [security.md](../security.md) when this phase lands.
 ## Open questions
 
 1. **Managed or agent push by default.** This page makes Forge push and open the request (`contribute: true`) and keeps `agent` as an opt-in. Some harnesses push and open requests well on their own. Which should be the default for the example factory?
-2. **How far "any repository" goes.** Repositories in your own organizations need only a GitHub App and an allow pattern. Repositories you do not own need forks, a bot user, and more care about the projects' rules. Is the second needed now, or later?
-3. **Hosts to build first.** GitHub (App and token) is the obvious first. Which of GitLab, Bitbucket, Gitea/Forgejo and Azure DevOps matter to you?
-4. **Fork mode on GitHub.** Confirm in a spike which identity can open a pull request from a fork to a repository where the app is not installed: a classic token for a bot user, or the app's user-to-server token. Fine-grained tokens appear limited to their own owner's repositories.
-5. **Answering reviews.** The review events can start a follow-up run on the same branch. Should that be in this phase, or after it?
-6. **Credentials per factory.** Code hosts are forge-wide here, so two factories share one GitHub App. Should a factory be able to name its own host credential instead?
+2. **Hosts to build first.** GitHub (App and token) is the obvious first. Which of GitLab, Bitbucket, Gitea/Forgejo and Azure DevOps matter to you?
+3. **Fork mode on GitHub.** Confirm in a spike which identity can open a pull request from a fork to a repository where the app is not installed: a classic token for a bot user, or the app's user-to-server token. Fine-grained tokens appear limited to their own owner's repositories.
+4. **Answering reviews.** The review events can start a follow-up run on the same branch. Should that be in this phase, or after it?
+5. **Credentials per factory.** Code hosts are forge-wide here, so two factories share one GitHub App. Should a factory be able to name its own host credential instead?
