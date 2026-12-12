@@ -46,3 +46,11 @@ Open Factory Spec v0.1 (`a2e08ab`) defines the files well and leaves most of the
 | What a configuration can vary | Only `model` or `harness` (without `reasoningLevel`) per worker. Prompts, skills, runners, and budgets cannot vary, though the README describes comparing "factory setups". | Supported as written. `x-forge.factoryRef` on a configuration runs the trial against another git ref of the factory. |
 | Pinned starting state | `startingRepoRefs` is optional, uses a host (`github.com`) in shorthand and a forge (`github`) in the object form, and only accepts 40-character SHA-1. | Forge maps hosts to forges in `x-forge.forgeHosts`. A task without `startingRepoRefs` is a validation warning. |
 | `correctnessScorer` | The suite overrides a "built-in correctness scorer" that the spec does not define. | Forge's correctness scorer judges the trial against the task's `successCriteria` and returns `pass` or `fail`. |
+
+## Contributions
+
+| Gap | Spec text | Forge's interpretation |
+| --- | --- | --- |
+| Repositories outside the list | `repositories` is "the Factory's scope". Nothing says whether a task may launch against a repository not listed there. | A run may target an unlisted repository when `x-forge.repositoryPolicy` allows it. Without a policy, only listed repositories are allowed. See [phase 10](phases/10-contributions.md). |
+| Hosts and credentials | `codeForge` is an identifier such as `github`. Self-hosted instances, API URLs and how the factory authenticates are not defined, and §5.1 keeps credentials out of the files. | Hosts are forge-wide rows in SQLite (`putCodeHost`) with a kind, URLs and a credential named by secret. `codeForge` stays the kind; a repository from a run also carries `host`. |
+| Forks and pull requests | The spec does not say where a change is pushed or who opens the pull request. | A worker with `x-forge.contribute` gets its branch pushed by the runner; a stage with `x-forge.openPullRequest` has the server open the request, directly or from a fork as the policy says. |

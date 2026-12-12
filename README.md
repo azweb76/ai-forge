@@ -16,6 +16,7 @@ This repository holds the design, split by phase. The shared decisions are in [d
 | 7. Benchmark | [design/phases/07-benchmark.md](design/phases/07-benchmark.md) | Replay pinned tasks across configurations |
 | 8. Providers | [design/phases/08-providers.md](design/phases/08-providers.md) | More operating systems, identity, and automation providers |
 | 9. Kubernetes | [design/phases/09-kubernetes.md](design/phases/09-kubernetes.md) | Scale runner pods on Kubernetes with a Forge controller. Needs only phase 3. |
+| 10. Contributions | [design/phases/10-contributions.md](design/phases/10-contributions.md) | Contribute to any repository: scoped git credentials, Forge-managed push and pull requests, forks. Needs phases 3 and 8. |
 
 The design follows Open Factory Spec v0.1 at commit `a2e08ab` of `warpdotdev/open-factory-spec`. Where that spec is silent or ambiguous, [design/spec-gaps.md](design/spec-gaps.md) records Forge's interpretation. The HTTP contract is OpenAPI 3.2.1.
 
@@ -25,7 +26,7 @@ The design follows Open Factory Spec v0.1 at commit `a2e08ab` of `warpdotdev/ope
 design/overview.md          shared architecture, auth, runs, persistence
 design/security.md          threat model, secrets, untrusted input
 design/spec-gaps.md         Open Factory Spec gaps and Forge's interpretation
-design/phases/01-read.md    through 09-kubernetes.md
+design/phases/01-read.md    through 10-contributions.md
 ```
 
 Phase 1 accepts the whole factory tree and enforces every cross-file invariant. Later phases turn each resource on. A call to an `operationId` whose phase has not landed returns 501 and echoes that id.
