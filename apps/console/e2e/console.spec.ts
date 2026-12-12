@@ -15,8 +15,10 @@ import { api, e2eState } from "./env";
 
 test.describe.configure({ mode: "serial" });
 
-async function signIn(page: Page) {
-  await page.goto("/console/");
+/** Signs in at `path`. Once the payments test has added a second factory, a path without a
+ * factory lands on the factory list, so later tests name `/console/f/default/runs`. */
+async function signIn(page: Page, path = "/console/") {
+  await page.goto(path);
   await page.getByLabel("Operator token").fill(e2eState().token);
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("heading", { name: "Runs", exact: true })).toBeVisible();
@@ -278,7 +280,7 @@ test("a signed Sentry delivery shows its matched automation and its run", async 
 test("benchmark trials compare per configuration and mark a different executor argv", async ({ page }) => {
   // Three trials, each a stage session and a judge on the one agent.
   test.setTimeout(360_000);
-  await signIn(page);
+  await signIn(page, "/console/f/default/runs");
   await page.getByRole("link", { name: "Benchmarks" }).click();
   await page.getByRole("table", { name: "Suites" }).getByRole("link", { name: "Implementation bench" }).click();
   await expect(page.getByRole("heading", { name: "Implementation bench" })).toBeVisible();
