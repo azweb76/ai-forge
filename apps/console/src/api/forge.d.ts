@@ -381,6 +381,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{sessionId}/cloud-identity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sign fresh cloud tokens for a session that holds its lease.
+         * @description Signs a new `cloudIdentity` for a session whose packet names `cloud`, as `claimSession`
+         *     did, so the runner can renew the agent's cloud credentials before they expire. Only the
+         *     runner that holds the current lease gets one; a stale, unknown or revoked lease gets 409,
+         *     and so does a session with no cloud providers. Nothing is stored.
+         */
+        post: operations["renewCloudIdentity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{sessionId}/log": {
         parameters: {
             query?: never;
@@ -1834,6 +1857,12 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        RenewCloudIdentityRequest: {
+            leaseId: string;
+        };
+        RenewCloudIdentityResponse: {
+            cloudIdentity: components["schemas"]["CloudIdentity"];
+        };
         Lease: {
             leaseId: string;
             /** Format: date-time */
@@ -2822,6 +2851,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Lease"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    renewCloudIdentity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenewCloudIdentityRequest"];
+            };
+        };
+        responses: {
+            /** @description Fresh tokens, one per provider. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RenewCloudIdentityResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];

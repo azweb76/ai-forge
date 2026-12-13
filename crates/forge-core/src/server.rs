@@ -481,6 +481,9 @@ pub fn handlers() -> BTreeMap<&'static str, Handler> {
     m.insert("listRunners", |s, r| Box::pin(api_runs::list_runners(s, r)));
     m.insert("claimSession", |s, r| Box::pin(api_runs::claim_session(s, r)));
     m.insert("heartbeatSession", |s, r| Box::pin(api_runs::heartbeat_session(s, r)));
+    m.insert("renewCloudIdentity", |s, r| {
+        Box::pin(api_runs::renew_cloud_identity(s, r))
+    });
     m.insert("appendSessionLog", |s, r| Box::pin(api_runs::append_session_log(s, r)));
     m.insert("getSessionLog", |s, r| Box::pin(api_runs::get_session_log(s, r)));
     m.insert("submitSessionResult", |s, r| {

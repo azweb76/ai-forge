@@ -865,6 +865,54 @@ pub async fn heartbeat_session(state: Arc<AppState>, req: Request) -> Response {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct RenewReq {
+    lease_id: String,
+}
+
+/// `renewCloudIdentity`: fresh tokens for the runner that holds the session's lease.
+pub async fn renew_cloud_identity(state: Arc<AppState>, req: Request) -> Response {
+    let id = segment(&req, 2);
+    let (_, names) = match runner_names(&req) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let b: RenewReq = match body(req).await {
+        Ok(b) => b,
+        Err(r) => return r,
+    };
+    let c = match session_op(&state, id, names, move |tx, _, s| {
+        runs::cloud_subject(tx, s, &b.lease_id)
+    })
+    .await
+    {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let who = crate::oidc::Subject {
+        factory: &c.factory,
+        run: &c.run_id,
+        stage: &c.stage,
+        worker: &c.worker,
+        session: &c.session,
+        attempt: c.attempt,
+        kind: &c.kind,
+    };
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    match crate::oidc::identity(&state.oidc, &state.config.api, &who, &c.cloud, now_s) {
+        Some(id) => json_ok(json!({ "cloudIdentity": id })),
+        None => problem(
+            StatusCode::CONFLICT,
+            "the session's packet names no cloud providers",
+            json!({}),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct LogReq {
     lease_id: String,
     seq: i64,

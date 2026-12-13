@@ -70,7 +70,7 @@ pub fn registry(image: &str) -> String {
 }
 
 /// A container name for a session attempt.
-fn container_name(session: &str, attempt: i64) -> String {
+pub(crate) fn container_name(session: &str, attempt: i64) -> String {
     let clean: String = session
         .chars()
         .map(|c| {
@@ -107,6 +107,11 @@ pub fn unsupported(spec: &Map<String, Value>) -> Option<String> {
 }
 
 impl Docker {
+    /// The docker command this provider runs.
+    pub fn cli(&self) -> &str {
+        &self.cli
+    }
+
     pub async fn start(args: &RunnerArgs) -> anyhow::Result<Docker> {
         let cli = args.docker.clone();
         docker(&cli, &["version", "--format", "{{.Server.Version}}"])

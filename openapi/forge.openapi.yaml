@@ -702,6 +702,41 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "500": { $ref: "#/components/responses/InternalError" }
+  /sessions/{sessionId}/cloud-identity:
+    post:
+      operationId: renewCloudIdentity
+      x-forge-phase: 8
+      tags: [runners]
+      summary: Sign fresh cloud tokens for a session that holds its lease.
+      description: |
+        Signs a new `cloudIdentity` for a session whose packet names `cloud`, as `claimSession`
+        did, so the runner can renew the agent's cloud credentials before they expire. Only the
+        runner that holds the current lease gets one; a stale, unknown or revoked lease gets 409,
+        and so does a session with no cloud providers. Nothing is stored.
+      security:
+        - runnerToken: []
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RenewCloudIdentityRequest"
+      responses:
+        "200":
+          description: Fresh tokens, one per provider.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RenewCloudIdentityResponse"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /sessions/{sessionId}/log:
     post:
       operationId: appendSessionLog
@@ -3330,6 +3365,20 @@ components:
           type: object
           additionalProperties: true
           description: Where the session runs, at most 4096 bytes as JSON. Replaces the earlier value.
+    RenewCloudIdentityRequest:
+      type: object
+      required: [leaseId]
+      additionalProperties: false
+      properties:
+        leaseId:
+          type: string
+          minLength: 1
+    RenewCloudIdentityResponse:
+      type: object
+      required: [cloudIdentity]
+      properties:
+        cloudIdentity:
+          $ref: "#/components/schemas/CloudIdentity"
     Lease:
       type: object
       required: [leaseId, leaseExpiresAt, status]

@@ -1969,6 +1969,44 @@ fn substitute_secrets(v: &mut Value, secrets: &BTreeMap<String, String>) {
     }
 }
 
+/// Who a live session's cloud tokens are for, and the providers its packet names.
+pub struct CloudSubject {
+    pub factory: String,
+    pub run_id: String,
+    pub stage: String,
+    pub worker: String,
+    pub session: String,
+    pub attempt: i64,
+    pub kind: String,
+    pub cloud: Value,
+}
+
+/// For `renewCloudIdentity`: the session must hold this lease and its packet must name `cloud`.
+pub fn cloud_subject(tx: &Transaction, session: &str, lease: &str) -> R<CloudSubject> {
+    let s = live_session(tx, session, lease)?;
+    let Some(cloud) = s.packet.get("cloud").filter(|c| c.is_object()).cloned() else {
+        return Err(EngineError::Conflict(
+            "the session's packet names no cloud providers".into(),
+        ));
+    };
+    let factory: String = tx.query_row(
+        "SELECT ifnull(factory_id, '') FROM sessions WHERE id = ?1",
+        [&s.id],
+        |r| r.get(0),
+    )?;
+    let text = |k: &str| s.packet.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    Ok(CloudSubject {
+        factory,
+        run_id: s.run_id.clone(),
+        stage: text("stage"),
+        worker: text("worker"),
+        session: s.id.clone(),
+        attempt: s.attempt,
+        kind: s.kind.clone(),
+        cloud,
+    })
+}
+
 /// What a heartbeat reports besides the lease.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
