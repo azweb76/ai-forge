@@ -17,7 +17,7 @@ Forge runs LLM agents with repository write access, secrets, and network egress.
 
 A packet has two parts: `instructions` (worker prompt, stage prompt, skills, rubric) and `materials` (intent text from a delivery, earlier outputs, diffs, logs). `materials` is wrapped and labelled as data in the prompt the executor builds. An instruction found in `materials` is not followed.
 
-A run started by `ingestWebhook` or `ingestProviderEvent` gets only the secrets that its target worker declares. A Forge setting, `x-forge.untrustedIntake: true` on an automation, also forces `networkPolicy: {}` for the first stage, which leaves only the model API host reachable.
+A run started by `ingestWebhook` or `ingestProviderEvent` gets only the secrets that its automation lists in `x-forge.runSecrets`, else those that its target worker declares. A Forge setting, `x-forge.untrustedIntake: true` on an automation, also forces `networkPolicy: {}` for the first stage, which leaves only the model API host reachable.
 
 A scorer judge never receives secrets unless its scorer file declares them. Its answer must be one of the declared labels, and anything else is rejected.
 

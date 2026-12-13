@@ -5,6 +5,7 @@
 
 use crate::yaml::escape_pointer;
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone)]
 pub struct Blueprint {
@@ -163,6 +164,41 @@ impl Blueprint {
 
     pub fn stage(&self, name: &str) -> Option<&Stage> {
         self.stages.iter().find(|s| s.name == name)
+    }
+
+    /// The stages a run that starts at `from` can visit, and the scopes it can route in: edges,
+    /// the `start` of each nested stage's scope, and, when a scope finishes, its owner's edges.
+    pub fn reachable(&self, from: &str) -> (BTreeSet<usize>, BTreeSet<usize>) {
+        let mut stages = BTreeSet::new();
+        let mut scopes = BTreeSet::new();
+        let mut todo: Vec<String> = vec![from.to_string()];
+        while let Some(name) = todo.pop() {
+            let Some(i) = self.stages.iter().position(|s| s.name == name) else {
+                continue;
+            };
+            if !stages.insert(i) {
+                continue;
+            }
+            let st = &self.stages[i];
+            todo.extend(st.to.iter().map(|e| e.target.clone()));
+            if let Some(inner) = st.inner {
+                scopes.insert(inner);
+                todo.extend(self.scopes[inner].start.iter().map(|e| e.target.clone()));
+            }
+            // Routing in this stage's scope, and its owner's edges once the scope finishes.
+            let mut scope = st.scope;
+            loop {
+                scopes.insert(scope);
+                match self.scopes[scope].owner {
+                    Some(o) => {
+                        todo.extend(self.stages[o].to.iter().map(|e| e.target.clone()));
+                        scope = self.stages[o].scope;
+                    }
+                    None => break,
+                }
+            }
+        }
+        (stages, scopes)
     }
 
     /// The name a scope is known by: `blueprint` for the root, else its stage's name.

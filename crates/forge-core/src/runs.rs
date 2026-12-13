@@ -160,6 +160,12 @@ impl Origin {
             .unwrap_or(false)
     }
 
+    /// `x-forge.runSecrets`: the secrets a delivery's run may hold, in place of the target
+    /// worker's list.
+    pub fn run_secrets(&self) -> Option<Vec<String>> {
+        run_secrets(&self.front)
+    }
+
     /// The `trigger` field of the `Run` view.
     pub fn view(&self) -> Value {
         if let Some(t) = &self.benchmark {
@@ -483,6 +489,14 @@ pub(crate) fn resolve_in(snap: &Snapshot, origin: Option<&Origin>, worker: &str)
     Ok(r)
 }
 
+/// Reads `x-forge.runSecrets` from an automation's front matter.
+pub fn run_secrets(front: &Value) -> Option<Vec<String>> {
+    front
+        .pointer("/x-forge/runSecrets")
+        .and_then(Value::as_array)
+        .map(|l| l.iter().filter_map(Value::as_str).map(str::to_string).collect())
+}
+
 // ---- create --------------------------------------------------------------------------------
 
 pub(crate) fn diagnostic(rule: &str, file: &str, pointer: &str, message: String) -> Diagnostic {
@@ -787,8 +801,14 @@ pub fn create_run(
     if !diags.is_empty() {
         return Err(EngineError::Unprocessable("the run cannot start".into(), diags));
     }
-    // A run a delivery started holds only the secrets its target worker declares.
-    if let Some(o) = origin.as_mut().filter(|o| o.external()) {
+    // A run a delivery started holds only the secrets its automation names in
+    // `x-forge.runSecrets`, else those its target worker declares.
+    if let Some(o) = origin.as_mut().filter(|o| o.external())
+        && let Some(cap) = o.run_secrets()
+    {
+        o.secret_cap = Some(cap);
+    }
+    if let Some(o) = origin.as_mut().filter(|o| o.external() && o.secret_cap.is_none()) {
         let target = match o.stage() {
             Some(st) => bp.stage(st).map(|s| s.worker.clone()),
             None => o.worker.clone(),

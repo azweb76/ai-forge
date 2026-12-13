@@ -310,6 +310,25 @@ async fn a_sentry_delivery_opens_a_run_at_the_intake_stage() {
 }
 
 #[tokio::test]
+async fn run_secrets_on_the_automation_replace_the_target_workers_list() {
+    let f = Forge::with(|root| {
+        let a = root.join("automations/issue-labeled/automation.md");
+        let text = std::fs::read_to_string(&a).unwrap();
+        std::fs::write(
+            &a,
+            text.replacen("---\n", "---\nx-forge:\n  runSecrets: [ANTHROPIC_API_KEY]\n", 1),
+        )
+        .unwrap();
+    })
+    .await;
+    let (status, out) = f.github("issues", "gh-cap", &issue_labeled("forge"), GITHUB_HOOK).await;
+    assert_eq!(status, 202, "{out:#}");
+    let s = f.claim().await;
+    // The foreman declares GITHUB_TOKEN, but the automation's runs hold only ANTHROPIC_API_KEY.
+    assert_eq!(s["packet"]["secrets"], json!(["ANTHROPIC_API_KEY"]));
+}
+
+#[tokio::test]
 async fn the_same_delivery_twice_opens_one_run() {
     let f = Forge::new().await;
     let (s1, first) = f.sentry("req-dup", &sentry_issue(), SENTRY_HOOK).await;
