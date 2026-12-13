@@ -69,6 +69,7 @@ In short, the console can watch one factory well and edit any file as text. It c
 
 ## What lands
 
+- **Navigation** that is not pinned to a factory: a sidebar of forge-wide sections, with Factories as one of them, and breadcrumbs on every page that belongs to a factory.
 - A **Fleet** page, the console's landing page: one row per factory with its health, and a list of what needs a person across the forge.
 - **Several forges** in one console, through forge links and a token per forge.
 - A **factory overview** page, the same status for one factory in more detail, as each factory's first section.
@@ -76,8 +77,49 @@ In short, the console can watch one factory well and edit any file as text. It c
 - **Settings** for each factory: lifecycle, secrets, identity, intake URLs, executors.
 - An **Access** page for admins: operator tokens and shared runner tokens.
 - **Publishing factory changes**: console edits become a pull request against the factory's own repository, once phase 10 is built.
-- New operations: `getFleet`, `getFactoryStatus`, `listFleetRuns`, `deleteFactoryResource`, `listExecutors`, `deleteExecutor`, `putDefaultExecutor`, `listFactorySecrets`, `getFactoryIntake`, `deleteRunnerEndpoint`, `listRunnerTokens`, `revokeRunnerToken`, `listSessions`, `listScores`, `rescoreRun`, `listForgeLinks`, `putForgeLink` and `deleteForgeLink`, and with phase 10 `getFactoryChanges`, `publishFactoryChanges`, `discardFactoryChange` and `syncFactory`. Query parameters on `listRuns`. `getRunnerEndpoint` lands early from phase 9.
+- New operations: `getFleet`, `getFactoryStatus`, `listFleetRuns`, `listFleetDeliveries`, `listFleetSessions`, `deleteFactoryResource`, `listExecutors`, `deleteExecutor`, `putDefaultExecutor`, `listFactorySecrets`, `getFactoryIntake`, `deleteRunnerEndpoint`, `listRunnerTokens`, `revokeRunnerToken`, `listSessions`, `listScores`, `rescoreRun`, `listForgeLinks`, `putForgeLink` and `deleteForgeLink`, and with phase 10 `getFactoryChanges`, `publishFactoryChanges`, `discardFactoryChange` and `syncFactory`. Query parameters on `listRuns`. `getRunnerEndpoint` lands early from phase 9.
 - An audit log of writes, `listAuditEvents`, shown as a History view on each factory's Settings and, for an admin, forge-wide on Access.
+
+## Navigation
+
+The console is not pinned to a factory. The header factory switcher and the per-factory section bar go. In their place:
+
+### Sidebar
+
+A sidebar on the left, the same on every page, lists forge-wide sections. Each list page in it spans every factory the token sees, with a Factory column and a factory filter.
+
+| Section | Page | From |
+| --- | --- | --- |
+| Fleet | Health of every factory and "Needs a person" | `getFleet` |
+| Factories | The factory list, with add (admin) and each factory's pages beneath it | `listFactories?status=true` |
+| Runs | Runs across factories, filtered by status, factory and time | `listFleetRuns` |
+| Gates | Open gates across factories, oldest first | `listFleetRuns?status=gated` |
+| Deliveries | Deliveries across factories | `listFleetDeliveries` |
+| Runners | Machines, endpoints and the session queue across factories | `listRunners` with no `factory`, `listFleetSessions` |
+| Access | Operator tokens, runner tokens, forge links, code hosts (phase 10). Admin only. | |
+| History | The audit log across factories | `listFleetDeliveries` | `GET /fleet/deliveries?factory=&source=&status=&cursor=` | Deliveries across the token's factories, newest first, paged. |
+| `listFleetSessions` | `GET /fleet/sessions?state=&factory=` | `listSessions` across the token's factories. |
+| `listAuditEvents` |
+
+The sidebar collapses to icons on a narrow window and to a menu button on a phone. The header keeps the product name, a search box that finds a factory, run or resource by id, API docs, the color scheme toggle and sign out. With linked forges, Fleet, Runs, Gates, Deliveries and Runners merge every signed-in forge, and each row names its forge.
+
+### Factory pages and breadcrumbs
+
+Everything that belongs to a factory lives under Factories, and its address says so:
+
+```
+#/factories                                   Factories
+#/factories/payments                          Factories / payments
+#/factories/payments/workers                  Factories / payments / Workers
+#/factories/payments/workers/implementer      Factories / payments / Workers / implementer
+#/factories/payments/runs/r_8f2c              Factories / payments / Runs / r_8f2c
+```
+
+Every page under a factory shows breadcrumbs from Factories down, and each crumb is a link. A run opened from the sidebar's Runs still shows `Factories / payments / Runs / r_8f2c`, so a person always sees which factory they are in, and the sidebar keeps Runs selected so they can go back to the cross-factory list. The factory crumb opens a menu of the other factories, to jump to the same page in another factory.
+
+On a linked forge the breadcrumbs start with the forge: `Forges / eu-west / Factories / payments / ...`, under `#/forges/{link}/factories/...`. The home forge's crumb is left out.
+
+The phase 4b addresses `#/f/{factory}/...` and `/console/f/{factory}/...` redirect to the new ones, so links already shared keep working.
 
 ## Fleet
 
@@ -116,13 +158,13 @@ Under the rows, one list across the forge, newest first: gates waiting for an an
 
 A line above the rows: server version and phase, machines online and their leases, and, for an admin, operator tokens and shared runner tokens in use.
 
-### Fleet runs
+### Runs across factories
 
-`#/fleet/runs` lists runs across every factory the token sees, filtered by status, factory and time, from `listFleetRuns`. This is where "everything gated" or "everything that failed today" lives.
+The sidebar's Runs (`#/runs`) lists runs across every factory the token sees, filtered by status, factory and time, from `listFleetRuns`. This is where "everything gated" or "everything that failed today" lives.
 
 ## Factory pages
 
-The factory nav is grouped so it stays readable as sections grow:
+A factory's own page, `#/factories/{factory}`, has the factory's status at the top and a grouped list of its pages below, so it stays readable as sections grow. These are pages, reached by link and shown in the breadcrumbs, not a second nav bar:
 
 | Group | Sections |
 | --- | --- |
@@ -185,11 +227,11 @@ The console signs in to the home forge as today. On the Fleet page each linked f
 
 ### Fleet
 
-The Fleet page groups factory rows by forge, home first. The console calls each forge's `getFleet` on its own, every five seconds, so a slow or unreachable forge never holds up the others. Its group then shows `unreachable`, `signed out`, `token rejected` or `too old` (a forge without `getFleet`) in place of its rows. "Needs a person" and the forge strip merge every forge's items, each labelled with its forge. `#/fleet/runs` merges the forges' `listFleetRuns` pages by time.
+The Fleet page groups factory rows by forge, home first. The console calls each forge's `getFleet` on its own, every five seconds, so a slow or unreachable forge never holds up the others. Its group then shows `unreachable`, `signed out`, `token rejected` or `too old` (a forge without `getFleet`) in place of its rows. "Needs a person" and the forge strip merge every forge's items, each labelled with its forge. The sidebar's Runs merges the forges' `listFleetRuns` pages by time.
 
 ### Addresses
 
-A factory on a linked forge lives under `#/x/{link}/f/{factory}/...`. The home forge's paths stay `#/f/{factory}/...`, so existing links keep working. The header shows the forge beside the factory switcher, and the switcher lists factories from every signed-in forge.
+A factory on a linked forge lives under `#/forges/{link}/factories/{factory}/...`, and its breadcrumbs start with the forge (see [Navigation](#navigation)). The Factories page lists the factories of every signed-in forge, grouped by forge.
 
 Each page talks to the forge in its address with that forge's token. Features follow that forge's `serverPhase`, so a page for a forge without phase 10 hides Changes and Contributions even when the home forge has them. Admin pages (Access) act on one forge at a time, chosen at the top of the page.
 
@@ -236,7 +278,7 @@ Forge never pushes to `baseBranch`, never merges, and never force-pushes. The fa
 
 ## Access
 
-An admin-only page at `#/access`.
+An admin-only sidebar section at `#/access`.
 
 - **Operator tokens**: id, admin or factories, created, revoked. Create with a factory picker (`createOperatorToken`), show the token once with its env name, and revoke (`revokeOperatorToken`). The token the console is signed in with is marked, and revoking it signs out.
 - **Runner tokens**: shared tokens with their endpoints, and per-endpoint tokens, from `listRunnerTokens`. Create a shared token from a picker of shared endpoints across factories (`createRunnerToken`). Revoke one (`revokeRunnerToken`).
@@ -277,10 +319,11 @@ New operations. All are operator operations on the factory in the path unless ma
 
 Changed operations:
 
+- `listRunners` makes `factory` optional: without it, the machines and endpoints of every factory the token sees.
 - `listRuns` gains `status`, `since`, `cursor` and `limit` (default 100, at most 500).
 - `getFactory` gains `?resolved=true`: `WorkerView`, `AutomationView` and `ScorerView` carry `resolved`, each field with its value and the file it came from. The server already computes this when it builds a packet.
 - `getFleet` names the forge: `FORGE_NAME` (default: the host name of `FORGE_API`), version and `serverPhase`.
-- `listFactories` gains `?status=true`, which adds each factory's health, so the CLI and the switcher can mark a broken factory without a second call.
+- `listFactories` gains `?status=true`, which adds each factory's health, so the CLI and the Factories page can mark a broken factory without a second call.
 - `listRunners` machines gain the `os`, `arch`, `macVersion` and `computerUse` they registered with (already stored since phase 8).
 
 Status is computed when asked, from existing tables, and cached for five seconds per factory, so a console open in many tabs does not multiply the work. Validation for status reuses the cached `getFactory` result, which is keyed by the tree's content hash.
@@ -322,7 +365,9 @@ The console reads `serverPhase` from `getFactory` and shows a section only when 
 - After sign-in the console opens `#/fleet`, which lists every factory the token sees with health, run counts, open gates, queue and runners. An operator token sees only its factories.
 - A factory whose tree stops validating shows `broken` on the fleet within ten seconds, with the first diagnostic as the reason.
 - A gate waiting in factory `payments` appears in "Needs a person" and links to its run.
-- `#/fleet/runs?status=gated` lists gated runs from two factories.
+- The sidebar's Gates lists gated runs from two factories. Opening one shows `Factories / {factory} / Runs / {id}` in the breadcrumbs with Gates still selected.
+- `#/f/payments/runs` redirects to `#/factories/payments/runs`.
+- No page shows a factory switcher, and the sidebar is the same on every page.
 - A worker created from the Workers page writes `workers/<name>/worker.md`, and deleting a worker that a stage names is refused with the diagnostic.
 - Saving a worker form with an old `ETag` shows the newer file.
 - Executors shows the forge-wide default for a harness the factory has no row for; setting and clearing the factory's row moves the source.
@@ -334,7 +379,7 @@ The console reads `serverPhase` from `getFactory` and shows a section only when 
 - With phase 10 built and `publish: pull-request`, saving two worker forms and pressing Publish opens one pull request with both files on `forge/factory/<factory>/<change>`. A third save and a second Publish update that request. `baseBranch` is untouched until a person merges.
 - Merging that request moves the tree to `baseBranch` at the merge commit, and the change shows `merged`.
 - A closed request's Discard resets the tree to `baseBranch`.
-- With a link to a second forge whose `FORGE_CONSOLE_ORIGINS` lists the home console, signing in to it from the Fleet page shows both forges' factories, grouped by forge. A run page under `#/x/{link}/f/{factory}/runs/{id}` loads from the linked forge.
+- With a link to a second forge whose `FORGE_CONSOLE_ORIGINS` lists the home console, signing in to it from the Fleet page shows both forges' factories, grouped by forge. A run page under `#/forges/{link}/factories/{factory}/runs/{id}` loads from the linked forge.
 - Stopping the linked forge marks its group `unreachable` within ten seconds and leaves the home group updating.
 - A forge whose `FORGE_CONSOLE_ORIGINS` does not list the console's origin refuses the browser's calls, and the group shows the setup step.
 - Every write above appears in `listAuditEvents`.
@@ -346,6 +391,7 @@ The console reads `serverPhase` from `getFactory` and shows a section only when 
 - **Audit log (2026-12-12).** In this phase: table `audit_events`, `listAuditEvents`, and a History view.
 - **Factory changes (2026-12-12).** The console publishes edits as a pull request against the factory's own repository, through phase 10's code hosts. See [Publishing factory changes](#publishing-factory-changes).
 - **Thresholds (2026-12-13).** Defaults stay at a gate waiting one hour, a session ready ten minutes, and a failed run in 24 hours, each overridable per factory in `x-forge.status`.
+- **Navigation (2026-12-13).** The console is not pinned to a factory. A sidebar holds forge-wide sections, with Factories as one of them, and every page under a factory shows breadcrumbs. See [Navigation](#navigation).
 - **Several forges (2026-12-13).** One console watches several forges: links on the home forge, a token per forge in the tab's memory, and direct cross-origin calls allowed by `FORGE_CONSOLE_ORIGINS`. See [Several forges](#several-forges).
 
 ## Open questions
