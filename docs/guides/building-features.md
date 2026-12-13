@@ -32,7 +32,7 @@ Forge runs phases 1 to 8 today. Phase 10, contributions to any repository, is de
 | Start a run from a Jira or Linear issue | Yes, for the repositories the automation names | Phase 10: a `repo:` label picks the repository |
 | Push the branch and open the pull request | Yes, by the agent, with a token you give the worker | Phase 10: Forge pushes and opens it with short-lived tokens |
 | Contribute through a fork | By hand, in the agent's prompt | Phase 10: Forge forks for you |
-| Create a new repository | You create it, then add it to the factory | Phase 10: Forge creates it where the policy allows. See [Start a feature in a new repository](new-repository.md). |
+| Create a new repository | You create it, then add it to the factory | Not designed yet. See [Start a feature in a new repository](new-repository.md). |
 
 > **Planned in phase 10.** Forge, not the agent, will hold the write credential, push the branch and open the pull request, and a run will be able to target a repository by URL. Until then, the agent pushes with a token you give it. The design is in `design/phases/10-contributions.md`.
 
