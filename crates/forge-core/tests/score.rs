@@ -196,6 +196,12 @@ impl Forge {
     /// run id. The audit stage session is queued next, ahead of any judge.
     async fn to_audit(&self, implement: &str) -> String {
         let id = self.create("Add a --dry-run flag").await;
+        self.drive_to_audit(&id, implement).await;
+        id
+    }
+
+    /// Drives run `id` from its start to its implement visit.
+    async fn drive_to_audit(&self, id: &str, implement: &str) {
         self.step(
             "stage",
             "intake",
@@ -215,7 +221,6 @@ impl Forge {
         self.step("stage", "plan", json!({ "outputs": "1. Add the flag." }))
             .await;
         self.step("stage", "implement", json!({ "outputs": implement })).await;
-        id
     }
 
     /// Finishes a run that is at audit.
@@ -300,6 +305,23 @@ async fn a_finished_implement_visit_gets_one_score_from_its_label() {
     assert_eq!(d["decisions"][0]["status"], "scored");
     assert_eq!(d["decisions"][0]["sampled"], true);
     assert_eq!(f.count("SELECT COUNT(*) FROM sessions WHERE kind = 'scorer'"), 1);
+}
+
+#[tokio::test]
+async fn a_run_is_scored_by_the_scorers_it_started_with() {
+    let f = Forge::with(|d| scorer(d, "review", "stages: [implement]\nsamplingRate: 100\n")).await;
+    let id = f.create("Add a --dry-run flag").await;
+    // After the run starts, the scorer goes and the factory stops validating.
+    let root = f._dir.path();
+    std::fs::remove_dir_all(root.join("scorers/review")).unwrap();
+    let yaml = root.join("factory.yaml");
+    let text = std::fs::read_to_string(&yaml).unwrap();
+    std::fs::write(&yaml, format!("{text}blueprint: nope\n")).unwrap();
+    f.drive_to_audit(&id, "The diff.").await;
+    f.step("stage", "audit", json!({ "outputs": "PASS" })).await;
+    let judge = f.expect("scorer", "implement").await;
+    assert_eq!(judge["packet"]["scorer"], "review");
+    assert_eq!(judge["packet"]["model"], "judge-model");
 }
 
 #[tokio::test]

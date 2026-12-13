@@ -314,14 +314,22 @@ pub async fn score_run(state: Arc<AppState>, req: Request) -> Response {
         Ok(b) => b,
         Err(r) => return r,
     };
-    let checked = match crate::server::checked(ctx.root.clone()).await {
-        Ok(c) => c,
-        Err(r) => return r,
-    };
+    // The live tree is only for runs whose snapshot predates kept scorers.
+    let checked = crate::server::checked(ctx.root.clone()).await.ok();
     let factory = ctx.id.clone();
     let res = tx(&state, move |tx, env| {
         run_in_factory(tx, &id, &factory)?;
-        let scorers = crate::score::scorers(&checked)?;
+        let snap = runs::snapshot_of(tx, &id)?;
+        let scorers = if !snap.scorers.is_empty() {
+            crate::score::scorers_in(&snap)?
+        } else if let Some(checked) = &checked {
+            crate::score::scorers(checked)?
+        } else {
+            return Err(EngineError::Unprocessable(
+                "the factory's files could not be read to find its scorers".into(),
+                vec![],
+            ));
+        };
         crate::score::score_run(tx, env, &id, &scorers, &request, &by)
     })
     .await;

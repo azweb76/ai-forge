@@ -392,6 +392,11 @@ pub(crate) fn load_executors(tx: &Transaction, factory: &str) -> R<BTreeMap<Stri
     Ok(rows.into_iter().collect())
 }
 
+/// The snapshot a run started with.
+pub(crate) fn snapshot_of(tx: &Transaction, run_id: &str) -> R<Snapshot> {
+    Ok(load_ctx(tx, run_id)?.snap)
+}
+
 fn load_ctx(tx: &Transaction, run_id: &str) -> R<Ctx> {
     let (run, tree): (RunRow, String) = tx
         .query_row(

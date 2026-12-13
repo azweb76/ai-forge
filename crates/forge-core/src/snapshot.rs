@@ -2,7 +2,8 @@
 //!
 //! `createRun` takes a snapshot once; a later edit to the factory files does not change a run in
 //! progress. A snapshot holds only what runs need: `factory.yaml`, each worker's frontmatter and
-//! prompt, the stage prompt files, every skill's `SKILL.md`, and every runner file.
+//! prompt, the stage prompt files, every skill's `SKILL.md`, every runner file, and every scorer
+//! file, so a run is scored by the scorers it started with.
 
 use crate::blueprint::{Blueprint, Prompt};
 use crate::loader::{self, SkillScope};
@@ -31,6 +32,14 @@ pub struct Skill {
     pub content: String,
 }
 
+/// A `scorers/<slug>.md` file as the run started with it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScorerFile {
+    pub file: String,
+    pub front: Value,
+    pub body: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
     pub factory: Value,
@@ -42,6 +51,10 @@ pub struct Snapshot {
     /// with.
     #[serde(default)]
     pub runners: BTreeMap<String, Value>,
+    /// Scorer files by slug. Left out when there are none, so a snapshot without scorers keeps
+    /// the hash it had before scorers were kept.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scorers: BTreeMap<String, ScorerFile>,
 }
 
 impl Snapshot {
@@ -94,12 +107,25 @@ impl Snapshot {
             let doc = r.data.as_ref().ok_or_else(|| format!("{} did not parse", r.file))?;
             runners.insert(r.id.clone(), doc.value.clone());
         }
+        let mut scorers = BTreeMap::new();
+        for sc in &tree.scorers {
+            let Some(md) = &sc.data else { continue };
+            scorers.insert(
+                sc.id.clone(),
+                ScorerFile {
+                    file: sc.file.clone(),
+                    front: md.front.value.clone(),
+                    body: md.body.clone(),
+                },
+            );
+        }
         Ok(Snapshot {
             factory,
             workers,
             prompts,
             skills,
             runners,
+            scorers,
         })
     }
 
