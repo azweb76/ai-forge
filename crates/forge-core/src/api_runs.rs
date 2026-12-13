@@ -1033,6 +1033,8 @@ struct PutEndpoint {
     shared: Option<bool>,
     #[serde(default)]
     token_env: Option<String>,
+    #[serde(default)]
+    rotate_token: bool,
 }
 
 /// A runner name is a file name under `runners/`: letters, digits, `.`, `_` and `-`.
@@ -1088,8 +1090,7 @@ pub async fn put_runner_endpoint(state: Arc<AppState>, req: Request) -> Response
             json!({ "diagnostics": [] }),
         );
     }
-    let env_name = b.token_env.unwrap_or_else(|| tokens::RUNNER_ENV.to_string());
-    if !env_name_ok(&env_name) {
+    if let Some(env_name) = b.token_env.as_deref().filter(|e| !env_name_ok(e)) {
         return problem(
             StatusCode::BAD_REQUEST,
             format!("`{env_name}` is not an environment variable name"),
@@ -1103,28 +1104,42 @@ pub async fn put_runner_endpoint(state: Arc<AppState>, req: Request) -> Response
     let token = tokens::new_runner_token();
     let hash = tokens::hash(&token);
     let provider = b.provider.clone();
-    let env_for_db = env_name.clone();
+    let env_for_db = b.token_env.clone();
     let n = name.clone();
     let factory = ctx.id.clone();
     let shared = b.shared;
+    let rotate = b.rotate_token;
     let res = tx(&state, move |tx, env| {
-        let shared =
-            crate::db::put_runner_endpoint_tx(tx, &factory, &n, &provider, shared, &hash, &env_for_db, env.now)?;
-        Ok((env.now, shared))
+        let put = crate::db::put_runner_endpoint_tx(
+            tx,
+            &factory,
+            &n,
+            &provider,
+            shared,
+            &hash,
+            env_for_db.as_deref(),
+            rotate,
+            env.now,
+        )?;
+        Ok((env.now, put))
     })
     .await;
     match res {
-        Ok((at, shared)) => {
+        Ok((at, put)) => {
             let mut v = json!({
                 "factory": ctx.id,
                 "name": name,
-                "shared": shared,
+                "shared": put.shared,
                 "provider": b.provider,
-                "tokenEnv": env_name,
-                "token": token,
+                "tokenEnv": put.env_name,
+                "tokenRotated": put.rotated,
                 "createdAt": runs::time(at),
                 "runnerFile": has_file,
             });
+            // The token is shown once, when it is new; a kept token is never shown again.
+            if put.rotated {
+                v["token"] = Value::String(token);
+            }
             if !has_file {
                 v["warning"] = Value::String(format!(
                     "runners/{name}.yaml does not exist in factory `{}`; no stage resolves to this runner yet",

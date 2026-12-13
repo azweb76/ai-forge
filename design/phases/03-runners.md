@@ -9,7 +9,7 @@ Spec: §5.5. Linux is executed. macOS, Windows, and `capabilities.computerUse` s
 - `crates/forge-runner`, with `provider: docker`.
 - `examples/spec-driven/runners/linux.yaml` with `platform.linux.dockerImage`, `instanceShape`, and `setupCommands`, and `workerDefaults.runner` set to that file. Phase 2 left `runner` unset.
 - TLS for a non-loopback `FORGE_LISTEN`. A remote runner needs it.
-- Runner tokens bound to runner names, created with `putRunnerEndpoint` (`PUT /runner-endpoints/{name}`) and the CLI command `forge runner token <name>`.
+- Runner tokens bound to runner names, created with `putRunnerEndpoint` (`PUT /runner-endpoints/{name}`) and the CLI command `forge runner token <name>`. A put issues a token only for a new endpoint, one whose token was revoked, or with `rotateToken`; otherwise the endpoint keeps its token, so changing its provider, `shared` or `tokenEnv` does not stop a running machine. The CLI rotates unless given `--keep-token`; the console's form always rotates.
 
 Apart from `putRunnerEndpoint`, the operations are the ones phase 2 added. This phase adds placement, containers, and remote runners.
 

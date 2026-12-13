@@ -66,7 +66,7 @@ impl Forge {
             "PUT",
             TOKEN,
             &format!("/factories/default/runner-endpoints/{name}"),
-            Some(json!({ "provider": provider })),
+            Some(json!({ "provider": provider, "rotateToken": true })),
         )
         .await;
         assert_eq!(status, 200, "{body:#}");

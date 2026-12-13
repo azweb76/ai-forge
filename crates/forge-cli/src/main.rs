@@ -111,7 +111,8 @@ enum RunnerCommand {
     ///
     /// `forge runner token <name> --factory <id>` binds a runner name in one factory to a
     /// provider and prints a token for that endpoint (putRunnerEndpoint); it replaces the
-    /// endpoint's old token. `forge runner token --shared <factory/name>...` prints one token for
+    /// endpoint's old token. With --keep-token it changes the endpoint and keeps its token, so a
+    /// running machine keeps working. `forge runner token --shared <factory/name>...` prints one token for
     /// several shared endpoints (createRunnerToken, admin token). Tokens are printed only once.
     /// Give one to the runner as FORGE_RUNNER_TOKEN.
     Token {
@@ -136,6 +137,9 @@ enum RunnerCommand {
         /// The variable the runner reads the token from.
         #[arg(long)]
         token_env: Option<String>,
+        /// Change the endpoint and keep its token; a token is printed only if it had none.
+        #[arg(long, conflicts_with = "shared")]
+        keep_token: bool,
         #[arg(long)]
         json: bool,
     },
@@ -384,6 +388,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     no_share,
                     provider,
                     token_env,
+                    keep_token,
                     json,
                 },
         } => {
@@ -421,7 +426,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             let name = name.clone();
             let (api, f) = factory(api).await?;
-            let mut req = serde_json::json!({ "provider": provider });
+            let mut req = serde_json::json!({ "provider": provider, "rotateToken": !keep_token });
             if let Some(t) = token_env {
                 req["tokenEnv"] = t.into();
             }
@@ -439,15 +444,23 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 if let Some(w) = &t.warning {
                     eprintln!("warning: {w}");
                 }
-                eprintln!(
-                    "runner `{}/{}` ({}{}): give this token to its runner as {}; it is not shown again",
+                let what = format!(
+                    "runner `{}/{}` ({}{})",
                     t.factory,
                     t.name,
                     t.provider,
-                    if t.shared { ", shared" } else { "" },
-                    t.token_env
+                    if t.shared { ", shared" } else { "" }
                 );
-                println!("{}", t.token);
+                match &t.token {
+                    Some(token) => {
+                        eprintln!(
+                            "{what}: give this token to its runner as {}; it is not shown again",
+                            t.token_env
+                        );
+                        println!("{token}");
+                    }
+                    None => eprintln!("{what}: updated; its runner keeps its token in {}", t.token_env),
+                }
             }
             Ok(ExitCode::SUCCESS)
         }

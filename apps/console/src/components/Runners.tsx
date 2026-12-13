@@ -156,7 +156,7 @@ function EndpointForm({ session, files, onDone }: { session: Session; files: str
     setError(null);
     const { data, error } = await session.api.PUT("/factories/{factory}/runner-endpoints/{name}", {
       params: { path: { factory: session.factory, name } },
-      body: { provider, tokenEnv, shared },
+      body: { provider, tokenEnv, shared, rotateToken: true },
     });
     if (data) {
       setIssued(data);

@@ -511,11 +511,13 @@ export interface paths {
         };
         get?: never;
         /**
-         * Configure a runner endpoint and issue its token.
-         * @description Binds the runner name to a provider and issues a new runner token for it, which replaces
-         *     the name's old token. The token is shown once. A runner with this token can register for
-         *     this name only, so it can claim only sessions whose runner is this name. The `host`
-         *     endpoint keeps the `host` provider.
+         * Configure a runner endpoint, and issue its token when asked or when it has none.
+         * @description Binds the runner name to a provider. A new endpoint, one whose token was revoked, or a
+         *     request with `rotateToken` gets a new runner token, which replaces the name's old token
+         *     and is shown once. Otherwise the endpoint keeps its token, so changing the provider,
+         *     `shared` or `tokenEnv` does not stop a running machine. A runner with the endpoint's token
+         *     can register for this name only, so it can claim only sessions whose runner is this name.
+         *     The `host` endpoint keeps the `host` provider.
          */
         put: operations["putRunnerEndpoint"];
         post?: never;
@@ -1925,9 +1927,15 @@ export interface components {
             shared: boolean;
             /**
              * @description The variable the runner reads its token from: capital letters, digits and `_`, not
-             *     starting with a digit. Defaults to `FORGE_RUNNER_TOKEN`.
+             *     starting with a digit. Kept when left out; a new endpoint defaults to
+             *     `FORGE_RUNNER_TOKEN`.
              */
             tokenEnv?: string;
+            /**
+             * @description Issue a new token for the endpoint, which stops the old one.
+             * @default false
+             */
+            rotateToken: boolean;
         };
         RunnerEndpointToken: {
             factory: string;
@@ -1935,8 +1943,10 @@ export interface components {
             shared: boolean;
             provider: string;
             tokenEnv: string;
-            /** @description The new runner token. It is not stored and is shown only here. */
-            token: string;
+            /** @description Whether a new token was issued. When false the endpoint kept its token. */
+            tokenRotated: boolean;
+            /** @description The new runner token, when one was issued. It is not stored and is shown only here. */
+            token?: string;
             /** Format: date-time */
             createdAt: string;
             /** @description Whether the factory has `runners/<name>.yaml` (always true for `host`). */
@@ -3166,7 +3176,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The endpoint and its new token. The answer is not cached. */
+            /** @description The endpoint, and its new token when one was issued. The answer is not cached. */
             200: {
                 headers: {
                     [name: string]: unknown;

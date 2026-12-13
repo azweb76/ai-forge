@@ -932,12 +932,14 @@ paths:
       operationId: putRunnerEndpoint
       x-forge-phase: 3
       tags: [runners]
-      summary: Configure a runner endpoint and issue its token.
+      summary: Configure a runner endpoint, and issue its token when asked or when it has none.
       description: |
-        Binds the runner name to a provider and issues a new runner token for it, which replaces
-        the name's old token. The token is shown once. A runner with this token can register for
-        this name only, so it can claim only sessions whose runner is this name. The `host`
-        endpoint keeps the `host` provider.
+        Binds the runner name to a provider. A new endpoint, one whose token was revoked, or a
+        request with `rotateToken` gets a new runner token, which replaces the name's old token
+        and is shown once. Otherwise the endpoint keeps its token, so changing the provider,
+        `shared` or `tokenEnv` does not stop a running machine. A runner with the endpoint's token
+        can register for this name only, so it can claim only sessions whose runner is this name.
+        The `host` endpoint keeps the `host` provider.
       parameters:
         - $ref: "#/components/parameters/FactoryId"
         - name: name
@@ -958,7 +960,7 @@ paths:
               $ref: "#/components/schemas/RunnerEndpointRequest"
       responses:
         "200":
-          description: The endpoint and its new token. The answer is not cached.
+          description: The endpoint, and its new token when one was issued. The answer is not cached.
           content:
             application/json:
               schema:
@@ -3489,10 +3491,15 @@ components:
           maxLength: 128
           description: |
             The variable the runner reads its token from: capital letters, digits and `_`, not
-            starting with a digit. Defaults to `FORGE_RUNNER_TOKEN`.
+            starting with a digit. Kept when left out; a new endpoint defaults to
+            `FORGE_RUNNER_TOKEN`.
+        rotateToken:
+          type: boolean
+          default: false
+          description: Issue a new token for the endpoint, which stops the old one.
     RunnerEndpointToken:
       type: object
-      required: [factory, name, provider, shared, tokenEnv, token, createdAt]
+      required: [factory, name, provider, shared, tokenEnv, tokenRotated, createdAt]
       properties:
         factory:
           type: string
@@ -3504,9 +3511,12 @@ components:
           type: string
         tokenEnv:
           type: string
+        tokenRotated:
+          type: boolean
+          description: Whether a new token was issued. When false the endpoint kept its token.
         token:
           type: string
-          description: The new runner token. It is not stored and is shown only here.
+          description: The new runner token, when one was issued. It is not stored and is shown only here.
         createdAt:
           type: string
           format: date-time
