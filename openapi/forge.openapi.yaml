@@ -2058,6 +2058,11 @@ components:
         finishedAt:
           type: string
           format: date-time
+        scoringBlocked:
+          type: string
+          description: |
+            Why the scorers of a run started before its snapshot kept them cannot be read now,
+            such as the factory no longer validating. Cleared once scoring goes ahead.
     RunTrial:
       type: object
       required: [id, suite, task, configuration]
@@ -2735,6 +2740,11 @@ components:
         finishedAt:
           type: string
           format: date-time
+        scoringBlocked:
+          type: string
+          description: |
+            Why the scorers of a run started before its snapshot kept them cannot be read now,
+            such as the factory no longer validating. Cleared once scoring goes ahead.
         snapshot:
           $ref: "#/components/schemas/Snapshot"
         budget:

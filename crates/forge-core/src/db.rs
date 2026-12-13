@@ -395,6 +395,14 @@ const MIGRATION_9: &str = "
     ALTER TABLE stage_visits ADD COLUMN diff TEXT;
 ";
 
+/// Migration 10: `scorers_kept` marks runs whose snapshot holds their scorers, even none, so
+/// scoring never reads the live tree for them. `scoring_blocked` says why the scorers of an
+/// older run could not be read, until they can.
+const MIGRATION_10: &str = "
+    ALTER TABLE runs ADD COLUMN scorers_kept INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE runs ADD COLUMN scoring_blocked TEXT;
+";
+
 /// The factory id an existing install's rows move under.
 pub const DEFAULT_FACTORY: &str = "default";
 
@@ -645,6 +653,10 @@ impl Db {
         if current < 9 {
             tx.execute_batch(MIGRATION_9)?;
             tx.execute("INSERT INTO schema_migrations (version) VALUES (9)", [])?;
+        }
+        if current < 10 {
+            tx.execute_batch(MIGRATION_10)?;
+            tx.execute("INSERT INTO schema_migrations (version) VALUES (10)", [])?;
         }
         let broken: Option<String> = tx
             .query_row("SELECT \"table\" FROM pragma_foreign_key_check LIMIT 1", [], |r| {

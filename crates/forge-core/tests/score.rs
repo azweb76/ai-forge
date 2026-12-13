@@ -359,6 +359,53 @@ async fn a_judge_reads_the_repository_changes_the_runner_sent() {
 }
 
 #[tokio::test]
+async fn an_older_runs_blocked_scoring_shows_on_the_run_and_waits_behind_the_others() {
+    let f = Forge::with(|_| {}).await;
+    let old = f.create("Add a --dry-run flag").await;
+    let new = f.create("Add a --verbose flag").await;
+    // `old` stands for a run started before snapshots kept scorers.
+    f.state
+        .db()
+        .conn()
+        .execute("UPDATE runs SET scorers_kept = 0 WHERE id = ?1", [&old])
+        .unwrap();
+    let yaml = f._dir.path().join("factory.yaml");
+    let good = std::fs::read_to_string(&yaml).unwrap();
+    std::fs::write(&yaml, format!("{good}blueprint: nope\n")).unwrap();
+    for _ in 0..2 {
+        f.step("stage", "intake", json!({ "outputs": "Add it.", "next": "spec" }))
+            .await;
+    }
+    let r = f.run(&old).await;
+    assert!(r["scoringBlocked"].as_str().unwrap().contains("error(s)"), "{r:#}");
+    // A run whose snapshot keeps its scorers does not read the broken tree.
+    assert!(f.run(&new).await.get("scoringBlocked").is_none());
+
+    // Both waiting, the blocked run comes after the other, however old its last change.
+    {
+        let mut db = f.state.db();
+        let c = db.conn();
+        c.execute("UPDATE stage_visits SET scored_at = NULL", []).unwrap();
+        c.execute("UPDATE runs SET updated_at = 0 WHERE id = ?1", [&old])
+            .unwrap();
+        assert_eq!(
+            forge_core::score::pending_runs(c, 1).unwrap(),
+            std::slice::from_ref(&new)
+        );
+        assert_eq!(
+            forge_core::score::pending_runs(c, 2).unwrap(),
+            [new.clone(), old.clone()]
+        );
+    }
+
+    // Once the factory validates again, scoring goes ahead and the note goes.
+    std::fs::write(&yaml, good).unwrap();
+    let (status, body) = f.score(&old, json!({ "visit": 1 })).await;
+    assert!(status == 200 || status == 201, "{status} {body:#}");
+    assert!(f.run(&old).await.get("scoringBlocked").is_none());
+}
+
+#[tokio::test]
 async fn a_run_is_scored_by_the_scorers_it_started_with() {
     let f = Forge::with(|d| scorer(d, "review", "stages: [implement]\nsamplingRate: 100\n")).await;
     let id = f.create("Add a --dry-run flag").await;
@@ -625,16 +672,20 @@ async fn a_factory_without_scorers_scores_nothing() {
 async fn the_sweep_scores_what_a_restart_left_unscored() {
     let f = Forge::with(|_| {}).await;
     let id = f.to_audit("The diff.").await;
-    // As if the server stopped between storing implement and asking scoreRun about it.
+    // As if the server stopped between storing implement and asking scoreRun about it. The run
+    // is an older one that kept no scorers, so the scorer added now is the one that applies.
     scorer(f._dir.path(), "review", "stages: [implement]\n");
-    f.state
-        .db()
-        .conn()
-        .execute(
+    {
+        let mut db = f.state.db();
+        let c = db.conn();
+        c.execute(
             "UPDATE stage_visits SET scored_at = NULL WHERE run_id = ?1 AND stage = 'implement'",
             [&id],
         )
         .unwrap();
+        c.execute("UPDATE runs SET scorers_kept = 0 WHERE id = ?1", [&id])
+            .unwrap();
+    }
     forge_core::api_runs::score_sweep(&f.state).await;
     f.step("stage", "audit", json!({ "outputs": "PASS" })).await;
     let judge = f.expect("scorer", "implement").await;

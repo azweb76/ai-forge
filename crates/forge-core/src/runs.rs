@@ -412,6 +412,11 @@ pub(crate) fn load_executors(tx: &Transaction, factory: &str) -> R<BTreeMap<Stri
 }
 
 /// The snapshot a run started with.
+/// Whether run `run`'s snapshot holds its scorers, so scoring never reads the live tree.
+pub(crate) fn scorers_kept(tx: &Transaction, run: &str) -> R<bool> {
+    Ok(tx.query_row("SELECT scorers_kept FROM runs WHERE id = ?1", [run], |r| r.get(0))?)
+}
+
 pub(crate) fn snapshot_of(tx: &Transaction, run_id: &str) -> R<Snapshot> {
     Ok(load_ctx(tx, run_id)?.snap)
 }
@@ -867,8 +872,9 @@ pub fn create_run(
     let id = new_id("run");
     tx.execute(
         "INSERT INTO runs (id, snapshot_id, factory_root, intent, status, repositories, max_stage_visits,
-                           max_attempts_per_visit, max_wall_clock_minutes, created_at, updated_at, factory_id, origin)
-         VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11)",
+                           max_attempts_per_visit, max_wall_clock_minutes, created_at, updated_at, factory_id, origin,
+                           scorers_kept)
+         VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, 1)",
         params![
             id,
             snapshot_id,
@@ -2413,7 +2419,7 @@ fn summary(tx: &rusqlite::Connection, run: &str) -> R<Map<String, Value>> {
         .query_row(
             "SELECT id, status, reason, intent, stage_visits, pull_request, created_at, updated_at, finished_at,
                     (SELECT stage FROM stage_visits v WHERE v.run_id = runs.id AND v.mode != 'start'
-                     ORDER BY seq DESC LIMIT 1), ifnull(factory_id, ''), origin
+                     ORDER BY seq DESC LIMIT 1), ifnull(factory_id, ''), origin, scoring_blocked
              FROM runs WHERE id = ?1",
             [run],
             |r| {
@@ -2429,6 +2435,7 @@ fn summary(tx: &rusqlite::Connection, run: &str) -> R<Map<String, Value>> {
                 m.insert("createdAt".into(), Value::String(time(r.get(6)?)));
                 m.insert("updatedAt".into(), Value::String(time(r.get(7)?)));
                 put(&mut m, "finishedAt", opt_time(r.get(8)?));
+                put(&mut m, "scoringBlocked", r.get::<_, Option<String>>(12)?);
                 let origin: Option<Origin> = r
                     .get::<_, Option<String>>(11)?
                     .and_then(|o| serde_json::from_str(&o).ok());

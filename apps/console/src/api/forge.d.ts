@@ -1101,6 +1101,11 @@ export interface components {
             updatedAt: string;
             /** Format: date-time */
             finishedAt?: string;
+            /**
+             * @description Why the scorers of a run started before its snapshot kept them cannot be read now,
+             *     such as the factory no longer validating. Cleared once scoring goes ahead.
+             */
+            scoringBlocked?: string;
         };
         /** @description The benchmark trial that started the run. */
         RunTrial: {
@@ -1511,6 +1516,11 @@ export interface components {
             updatedAt: string;
             /** Format: date-time */
             finishedAt?: string;
+            /**
+             * @description Why the scorers of a run started before its snapshot kept them cannot be read now,
+             *     such as the factory no longer validating. Cleared once scoring goes ahead.
+             */
+            scoringBlocked?: string;
             snapshot: components["schemas"]["Snapshot"];
             budget: components["schemas"]["Budget"];
             repositories: components["schemas"]["PreparedRepository"][];

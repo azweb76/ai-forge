@@ -315,27 +315,56 @@ pub async fn score_run(state: Arc<AppState>, req: Request) -> Response {
         Err(r) => return r,
     };
     // The live tree is only for runs whose snapshot predates kept scorers.
-    let checked = crate::server::checked(ctx.root.clone()).await.ok();
+    let kept = {
+        let (id, factory) = (id.clone(), ctx.id.clone());
+        match tx(&state, move |tx, _| {
+            run_in_factory(tx, &id, &factory)?;
+            runs::scorers_kept(tx, &id)
+        })
+        .await
+        {
+            Ok(k) => k,
+            Err(r) => return r,
+        }
+    };
+    let checked = if kept {
+        None
+    } else {
+        Some(crate::server::checked(ctx.root.clone()).await.ok())
+    };
     let factory = ctx.id.clone();
     let res = tx(&state, move |tx, env| {
         run_in_factory(tx, &id, &factory)?;
         let snap = runs::snapshot_of(tx, &id)?;
-        let scorers = if !snap.scorers.is_empty() {
-            crate::score::scorers_in(&snap)?
-        } else if let Some(checked) = &checked {
-            crate::score::scorers(checked)?
-        } else {
-            return Err(EngineError::Unprocessable(
+        let scorers = match &checked {
+            None => crate::score::scorers_in(&snap),
+            Some(_) if !snap.scorers.is_empty() => crate::score::scorers_in(&snap),
+            Some(Some(c)) => crate::score::scorers(c),
+            Some(None) => Err(EngineError::Unprocessable(
                 "the factory's files could not be read to find its scorers".into(),
                 vec![],
-            ));
+            )),
         };
-        crate::score::score_run(tx, env, &id, &scorers, &request, &by)
+        // An older run whose scorers cannot be read shows why on the run, until they can.
+        let scorers = match scorers {
+            Ok(s) => s,
+            Err(EngineError::Unprocessable(why, diags)) => {
+                tx.execute(
+                    "UPDATE runs SET scoring_blocked = ?2 WHERE id = ?1",
+                    rusqlite::params![id, why],
+                )?;
+                return Ok(Err((why, diags)));
+            }
+            Err(e) => return Err(e),
+        };
+        tx.execute("UPDATE runs SET scoring_blocked = NULL WHERE id = ?1", [&id])?;
+        crate::score::score_run(tx, env, &id, &scorers, &request, &by).map(Ok)
     })
     .await;
     match res {
-        Ok((true, v)) => (StatusCode::CREATED, axum::Json(v)).into_response(),
-        Ok((false, v)) => json_ok(v),
+        Ok(Ok((true, v))) => (StatusCode::CREATED, axum::Json(v)).into_response(),
+        Ok(Ok((false, v))) => json_ok(v),
+        Ok(Err((why, diags))) => problem(StatusCode::UNPROCESSABLE_ENTITY, why, json!({ "diagnostics": diags })),
         Err(r) => r,
     }
 }

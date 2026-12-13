@@ -762,7 +762,7 @@ pub fn pending_runs(conn: &rusqlite::Connection, limit: i64) -> R<Vec<String>> {
            AND ((r.status = 'done' AND r.scored_at IS NULL)
                 OR EXISTS (SELECT 1 FROM stage_visits v WHERE v.run_id = r.id AND v.outputs IS NOT NULL
                            AND v.scored_at IS NULL AND v.mode != 'start'))
-         ORDER BY r.updated_at LIMIT ?1",
+         ORDER BY r.scoring_blocked IS NOT NULL, r.updated_at LIMIT ?1",
     )?;
     let runs = st
         .query_map([limit], |r| r.get(0))?

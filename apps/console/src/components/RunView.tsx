@@ -70,6 +70,9 @@ export default function RunView({ session, runId }: { session: Session; runId: s
             </Typography>
             <Typography sx={{ whiteSpace: "pre-wrap" }}>{run.intent}</Typography>
             {run.reason ? <Notice tone="bad">{run.reason}</Notice> : null}
+            {run.scoringBlocked ? (
+              <Notice tone="warn">Scoring is waiting: {run.scoringBlocked}</Notice>
+            ) : null}
             {run.pullRequest ? (
               <Typography sx={{ mt: 1 }}>
                 Pull request:{" "}
