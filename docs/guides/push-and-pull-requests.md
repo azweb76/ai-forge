@@ -127,12 +127,11 @@ networkPolicy:
   allowedHosts:
     - github.com
     - api.github.com
-    - api.anthropic.com
     - registry.npmjs.org
     - deb.debian.org
 ```
 
-`allowedHosts` holds exact host names, with no wildcards. The proxy always refuses the Forge API itself, loopback and link-local addresses. A worker with `networkPolicy: {}` gets no network at all, so it can neither push nor reach the model.
+`allowedHosts` holds exact host names, with no wildcards. The harness's model API host (such as `api.anthropic.com` for `claude-code`, or `x-forge.modelHosts` in `factory.yaml`) is always allowed unless `deniedHosts` names it, so you need not list it. The proxy always refuses the Forge API itself, loopback and link-local addresses. A worker with `networkPolicy: {}` reaches only its model API, so it cannot push.
 
 ## Each session starts from a fresh clone
 
