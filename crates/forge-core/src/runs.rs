@@ -1466,6 +1466,10 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
     if let Some(np) = &network_policy {
         p.insert("networkPolicy".into(), np.clone());
     }
+    let hosts = resolve::model_hosts(&ctx.snap.factory, resolved.executor());
+    if !hosts.is_empty() {
+        p.insert("modelHosts".into(), json!(hosts));
+    }
     // Phase 8: the factory's cloud identity settings, which hold project numbers, pools and role
     // ARNs and never keys. `claimSession` signs a token from them for each attempt. A session
     // that has no network gets none.

@@ -55,6 +55,8 @@ pub struct Scorer {
     pub resolved: Resolved,
     /// The runner file the judge is placed by, when it names a runner.
     pub runner_spec: Option<Value>,
+    /// The model API hosts the judge reaches whatever its network policy says.
+    pub model_hosts: Vec<String>,
 }
 
 fn strings(v: Option<&Value>) -> Vec<String> {
@@ -154,6 +156,7 @@ pub fn scorers(checked: &Checked) -> R<Vec<Scorer>> {
                 required_repos: Vec::new(),
             },
             runner_spec,
+            model_hosts: resolve::model_hosts(&factory, resolve::DEFAULT_EXECUTOR),
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -505,6 +508,9 @@ fn build_packet(
     p.insert("mcpServers".into(), Value::Object(r.mcp_servers.clone()));
     if let Some(np) = &r.network_policy {
         p.insert("networkPolicy".into(), np.clone());
+    }
+    if !sc.model_hosts.is_empty() {
+        p.insert("modelHosts".into(), json!(sc.model_hosts));
     }
     p.insert("repositories".into(), json!([]));
     p.insert("instructions".into(), Value::Object(instructions));

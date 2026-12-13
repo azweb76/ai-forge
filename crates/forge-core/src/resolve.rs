@@ -14,6 +14,38 @@ use serde_json::{Map, Value};
 /// The executor row for the `model` shorthand.
 pub const DEFAULT_EXECUTOR: &str = "default";
 
+/// The model API hosts Forge knows for a harness type, used when `x-forge.modelHosts` in
+/// `factory.yaml` names none for it.
+const KNOWN_MODEL_HOSTS: &[(&str, &[&str])] = &[
+    ("claude-code", &["api.anthropic.com"]),
+    ("codex", &["api.openai.com"]),
+    ("gemini", &["generativelanguage.googleapis.com"]),
+];
+
+/// The hosts a session on `executor` must reach to call its model: `x-forge.modelHosts.<executor>`
+/// in `factory.yaml`, else the hosts Forge knows for that harness type. They are platform egress:
+/// a `networkPolicy` that allows no other host, `{}` included, still allows these, and only
+/// `deniedHosts` can refuse them.
+pub fn model_hosts(factory: &Value, executor: &str) -> Vec<String> {
+    if let Some(list) = factory
+        .pointer("/x-forge/modelHosts")
+        .and_then(|m| m.get(executor))
+        .and_then(Value::as_array)
+    {
+        return list
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect();
+    }
+    KNOWN_MODEL_HOSTS
+        .iter()
+        .find(|(k, _)| *k == executor)
+        .map(|(_, hosts)| hosts.iter().map(|h| h.to_string()).collect())
+        .unwrap_or_default()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Harness {
     pub kind: String,

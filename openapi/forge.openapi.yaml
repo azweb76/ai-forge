@@ -2927,6 +2927,15 @@ components:
           description: |
             The resolved egress policy. Absent when none applies, and egress is open. `{}` denies
             all egress that is not the platform's own.
+        modelHosts:
+          type: array
+          items:
+            type: string
+          description: |
+            The hosts the session's harness calls for its model: `x-forge.modelHosts.<executor>` in
+            `factory.yaml`, else the hosts Forge knows for that harness type. They are platform
+            egress, so a `networkPolicy` that allows no other host, `{}` included, still allows
+            them; only `deniedHosts` refuses them. Absent when none is known.
         cloud:
           type: object
           additionalProperties: true

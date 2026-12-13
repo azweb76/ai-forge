@@ -1607,6 +1607,13 @@ export interface components {
                 [key: string]: unknown;
             } | null;
             /**
+             * @description The hosts the session's harness calls for its model: `x-forge.modelHosts.<executor>` in
+             *     `factory.yaml`, else the hosts Forge knows for that harness type. They are platform
+             *     egress, so a `networkPolicy` that allows no other host, `{}` included, still allows
+             *     them; only `deniedHosts` refuses them. Absent when none is known.
+             */
+            modelHosts?: string[];
+            /**
              * @description The factory's `cloudProviders` (phase 8): project numbers, pool and provider ids,
              *     service accounts and role ARNs, never keys. Absent when the factory has none and for a
              *     session with no network. The claim's `cloudIdentity` carries the tokens.

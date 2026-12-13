@@ -23,7 +23,7 @@ Apart from `putRunnerEndpoint`, the operations are the ones phase 2 added. This 
 6. The runner calls `submitSessionResult` with its `leaseId` and removes the container.
 7. A failed setup, a non-zero exit, a missed heartbeat, or a missing `result.json` fails the attempt, as in phase 2.
 
-`networkPolicy` on the resolved worker is enforced at the container's network. `{}` denies all non-platform egress. `allowedHosts` and `deniedHosts` follow [spec-gaps.md](../spec-gaps.md). The runner on the host still reaches the API.
+`networkPolicy` on the resolved worker is enforced at the container's network. `{}` denies all non-platform egress; the packet's `modelHosts` are platform egress, so a harness still reaches its model API. `allowedHosts` and `deniedHosts` follow [spec-gaps.md](../spec-gaps.md). The runner on the host still reaches the API.
 
 Each stage gets a fresh container. Inline versus child still describes the packet, not a shared process.
 
@@ -34,4 +34,4 @@ Each stage gets a fresh container. Inline versus child still describes the packe
 - A macOS runner file still passes `validateFactory`, and `claimSession` for it returns a provider error rather than starting a container.
 - Two runners registered for the same name: one `claimSession` wins the lease. A missed `heartbeatSession` returns that session to ready for the other runner, and a late `submitSessionResult` from the first runner gets 409.
 - A runner token bound to `linux` cannot claim a session for another runner name.
-- A worker with `networkPolicy: {}` cannot reach the internet from its container.
+- A worker with `networkPolicy: {}` cannot reach the internet from its container, except its model API host.

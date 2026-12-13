@@ -274,6 +274,7 @@ pub fn plan(checked: &Checked, suite: &str, req: &TrialRequest) -> R<Plan> {
         "runnerSpec": runner_spec,
         "mcpServers": defaults.get("mcpServers").filter(|v| v.is_object()).cloned().unwrap_or(json!({})),
         "networkPolicy": factory.get("networkPolicy").filter(|v| v.is_object()).cloned(),
+        "modelHosts": crate::resolve::model_hosts(&factory, crate::resolve::DEFAULT_EXECUTOR),
         "criteria": text(&tdoc, "successCriteria").unwrap_or_default(),
         "file": file,
     });
@@ -425,6 +426,10 @@ pub(crate) fn judge(conn: &Connection, run: &str) -> R<Option<Scorer>> {
             required_repos: Vec::new(),
         },
         runner_spec: j.get("runnerSpec").filter(|v| v.is_object()).cloned(),
+        model_hosts: j["modelHosts"]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default(),
     }))
 }
 

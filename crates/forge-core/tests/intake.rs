@@ -304,8 +304,9 @@ async fn a_sentry_delivery_opens_a_run_at_the_intake_stage() {
             .unwrap()
             .contains("TypeError in sync")
     );
-    // x-forge.untrustedIntake: the first stage has no network.
+    // x-forge.untrustedIntake: the first stage reaches only the model API.
     assert_eq!(p["networkPolicy"], json!({}));
+    assert_eq!(p["modelHosts"], json!(["api.anthropic.com"]), "{p:#}");
 }
 
 #[tokio::test]

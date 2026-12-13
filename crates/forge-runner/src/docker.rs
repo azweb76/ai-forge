@@ -303,7 +303,7 @@ impl Docker {
             return Outcome::failed(125, format!("could not pull {image}: {e:#}"));
         }
         let name = container_name(&s.session_id, s.attempt);
-        let egress = crate::proxy::egress(s.packet.network_policy.as_ref());
+        let egress = crate::proxy::egress(s.packet.network_policy.as_ref(), &s.packet.model_hosts);
         let placement = self.placement(image, &name, &egress).await;
         let (uid, gid) = owner(ws);
         let out = self
