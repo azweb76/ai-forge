@@ -449,6 +449,30 @@ async fn a_next_that_is_not_an_edge_fails_the_attempt() {
 }
 
 #[tokio::test]
+async fn end_is_a_next_only_through_a_declared_edge() {
+    let f = Forge::new().await;
+    let run = f.create("Add --dry-run").await;
+    let id = run["id"].as_str().unwrap();
+    // intake declares an edge to end, so its contract offers it.
+    let s = f.expect("stage", "intake").await;
+    let contract = s["packet"]["instructions"]["result"].as_str().unwrap();
+    assert!(contract.contains("`end` finishes this scope"), "{contract}");
+    f.submit(&s, json!({ "outputs": "x", "next": "spec" })).await;
+    f.step("stage", "spec", json!({ "outputs": "SPEC" })).await;
+    f.answer(id, "freeze", "approved").await;
+    // spec routes back to spec or on to plan: a worker cannot finish the run from it.
+    let s = f.expect("routing", "spec").await;
+    let contract = s["packet"]["instructions"]["result"].as_str().unwrap();
+    assert!(!contract.contains("`end`"), "{contract}");
+    let a = f.submit(&s, json!({ "next": "end" })).await;
+    assert_eq!(a["outcome"], "retry", "{a:#}");
+    assert!(a["detail"].as_str().unwrap().contains("not an outgoing edge"), "{a:#}");
+    let run = f.run(id).await;
+    assert_eq!(run["status"], "running");
+    assert_eq!(stages(&run), ["intake", "spec"], "the run did not end");
+}
+
+#[tokio::test]
 async fn a_looping_audit_hits_max_stage_visits() {
     let f = Forge::new().await;
     let id = f.to_plan("Add --dry-run").await;

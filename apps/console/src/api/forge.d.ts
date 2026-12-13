@@ -2015,7 +2015,7 @@ export interface components {
             artifacts?: components["schemas"]["Artifact"][];
             /** @description Gates with a `when` to open. Read from inline and routing sessions. */
             openGates?: string[];
-            /** @description The chosen edge, for inline and routing sessions. An outgoing edge, or `end`. */
+            /** @description The chosen edge, for inline and routing sessions. It must be an outgoing edge of the stage; `end` only where the stage declares an edge to it. */
             next?: string;
             /** @description The pull request URL, recorded on the run. */
             pullRequest?: string;

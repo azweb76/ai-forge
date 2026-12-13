@@ -37,9 +37,14 @@ pub fn result_contract(kind: &str, mode: &str, edges: &[Value], gates: &[Value])
     );
     let names: Vec<&str> = edges.iter().filter_map(|e| e["stage"].as_str()).collect();
     let next = |s: &mut String| {
+        let ends = if names.contains(&"end") {
+            " `end` finishes this scope."
+        } else {
+            ""
+        };
         let _ = writeln!(
             s,
-            "- `next` (string): the stage to go to, one of {}, or `end` to finish this scope.",
+            "- `next` (string): the stage to go to, one of {}.{ends}",
             names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")
         );
         for e in edges {

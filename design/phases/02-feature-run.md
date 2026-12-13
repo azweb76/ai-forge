@@ -49,7 +49,7 @@ A session is one of three kinds.
 - **Routing:** runs the scope's worker on a short packet: the stage's outputs, any gate answers, and the stage's `to` edges with their `when` sentences. It returns `openGates` (on the first routing of a visit) and `next`. This is how the scope's worker judges edges for a child stage, as spec §5.3 says.
 - **Scorer:** added in [phase 6](06-score.md).
 
-The server accepts `next` only when it is an outgoing edge of that stage in that scope, or `end`. Any other value fails the attempt.
+The server accepts `next` only when it is an outgoing edge of that stage in that scope. `end` is accepted only from a stage that declares an edge to `end`, so a worker cannot finish a scope from a stage the blueprint routes elsewhere. Any other value fails the attempt.
 
 ## Behavior
 

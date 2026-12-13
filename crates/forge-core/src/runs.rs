@@ -10,7 +10,8 @@
 //! without `when` open. While a gate is open the run is `gated` and no edge is followed. When no
 //! gate is open, an inline stage follows the `next` it returned; a child stage gets a routing
 //! session on the scope's worker, which may open gates with `when` (on the first routing of the
-//! visit) and picks `next`. `next` must be an outgoing edge of the stage, or `end`. Reaching `end`
+//! visit) and picks `next`. `next` must be an outgoing edge of the stage; `end` counts only through a declared
+//! edge to it. Reaching `end`
 //! completes the scope; completing the root scope completes the run.
 
 use crate::blueprint::{Blueprint, Edge, Stage};
@@ -2126,8 +2127,9 @@ pub fn append_log(
     Ok((seq, false))
 }
 
+/// `next` must be an outgoing edge. `end` counts only where the stage declares an edge to it.
 fn valid_next(next: &str, edges: &[Edge]) -> bool {
-    next == "end" || edges.iter().any(|e| e.target == next)
+    edges.iter().any(|e| e.target == next)
 }
 
 /// Stores a session's result and moves the run.
@@ -2207,7 +2209,7 @@ pub fn submit_result(tx: &Transaction, env: &Env, session: &str, req: &SubmitRes
     let check_next = |next: Option<&str>, required: bool| -> Result<(), String> {
         match next {
             Some(n) if !valid_next(n, &edges) => Err(format!(
-                "next `{n}` is not an outgoing edge of `{}` in scope `{}`, or end",
+                "next `{n}` is not an outgoing edge of `{}` in scope `{}`",
                 visit.stage,
                 ctx.bp.scope_name(visit.scope)
             )),
