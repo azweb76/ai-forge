@@ -394,6 +394,72 @@ async fn two_runners_with_one_name_share_its_sessions_and_a_late_result_gets_409
 }
 
 #[tokio::test]
+async fn a_machine_skips_sessions_for_another_platform_and_takes_the_next() {
+    let f = Forge::with(|dir| {
+        std::fs::write(
+            dir.join("runners/mac.yaml"),
+            "platform:\n  os: macos\n  mac:\n    version: \"15\"\n",
+        )
+        .unwrap();
+        let p = dir.join("factory.yaml");
+        let text = std::fs::read_to_string(&p).unwrap();
+        std::fs::write(&p, text.replace("  runner: linux\n", "  runner: mac\n")).unwrap();
+    })
+    .await;
+    let token = f.endpoint("mac", "host").await;
+    // The first run asks for macOS 15; the second run's snapshot says linux.
+    let first = f.start().await;
+    std::fs::write(
+        f._dir.path().join("runners/mac.yaml"),
+        "platform:\n  os: linux\n  linux:\n    dockerImage: node:22-bookworm\n",
+    )
+    .unwrap();
+    let second = f.start().await;
+
+    let (s, b, _) = call(
+        &f.app,
+        "POST",
+        &token,
+        "/runners/register",
+        Some(json!({ "machine": "linux-box", "names": ["mac"], "provider": "host",
+                     "capabilities": { "os": "linux", "arch": "x86_64" } })),
+    )
+    .await;
+    assert_eq!(s, 200, "{b:#}");
+    let m = b["machineId"].as_str().unwrap().to_string();
+
+    // The macOS session is older, and the linux machine is handed the linux one.
+    let (st, c) = f.claim(&token, &m).await;
+    assert_eq!(st, 200, "{c:#}");
+    assert_eq!(c["session"]["runId"], second.as_str());
+    let run = f.run(&first).await;
+    assert_eq!(run["sessions"][0]["status"], "ready");
+    assert_eq!(run["visits"][0]["attempts"], 0, "no attempt used: {run:#}");
+    assert!(run["sessions"][0]["error"].as_str().unwrap().contains("macos"));
+
+    // With only the macOS session left, the claim says why and uses no attempt.
+    let (st, p) = f.claim(&token, &m).await;
+    assert_eq!(st, 422, "{p:#}");
+    assert_eq!(p["type"], "urn:forge:problem:provider-refused");
+    assert_eq!(f.run(&first).await["visits"][0]["attempts"], 0);
+
+    // A Mac on 15.2 takes it.
+    let (s, b, _) = call(
+        &f.app,
+        "POST",
+        &token,
+        "/runners/register",
+        Some(json!({ "machine": "mac-mini", "names": ["mac"], "provider": "host",
+                     "capabilities": { "os": "macos", "macVersion": "15.2" } })),
+    )
+    .await;
+    assert_eq!(s, 200, "{b:#}");
+    let (st, c) = f.claim(&token, b["machineId"].as_str().unwrap()).await;
+    assert_eq!(st, 200, "{c:#}");
+    assert_eq!(c["session"]["runId"], first.as_str());
+}
+
+#[tokio::test]
 async fn a_macos_runner_validates_and_the_docker_provider_refuses_it() {
     let f = Forge::with(|dir| {
         std::fs::write(

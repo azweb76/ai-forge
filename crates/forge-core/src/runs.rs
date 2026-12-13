@@ -1696,8 +1696,8 @@ pub enum ClaimOutcome {
     /// Nothing is ready for these runner names.
     Empty,
     Claimed(Box<Claim>),
-    /// The oldest ready session needs a platform this provider does not run. The session stays
-    /// ready, with the reason in its `error`, and no attempt is used.
+    /// Every ready session for these names needs a platform this machine does not run. The
+    /// oldest stays ready, with the reason in its `error`, and no attempt is used.
     Refused {
         session_id: String,
         runner: String,
@@ -1753,6 +1753,63 @@ pub fn provider_refuses(provider: &str, runner: &str, spec: Option<&Value>) -> O
     None
 }
 
+/// Why a machine whose registered capabilities are `caps` cannot run a session whose runner
+/// file is `spec`: another OS, architecture or macOS version, or computer use it did not
+/// register. A machine that registered no `os` is not checked here; its runner checks itself.
+pub fn machine_refuses(caps: &Value, runner: &str, spec: Option<&Value>) -> Option<String> {
+    let have_os = caps.get("os").and_then(Value::as_str)?;
+    let platform = spec.and_then(|s| s.get("platform"));
+    let os = platform.and_then(|p| p.get("os")).and_then(Value::as_str).unwrap_or(
+        if platform.and_then(|p| p.get("mac")).is_some() {
+            "macos"
+        } else {
+            "linux"
+        },
+    );
+    if os != have_os {
+        return Some(format!(
+            "runners/{runner}.yaml asks for {os}, and the machine that asked registered {have_os}"
+        ));
+    }
+    if let (Some(want), Some(have)) = (
+        platform.and_then(|p| p.get("arch")).and_then(Value::as_str),
+        caps.get("arch").and_then(Value::as_str),
+    ) && want != have
+    {
+        return Some(format!(
+            "runners/{runner}.yaml asks for {want}, and the machine that asked registered {have}"
+        ));
+    }
+    if os == "macos"
+        && let Some(v) = platform.and_then(|p| p.pointer("/mac/version"))
+    {
+        let want = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
+        match caps.get("macVersion").and_then(Value::as_str) {
+            Some(have) if have == want || have.starts_with(&format!("{want}.")) => {}
+            Some(have) => {
+                return Some(format!(
+                    "runners/{runner}.yaml asks for macOS {want}, and the machine that asked registered {have}"
+                ));
+            }
+            None => {
+                return Some(format!(
+                    "runners/{runner}.yaml asks for macOS {want}, and the machine that asked registered no version"
+                ));
+            }
+        }
+    }
+    let wants_cu = spec
+        .and_then(|s| s.pointer("/capabilities/computerUse"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if wants_cu && !caps.get("computerUse").and_then(Value::as_bool).unwrap_or(false) {
+        return Some(format!(
+            "runners/{runner}.yaml asks for capabilities.computerUse, which the machine that asked did not register"
+        ));
+    }
+    None
+}
+
 /// Gives the oldest ready session for one of `names` to `machine`, whose provider is
 /// `provider`. The name `host` also serves sessions whose resolved runner is unset. The session
 /// starts in `preparing`; the runner moves it to `running` with `heartbeatSession`.
@@ -1766,8 +1823,22 @@ pub fn claim(
     let pairs: Vec<Value> = names.iter().map(|(f, n)| json!([f, n])).collect();
     // Sessions of removed or disabled factories stay where they are; disabled factories finish
     // their running runs, so only removal stops claims.
-    let row: Option<(String, Option<String>, Option<String>, String)> = tx
+    // The machine's registered platform (phase 8), so it is never handed a session it would
+    // refuse. A machine that registered no `os` checks the platform itself.
+    let caps: Value = tx
         .query_row(
+            "SELECT capabilities FROM runner_machines WHERE id = ?1",
+            [machine],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten()
+        .and_then(|c| serde_json::from_str(&c).ok())
+        .unwrap_or(Value::Null);
+    // Oldest first. A session this machine cannot run is skipped, with the reason in its
+    // `error`, so it never holds back the sessions behind it.
+    let rows: Vec<(String, Option<String>, Option<String>, String)> = {
+        let mut st = tx.prepare(
             "SELECT s.id, s.runner, s.runner_spec, s.factory_id FROM sessions s
              JOIN runs r ON r.id = s.run_id JOIN factories f ON f.id = s.factory_id
              WHERE s.status = 'ready' AND f.removed_at IS NULL
@@ -1775,24 +1846,44 @@ pub fn claim(
                AND EXISTS (SELECT 1 FROM json_each(?1) p
                            WHERE json_extract(p.value, '$[0]') = s.factory_id
                              AND json_extract(p.value, '$[1]') = COALESCE(s.runner, 'host'))
-             ORDER BY s.created_at, s.rowid LIMIT 1",
-            params![Value::Array(pairs).to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()?;
-    let Some((id, runner, spec, factory)) = row else {
-        return Ok(ClaimOutcome::Empty);
+             ORDER BY s.created_at, s.rowid",
+        )?;
+        st.query_map(params![Value::Array(pairs).to_string()], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<Result<_, _>>()?
     };
-    let runner = runner.unwrap_or_else(|| HOST_RUNNER.to_string());
-    let spec: Option<Value> = spec.and_then(|s| serde_json::from_str(&s).ok());
-    if let Some(detail) = provider_refuses(provider, &runner, spec.as_ref()) {
-        tx.execute("UPDATE sessions SET error = ?2 WHERE id = ?1", params![id, detail])?;
-        return Ok(ClaimOutcome::Refused {
-            session_id: id,
-            runner,
-            detail,
-        });
+    let mut first_refusal: Option<(String, String, String)> = None;
+    let mut chosen: Option<(String, String, String, Option<Value>)> = None;
+    for (id, runner, spec, factory) in rows {
+        let runner = runner.unwrap_or_else(|| HOST_RUNNER.to_string());
+        let spec: Option<Value> = spec.and_then(|s| serde_json::from_str(&s).ok());
+        let refusal = provider_refuses(provider, &runner, spec.as_ref())
+            .or_else(|| machine_refuses(&caps, &runner, spec.as_ref()));
+        match refusal {
+            Some(detail) => {
+                tx.execute(
+                    "UPDATE sessions SET error = ?2 WHERE id = ?1 AND error IS NOT ?2",
+                    params![id, detail],
+                )?;
+                first_refusal.get_or_insert((id, runner, detail));
+            }
+            None => {
+                chosen = Some((id, factory, runner, spec));
+                break;
+            }
+        }
     }
+    let Some((id, factory, runner, spec)) = chosen else {
+        return Ok(match first_refusal {
+            Some((session_id, runner, detail)) => ClaimOutcome::Refused {
+                session_id,
+                runner,
+                detail,
+            },
+            None => ClaimOutcome::Empty,
+        });
+    };
     let lease = new_lease();
     let expires = env.now + env.lease_ms;
     tx.execute(

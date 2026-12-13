@@ -111,8 +111,8 @@ impl Forge {
             "POST",
             RUNNER_TOKEN,
             "/runners/register",
-            json!({ "machine": "mac-mini", "names": ["host"], "provider": "host",
-                    "capabilities": { "os": "macos", "macVersion": "15.2", "computerUse": true } }),
+            json!({ "machine": "build-box", "names": ["host"], "provider": "host",
+                    "capabilities": { "os": "linux", "arch": "x86_64", "computerUse": true } }),
         )
         .await;
         assert_eq!(status, 200, "{reg:#}");

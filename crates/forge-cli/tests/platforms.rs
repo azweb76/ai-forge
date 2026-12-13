@@ -326,16 +326,17 @@ fn macos_windows_and_computer_use_sessions_run_on_runners_that_advertised_them()
         run["id"].as_str().unwrap().to_string()
     };
 
-    // macOS: a runner that advertised linux refuses the session, and the attempt fails.
+    // macOS: the server does not hand the session to a runner that registered linux, and no
+    // attempt is used.
     let mac = token("mac");
     let run_mac = start("Build the Mac app");
     let (code, _, err) = agent(&mac, "mac", &["--os", "linux"]);
-    assert_eq!(code, 0, "{err}");
-    assert!(err.contains("advertised linux"), "{err}");
+    assert_eq!(code, 3, "{err}");
+    assert!(err.contains("registered linux"), "{err}");
     let r = show(&s, &run_mac);
-    assert_eq!(r["visits"][0]["attempts"], 1, "{r:#}");
+    assert_eq!(r["visits"][0]["attempts"], 0, "{r:#}");
     assert!(
-        r["sessions"][0]["error"].as_str().unwrap().contains("provider error"),
+        r["sessions"][0]["error"].as_str().unwrap().contains("registered linux"),
         "{r:#}"
     );
     // One that advertised macOS 15.2 runs the setup and the agent.
@@ -351,7 +352,6 @@ fn macos_windows_and_computer_use_sessions_run_on_runners_that_advertised_them()
     let session = r["sessions"][0]["id"].as_str().unwrap();
     let (_, log, _) = forge(&s, &["run", "log", session], &[]);
     assert!(log.contains("gcp token [secret:FORGE_GCP_ACCESS_TOKEN]"), "{log}");
-    assert!(log.contains("advertised linux"), "{log}");
 
     // Windows: setupCommands go to PowerShell.
     use_runner(&factory, "win");
@@ -371,7 +371,7 @@ fn macos_windows_and_computer_use_sessions_run_on_runners_that_advertised_them()
     let (_, _, err) = agent(&desk, "desk", &["--os", "macos", "--computer-use"]);
     let r = show(&s, &run_desk);
     assert_eq!(r["status"], "done", "{err}\n{r:#}");
-    assert_eq!(r["visits"][0]["attempts"], 1, "{r:#}");
+    assert_eq!(r["visits"][0]["attempts"], 0, "the refusal used no attempt: {r:#}");
 
     // The runners exchanged a token for each provider on each successful claim, and no token
     // or credential is in SQLite or the run views.
