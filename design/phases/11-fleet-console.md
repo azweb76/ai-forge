@@ -24,7 +24,7 @@ The console today has a factory switcher, a factory list with an add form (admin
 | `getRun`, `cancelRun`, `answerGate` | Run page | Fine. No list of gates waiting across runs or factories. |
 | `getSessionLog` | Run page | Fine. |
 | `listRunners` | Runners page | Machines and endpoints for one factory. No queue of ready sessions. |
-| `putRunnerEndpoint` | Endpoint form | No delete, no rotate, `shared` set only at creation. |
+| `putRunnerEndpoint` | Endpoint form | Every save from the form rotates the token. No delete, and no way to change `shared` or the provider while keeping the token. |
 | `createRunnerToken` | None | Shared runner tokens are CLI only. |
 | — | — | No operation lists or revokes runner tokens. |
 | `putExecutor` | One form in Setup | No operation reads executors, so the console cannot show the current argv, the forge-wide default, or who set it. No delete. |
@@ -151,7 +151,7 @@ Git: the tree's status stays visible on every editor, and each save shows in the
 
 ### Placement
 
-**Runners** joins three things per runner name: the runner file (platform, image, shape), its endpoint (token variable, shared, issued, and from phase 9 the pool settings) and the machines serving it (OS, arch, capabilities, leases, last seen). Actions: issue or rotate the endpoint's token (`putRunnerEndpoint`, which already issues a new one), toggle `shared`, delete the endpoint (`deleteRunnerEndpoint`, refused while it holds a lease). A **Queue** panel lists ready and running sessions for the factory from `listSessions`, with how long each has waited and which endpoint it needs.
+**Runners** joins three things per runner name: the runner file (platform, image, shape), its endpoint (token variable, shared, issued, and from phase 9 the pool settings) and the machines serving it (OS, arch, capabilities, leases, last seen). Actions: change the provider, `tokenEnv` or `shared` and keep the token (`putRunnerEndpoint`), rotate the token as its own confirmed action (`rotateToken: true`), delete the endpoint (`deleteRunnerEndpoint`, refused while it holds a lease). A **Queue** panel lists ready and running sessions for the factory from `listSessions`, with how long each has waited and which endpoint it needs.
 
 A runner file whose platform no registered machine advertises (for example macOS with only Linux machines) is flagged here and counts toward `broken` health once a session needs it.
 
@@ -167,7 +167,7 @@ A runner file whose platform no registered machine advertises (for example macOS
 
 ### Scores
 
-A **Scores** tab on Scorers shows, per scorer, the label distribution and pass rate over time, and the runs and visits behind each point, from `listScores`. A run's page gains **Rescore**, which calls `rescoreRun` for a visit or the task. When scoring is stalled because the tree does not validate, the overview says so, which closes phase 6's third open question.
+A **Scores** tab on Scorers shows, per scorer, the label distribution and pass rate over time, and the runs and visits behind each point, from `listScores`. A run's page gains **Rescore**, which calls `rescoreRun` for a visit or the task. When scoring is blocked, the overview counts the blocked runs across the factory, beside the reason each run page already shows.
 
 ## Several forges
 
@@ -265,7 +265,7 @@ New operations. All are operator operations on the factory in the path unless ma
 | `revokeRunnerToken` | `DELETE /runner-tokens/{tokenId}` | Revokes one; its runners' next call gets 401. Admin. |
 | `listSessions` | `GET /factories/{factory}/sessions?state=` | Ready, preparing and running sessions with run, stage, endpoint, kind and wait time. No packet and no secrets. |
 | `listScores` | `GET /factories/{factory}/scores?scorer=&since=` | Scores and decisions across runs. |
-| `rescoreRun` | `POST /factories/{factory}/runs/{runId}/rescore` | Clears the stored decision for a visit or the task and calls `scoreRun`, so the judge runs again with today's scorer file. Operator. |
+| `rescoreRun` | `POST /factories/{factory}/runs/{runId}/rescore` | Clears the stored decision for a visit or the task and calls `scoreRun`, so the judge runs again with the scorer in the run's snapshot. Operator. |
 | `getFactoryChanges` | `GET /factories/{factory}/changes` | The pending change: files, diff against `baseBranch`, its pull request and state, and earlier changes. Phase 10. |
 | `publishFactoryChanges` | `POST /factories/{factory}/changes` | Commits the pending edits to the factory change branch, pushes it, and opens or updates the pull request. Body: title, description. Phase 10. |
 | `discardFactoryChange` | `DELETE /factories/{factory}/changes/{changeId}` | Resets the tree to `baseBranch` and closes the request if it is open. Phase 10. |
