@@ -70,12 +70,14 @@ In short, the console can watch one factory well and edit any file as text. It c
 ## What lands
 
 - A **Fleet** page, the console's landing page: one row per factory with its health, and a list of what needs a person across the forge.
+- **Several forges** in one console, through forge links and a token per forge.
 - A **factory overview** page, the same status for one factory in more detail, as each factory's first section.
 - **Structured editors** for every factory file kind, each with a form and a YAML tab, and create and delete.
 - **Settings** for each factory: lifecycle, secrets, identity, intake URLs, executors.
 - An **Access** page for admins: operator tokens and shared runner tokens.
-- New operations: `getFleet`, `getFactoryStatus`, `listFleetRuns`, `deleteFactoryResource`, `listExecutors`, `deleteExecutor`, `putDefaultExecutor`, `listFactorySecrets`, `getFactoryIntake`, `deleteRunnerEndpoint`, `listRunnerTokens`, `revokeRunnerToken`, `listSessions`, `listScores`, and `rescoreRun`. Query parameters on `listRuns`. `getRunnerEndpoint` lands early from phase 9.
-- An audit log of writes, `listAuditEvents` (see open question 3).
+- **Publishing factory changes**: console edits become a pull request against the factory's own repository, once phase 10 is built.
+- New operations: `getFleet`, `getFactoryStatus`, `listFleetRuns`, `deleteFactoryResource`, `listExecutors`, `deleteExecutor`, `putDefaultExecutor`, `listFactorySecrets`, `getFactoryIntake`, `deleteRunnerEndpoint`, `listRunnerTokens`, `revokeRunnerToken`, `listSessions`, `listScores`, `rescoreRun`, `listForgeLinks`, `putForgeLink` and `deleteForgeLink`, and with phase 10 `getFactoryChanges`, `publishFactoryChanges`, `discardFactoryChange` and `syncFactory`. Query parameters on `listRuns`. `getRunnerEndpoint` lands early from phase 9.
+- An audit log of writes, `listAuditEvents`, shown as a History view on each factory's Settings and, for an admin, forge-wide on Access.
 
 ## Fleet
 
@@ -128,7 +130,7 @@ The factory nav is grouped so it stays readable as sections grow:
 | Work | Runs, Gates, Deliveries, Contributions (phase 10) |
 | Definition | Blueprint, Workers, Skills, Automations, Webhooks, Scorers, Benchmarks, Files |
 | Placement | Runners, Executors |
-| Settings | General, Secrets, Identity, Intake, Repositories (phase 10), Danger zone |
+| Settings | General, Secrets, Identity, Intake, History, Changes and Repositories (phase 10), Danger zone |
 
 `Setup` stays as the first-run wizard and is reached from an empty factory's overview, not from the nav.
 
@@ -145,7 +147,7 @@ New resources use `If-None-Match: *` with a template per kind. Delete uses `dele
 
 The `factory.yaml` form covers every root section: name, repositories, secrets, integrations, cloud providers, code forges, worker and scorer defaults, network policy, and the `x-forge` settings (budget, providers, forge hosts, untrusted intake, status thresholds, and from phase 10 repository policy).
 
-Git: the tree's status stays visible on every editor. Forge does not commit (see open question 4).
+Git: the tree's status stays visible on every editor, and each save shows in the factory's pending change. See [Publishing factory changes](#publishing-factory-changes).
 
 ### Placement
 
@@ -166,6 +168,71 @@ A runner file whose platform no registered machine advertises (for example macOS
 ### Scores
 
 A **Scores** tab on Scorers shows, per scorer, the label distribution and pass rate over time, and the runs and visits behind each point, from `listScores`. A run's page gains **Rescore**, which calls `rescoreRun` for a visit or the task. When scoring is stalled because the tree does not validate, the overview says so, which closes phase 6's third open question.
+
+## Several forges
+
+One console can watch the factories of several `forge serve` processes, for example one per team, region or cluster. The console is still served by one forge, its **home forge**. The others are **linked forges**.
+
+### Linking a forge
+
+An admin of the home forge adds a link on Access: an id (a slug), a label, and the linked forge's base URL. The links are stored on the home forge (`putForgeLink`), so everyone who opens this console sees the same list. A link holds no token.
+
+The linked forge must allow the home forge's console origin: `FORGE_CONSOLE_ORIGINS` on the linked forge lists the origins, such as `https://forge.example.com`, that may call it from a browser. Its admin sets that; the home forge cannot.
+
+### Signing in
+
+The console signs in to the home forge as today. On the Fleet page each linked forge shows a row with a **Sign in** button that takes a token for that forge, an operator or admin token issued by it. Each token is kept in the tab's memory, like the home token, and is sent only to its own forge. Reloading signs out of every forge. Signing in to a linked forge is optional; a forge with no token shows only its label and URL.
+
+### Fleet
+
+The Fleet page groups factory rows by forge, home first. The console calls each forge's `getFleet` on its own, every five seconds, so a slow or unreachable forge never holds up the others. Its group then shows `unreachable`, `signed out`, `token rejected` or `too old` (a forge without `getFleet`) in place of its rows. "Needs a person" and the forge strip merge every forge's items, each labelled with its forge. `#/fleet/runs` merges the forges' `listFleetRuns` pages by time.
+
+### Addresses
+
+A factory on a linked forge lives under `#/x/{link}/f/{factory}/...`. The home forge's paths stay `#/f/{factory}/...`, so existing links keep working. The header shows the forge beside the factory switcher, and the switcher lists factories from every signed-in forge.
+
+Each page talks to the forge in its address with that forge's token. Features follow that forge's `serverPhase`, so a page for a forge without phase 10 hides Changes and Contributions even when the home forge has them. Admin pages (Access) act on one forge at a time, chosen at the top of the page.
+
+## Publishing factory changes
+
+A console edit writes the live tree at once, as in phase 4, so the next run uses it. To keep the factory's repository the record, the console can publish those edits as a pull request. This part needs [phase 10](10-contributions.md)'s code hosts and pull request opening, and is hidden until phase 10 is built.
+
+### Setup
+
+`putFactory` gains an optional `git` block, set by an admin:
+
+| Field | Meaning |
+| --- | --- |
+| `repository` | The factory's own repository, as phase 10's `RepositoryTarget` (`{host, owner, name}` or a URL). It must be the `origin` of the factory's work tree. |
+| `baseBranch` | The branch the factory is served from and pull requests target. Defaults to the remote's default branch. |
+| `path` | The factory's directory inside the repository, when it is not the root. |
+| `publish` | `pull-request` (the console offers Publish) or `none` (the default; the console shows git status only, as today). |
+
+The factory's tree must be a clean checkout of `baseBranch` when `publish` is turned on, or `putFactory` refuses with the dirty paths.
+
+### The pending change
+
+Each factory has at most one open change: the edits not yet merged into `baseBranch`. The console's **Changes** page (under Settings, and a badge on the fleet row) shows its files, the diff against `baseBranch`, and who saved each file from the audit log.
+
+**Publish** asks for a title and description, then calls `publishFactoryChanges`. The server:
+
+1. Commits the changed files under the factory's directory, and only those, on branch `forge/factory/<factory>/<change>`. The commit author is the code host's bot identity, with a `Co-authored-by` trailer naming the token's label. The work tree moves to that branch, so the live tree does not change.
+2. Pushes the branch with a write credential minted for that one repository, as phase 10 does for a session. Fork mode is refused: the factory's repository must be writable by Forge.
+3. Opens a pull request from that branch to `baseBranch`, or updates the open one when the change already has a request.
+
+Later saves add to the same change. Publishing again adds a commit and updates the request.
+
+### After review
+
+The change follows its pull request the way a phase 10 contribution does, by provider events where the factory's repository sends them, and by polling every 15 minutes otherwise.
+
+- **Merged.** The server fetches `baseBranch` and checks it out at the merge commit, when the tree has no edits since the last publish. Otherwise the change shows `merged, local edits` and the console offers to publish those edits as the next change.
+- **Closed without merging.** The live tree still holds the edits. The console offers **Discard**, which calls `discardFactoryChange` and resets the tree to `baseBranch` after the person types the factory id. Runs already started keep their snapshots.
+- **Changes requested.** Shown on the change. A person edits in the console and publishes again.
+
+**Sync** (`syncFactory`) fetches `baseBranch` and fast-forwards the tree when it has no pending change, for commits merged from outside Forge. The fleet row shows a factory that is behind its remote.
+
+Forge never pushes to `baseBranch`, never merges, and never force-pushes. The factory change branch is deleted when its request is merged or closed. This replaces the overview rule "Forge never commits" with: Forge commits only on its own factory change branches, and only when a person publishes.
 
 ## Access
 
@@ -199,12 +266,20 @@ New operations. All are operator operations on the factory in the path unless ma
 | `listSessions` | `GET /factories/{factory}/sessions?state=` | Ready, preparing and running sessions with run, stage, endpoint, kind and wait time. No packet and no secrets. |
 | `listScores` | `GET /factories/{factory}/scores?scorer=&since=` | Scores and decisions across runs. |
 | `rescoreRun` | `POST /factories/{factory}/runs/{runId}/rescore` | Clears the stored decision for a visit or the task and calls `scoreRun`, so the judge runs again with today's scorer file. Operator. |
+| `getFactoryChanges` | `GET /factories/{factory}/changes` | The pending change: files, diff against `baseBranch`, its pull request and state, and earlier changes. Phase 10. |
+| `publishFactoryChanges` | `POST /factories/{factory}/changes` | Commits the pending edits to the factory change branch, pushes it, and opens or updates the pull request. Body: title, description. Phase 10. |
+| `discardFactoryChange` | `DELETE /factories/{factory}/changes/{changeId}` | Resets the tree to `baseBranch` and closes the request if it is open. Phase 10. |
+| `syncFactory` | `POST /factories/{factory}/sync` | Fetches `baseBranch` and fast-forwards a tree with no pending change. Phase 10. |
+| `listForgeLinks` | `GET /forge-links` | The linked forges: id, label, URL. Admin or operator. |
+| `putForgeLink` | `PUT /forge-links/{link}` | Adds or replaces a link. Admin. |
+| `deleteForgeLink` | `DELETE /forge-links/{link}` | Removes a link. Admin. |
 | `listAuditEvents` | `GET /audit?factory=&since=` | Writes made through the API: who (token id), what operation, which factory and resource, when. Admin, or operator for its factories. |
 
 Changed operations:
 
 - `listRuns` gains `status`, `since`, `cursor` and `limit` (default 100, at most 500).
 - `getFactory` gains `?resolved=true`: `WorkerView`, `AutomationView` and `ScorerView` carry `resolved`, each field with its value and the file it came from. The server already computes this when it builds a packet.
+- `getFleet` names the forge: `FORGE_NAME` (default: the host name of `FORGE_API`), version and `serverPhase`.
 - `listFactories` gains `?status=true`, which adds each factory's health, so the CLI and the switcher can mark a broken factory without a second call.
 - `listRunners` machines gain the `os`, `arch`, `macVersion` and `computerUse` they registered with (already stored since phase 8).
 
@@ -217,6 +292,10 @@ Migration adds:
 - Table `audit_events` (id, token id, operation id, factory id, resource, status code, created at). Every write operation appends a row. Bodies are not stored, since they can carry prompts and argv.
 - `scorer_samples` gains `superseded_at`, so `rescoreRun` keeps the earlier decision for history.
 
+- Table `factory_changes` (id, factory, branch, head commit, pull request number and URL, state `open`, `changes_requested`, `merged` or `closed`, timestamps), and `factories` gains `git` (the block `putFactory` sets). Phase 10.
+
+- Table `forge_links` (id, label, URL, created and updated times).
+
 Nothing else is stored. Health, queue and intake views are read from existing tables and the server environment.
 
 ## Security
@@ -225,13 +304,18 @@ Nothing else is stored. Health, queue and intake views are read from existing ta
 - Access, forge-wide executor defaults, runner tokens and the audit log of other factories are admin only. An operator's fleet is filtered to its factories, and a factory it does not hold still answers 404.
 - Destructive actions (remove factory, delete endpoint, revoke token, delete file) confirm in the console and are recorded in the audit log.
 - Tokens are shown once, as today, and never kept in browser storage.
+- Publishing gives an operator token a way to cause a push, but only to `forge/factory/<factory>/*` in the factory's own repository, with a credential minted for that push and never stored. The base branch changes only when a person merges on the code host.
+- **Cross-origin calls.** A forge answers CORS preflight only for origins in `FORGE_CONSOLE_ORIGINS`, matched exactly, never a wildcard, and never with `Access-Control-Allow-Credentials`, since tokens travel in a header and no cookie is used. The rule that a state-changing request needs a matching `Origin` accepts those origins as well as its own. The `Host` check is unchanged. An empty `FORGE_CONSOLE_ORIGINS`, the default, keeps a forge reachable only from its own console.
+- A linked forge's URL must be `https`, unless it is loopback, so a token for it never crosses the network in clear text. A browser also refuses an `http` call from an `https` console.
+- The home forge never sees a linked forge's token and never calls a linked forge. Links are addresses only. A forge's own authentication and 404 rules decide what each token sees.
+- A discard and a sync rewrite the live tree, so both are recorded in the audit log, and a discard asks for the factory id.
 
 ## Later phases
 
 The console reads `serverPhase` from `getFactory` and shows a section only when its phase is built:
 
 - Phase 9: pool settings on the endpoint form, pod placement on the run page, and the cluster's queue in Queue.
-- Phase 10: Code hosts in Access, Contributions in Work, open pull requests on the fleet row, and the repository policy form in Settings.
+- Phase 10: Code hosts in Access, publishing factory changes, Contributions in Work, open pull requests on the fleet row, and the repository policy form in Settings.
 
 ## Done when
 
@@ -247,13 +331,23 @@ The console reads `serverPhase` from `getFactory` and shows a section only when 
 - Disabling a factory from General stops its schedules, and removing it is refused while a run is in progress.
 - An admin creates an operator token for one factory, and revokes a shared runner token whose runner then gets 401.
 - `rescoreRun` on a visit queues a new judge and keeps the earlier decision as superseded.
+- With phase 10 built and `publish: pull-request`, saving two worker forms and pressing Publish opens one pull request with both files on `forge/factory/<factory>/<change>`. A third save and a second Publish update that request. `baseBranch` is untouched until a person merges.
+- Merging that request moves the tree to `baseBranch` at the merge commit, and the change shows `merged`.
+- A closed request's Discard resets the tree to `baseBranch`.
+- With a link to a second forge whose `FORGE_CONSOLE_ORIGINS` lists the home console, signing in to it from the Fleet page shows both forges' factories, grouped by forge. A run page under `#/x/{link}/f/{factory}/runs/{id}` loads from the linked forge.
+- Stopping the linked forge marks its group `unreachable` within ten seconds and leaves the home group updating.
+- A forge whose `FORGE_CONSOLE_ORIGINS` does not list the console's origin refuses the browser's calls, and the group shows the setup step.
 - Every write above appears in `listAuditEvents`.
+
+## Decisions
+
+- **Live updates (2026-12-12).** The console polls every five seconds. A server-sent events stream (`GET /fleet/events`) is left for a later phase.
+- **Editors (2026-12-12).** Every file kind, `factory.yaml` and workers included, uses the one schema-driven form renderer. The blueprint form and the setup wizard stay as they are.
+- **Audit log (2026-12-12).** In this phase: table `audit_events`, `listAuditEvents`, and a History view.
+- **Factory changes (2026-12-12).** The console publishes edits as a pull request against the factory's own repository, through phase 10's code hosts. See [Publishing factory changes](#publishing-factory-changes).
+- **Thresholds (2026-12-13).** Defaults stay at a gate waiting one hour, a session ready ten minutes, and a failed run in 24 hours, each overridable per factory in `x-forge.status`.
+- **Several forges (2026-12-13).** One console watches several forges: links on the home forge, a token per forge in the tab's memory, and direct cross-origin calls allowed by `FORGE_CONSOLE_ORIGINS`. See [Several forges](#several-forges).
 
 ## Open questions
 
-1. **Live updates.** This page polls every five seconds. A server-sent events stream (`GET /fleet/events`) would update the fleet and run pages without polling, at the cost of one long-lived connection per tab. Poll now and add events later, or build events in this phase?
-2. **Forms for every kind.** Schema-driven forms cover every file kind with one renderer. Hand-built forms read better but cost a screen per kind. Schema-driven for all, with hand-built forms only for workers and `factory.yaml`?
-3. **Audit log.** Useful for "who changed the executor", and cheap to store, but it is new scope. In this phase or later?
-4. **Commit from the console.** Forge never commits today, so a console edit leaves the tree dirty until someone commits on the host. Keep that rule, or let the console commit (and later open a pull request against the factory's own repository)?
-5. **Thresholds.** Gate wait of one hour, ready wait of ten minutes, failures in 24 hours. Right defaults, and per factory in `x-forge.status`?
-6. **Fleet across forges.** This page covers one `forge serve` and its factories. Watching several forges from one console is out of scope unless you want it.
+None. The questions this page raised are answered under Decisions.
