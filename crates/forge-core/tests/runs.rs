@@ -449,6 +449,30 @@ async fn a_next_that_is_not_an_edge_fails_the_attempt() {
 }
 
 #[tokio::test]
+async fn end_is_a_next_only_through_a_declared_edge() {
+    let f = Forge::new().await;
+    let run = f.create("Add --dry-run").await;
+    let id = run["id"].as_str().unwrap();
+    // intake declares an edge to end, so its contract offers it.
+    let s = f.expect("stage", "intake").await;
+    let contract = s["packet"]["instructions"]["result"].as_str().unwrap();
+    assert!(contract.contains("`end` finishes this scope"), "{contract}");
+    f.submit(&s, json!({ "outputs": "x", "next": "spec" })).await;
+    f.step("stage", "spec", json!({ "outputs": "SPEC" })).await;
+    f.answer(id, "freeze", "approved").await;
+    // spec routes back to spec or on to plan: a worker cannot finish the run from it.
+    let s = f.expect("routing", "spec").await;
+    let contract = s["packet"]["instructions"]["result"].as_str().unwrap();
+    assert!(!contract.contains("`end`"), "{contract}");
+    let a = f.submit(&s, json!({ "next": "end" })).await;
+    assert_eq!(a["outcome"], "retry", "{a:#}");
+    assert!(a["detail"].as_str().unwrap().contains("not an outgoing edge"), "{a:#}");
+    let run = f.run(id).await;
+    assert_eq!(run["status"], "running");
+    assert_eq!(stages(&run), ["intake", "spec"], "the run did not end");
+}
+
+#[tokio::test]
 async fn a_looping_audit_hits_max_stage_visits() {
     let f = Forge::new().await;
     let id = f.to_plan("Add --dry-run").await;
@@ -857,6 +881,37 @@ async fn max_wall_clock_minutes_fails_the_run() {
     assert_eq!(run["status"], "failed");
     assert!(run["reason"].as_str().unwrap().contains("maxWallClockMinutes (240)"));
     assert!(f.claim().await.is_none());
+}
+
+#[tokio::test]
+async fn time_waiting_at_a_gate_does_not_count_against_the_wall_clock() {
+    let f = Forge::new().await;
+    let run = f.create("Add --dry-run").await;
+    let id = run["id"].as_str().unwrap();
+    f.step(
+        "stage",
+        "intake",
+        json!({ "outputs": "Add --dry-run.", "next": "spec" }),
+    )
+    .await;
+    let (_, a) = f.step("stage", "spec", json!({ "outputs": "SPEC v1" })).await;
+    assert_eq!(a["runStatus"], "gated");
+
+    // Overnight at the gate: past the 240-minute budget, and the run still waits.
+    f.state.advance_clock(600 * 60_000);
+    f.state.tick().unwrap();
+    assert_eq!(f.run(id).await["status"], "gated");
+
+    assert_eq!(f.answer(id, "freeze", "approved").await.0, 200);
+    f.state.advance_clock(200 * 60_000);
+    f.state.tick().unwrap();
+    assert_eq!(f.run(id).await["status"], "running", "200 minutes of work so far");
+
+    f.state.advance_clock(50 * 60_000);
+    f.state.tick().unwrap();
+    let run = f.run(id).await;
+    assert_eq!(run["status"], "failed");
+    assert!(run["reason"].as_str().unwrap().contains("maxWallClockMinutes (240)"));
 }
 
 #[tokio::test]

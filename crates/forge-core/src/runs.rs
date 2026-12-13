@@ -10,7 +10,8 @@
 //! without `when` open. While a gate is open the run is `gated` and no edge is followed. When no
 //! gate is open, an inline stage follows the `next` it returned; a child stage gets a routing
 //! session on the scope's worker, which may open gates with `when` (on the first routing of the
-//! visit) and picks `next`. `next` must be an outgoing edge of the stage, or `end`. Reaching `end`
+//! visit) and picks `next`. `next` must be an outgoing edge of the stage; `end` counts only through a declared
+//! edge to it. Reaching `end`
 //! completes the scope; completing the root scope completes the run.
 
 use crate::blueprint::{Blueprint, Edge, Stage};
@@ -160,6 +161,12 @@ impl Origin {
             .unwrap_or(false)
     }
 
+    /// `x-forge.runSecrets`: the secrets a delivery's run may hold, in place of the target
+    /// worker's list.
+    pub fn run_secrets(&self) -> Option<Vec<String>> {
+        run_secrets(&self.front)
+    }
+
     /// The `trigger` field of the `Run` view.
     pub fn view(&self) -> Value {
         if let Some(t) = &self.benchmark {
@@ -227,6 +234,25 @@ pub struct SubmitResult {
     pub error: Option<String>,
     #[serde(default)]
     pub result: Option<Value>,
+    /// The changes the session committed in its repositories, as `git diff` text. Kept up to
+    /// [`DIFF_CAP`] bytes.
+    #[serde(default)]
+    pub diff: Option<String>,
+}
+
+/// The most of a visit's repository diff that is kept, and that a judge reads.
+pub const DIFF_CAP: usize = 64 * 1024;
+
+/// `text` cut to at most `cap` bytes on a character boundary, with a note when it was cut.
+pub fn capped(text: &str, cap: usize) -> String {
+    if text.len() <= cap {
+        return text.to_string();
+    }
+    let mut end = cap;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n[the diff was cut at {} KiB]\n", &text[..end], cap / 1024)
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -386,6 +412,16 @@ pub(crate) fn load_executors(tx: &Transaction, factory: &str) -> R<BTreeMap<Stri
     Ok(rows.into_iter().collect())
 }
 
+/// The snapshot a run started with.
+/// Whether run `run`'s snapshot holds its scorers, so scoring never reads the live tree.
+pub(crate) fn scorers_kept(tx: &Transaction, run: &str) -> R<bool> {
+    Ok(tx.query_row("SELECT scorers_kept FROM runs WHERE id = ?1", [run], |r| r.get(0))?)
+}
+
+pub(crate) fn snapshot_of(tx: &Transaction, run_id: &str) -> R<Snapshot> {
+    Ok(load_ctx(tx, run_id)?.snap)
+}
+
 fn load_ctx(tx: &Transaction, run_id: &str) -> R<Ctx> {
     let (run, tree): (RunRow, String) = tx
         .query_row(
@@ -481,6 +517,14 @@ pub(crate) fn resolve_in(snap: &Snapshot, origin: Option<&Origin>, worker: &str)
         }
     }
     Ok(r)
+}
+
+/// Reads `x-forge.runSecrets` from an automation's front matter.
+pub fn run_secrets(front: &Value) -> Option<Vec<String>> {
+    front
+        .pointer("/x-forge/runSecrets")
+        .and_then(Value::as_array)
+        .map(|l| l.iter().filter_map(Value::as_str).map(str::to_string).collect())
 }
 
 // ---- create --------------------------------------------------------------------------------
@@ -787,8 +831,14 @@ pub fn create_run(
     if !diags.is_empty() {
         return Err(EngineError::Unprocessable("the run cannot start".into(), diags));
     }
-    // A run a delivery started holds only the secrets its target worker declares.
-    if let Some(o) = origin.as_mut().filter(|o| o.external()) {
+    // A run a delivery started holds only the secrets its automation names in
+    // `x-forge.runSecrets`, else those its target worker declares.
+    if let Some(o) = origin.as_mut().filter(|o| o.external())
+        && let Some(cap) = o.run_secrets()
+    {
+        o.secret_cap = Some(cap);
+    }
+    if let Some(o) = origin.as_mut().filter(|o| o.external() && o.secret_cap.is_none()) {
         let target = match o.stage() {
             Some(st) => bp.stage(st).map(|s| s.worker.clone()),
             None => o.worker.clone(),
@@ -823,8 +873,9 @@ pub fn create_run(
     let id = new_id("run");
     tx.execute(
         "INSERT INTO runs (id, snapshot_id, factory_root, intent, status, repositories, max_stage_visits,
-                           max_attempts_per_visit, max_wall_clock_minutes, created_at, updated_at, factory_id, origin)
-         VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11)",
+                           max_attempts_per_visit, max_wall_clock_minutes, created_at, updated_at, factory_id, origin,
+                           scorers_kept)
+         VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, 1)",
         params![
             id,
             snapshot_id,
@@ -917,9 +968,15 @@ pub(crate) fn touch(tx: &Transaction, run: &str, now: i64) -> R<()> {
     Ok(())
 }
 
+/// Sets the run's status. Entering `gated` starts the gate wait; leaving it adds the wait to
+/// `gated_ms`, which `maxWallClockMinutes` does not count.
 fn set_run_status(tx: &Transaction, run: &str, status: &str, now: i64) -> R<()> {
     tx.execute(
-        "UPDATE runs SET status = ?2, updated_at = ?3 WHERE id = ?1",
+        "UPDATE runs SET status = ?2, updated_at = ?3,
+                         gated_ms = gated_ms + CASE WHEN gated_since IS NOT NULL AND ?2 != 'gated'
+                                                    THEN ?3 - gated_since ELSE 0 END,
+                         gated_since = CASE WHEN ?2 = 'gated' THEN COALESCE(gated_since, ?3) ELSE NULL END
+         WHERE id = ?1",
         params![run, status, now],
     )?;
     Ok(())
@@ -937,7 +994,10 @@ fn set_visit_status(tx: &Transaction, visit: i64, status: &str, now: i64) -> R<(
 /// Ends the run as `done`, `failed` or `cancelled`, and revokes every lease it holds.
 fn finish_run(tx: &Transaction, run: &str, status: &str, reason: Option<&str>, now: i64) -> R<()> {
     tx.execute(
-        "UPDATE runs SET status = ?2, reason = ?3, updated_at = ?4, finished_at = ?4 WHERE id = ?1",
+        "UPDATE runs SET status = ?2, reason = ?3, updated_at = ?4, finished_at = ?4,
+                         gated_ms = gated_ms + CASE WHEN gated_since IS NOT NULL THEN ?4 - gated_since ELSE 0 END,
+                         gated_since = NULL
+         WHERE id = ?1",
         params![run, status, reason, now],
     )?;
     // A run that is done keeps its scorer sessions: they judge work that is finished. Any other
@@ -1457,6 +1517,10 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
     if let Some(np) = &network_policy {
         p.insert("networkPolicy".into(), np.clone());
     }
+    let hosts = resolve::model_hosts(&ctx.snap.factory, resolved.executor());
+    if !hosts.is_empty() {
+        p.insert("modelHosts".into(), json!(hosts));
+    }
     // Phase 8: the factory's cloud identity settings, which hold project numbers, pools and role
     // ARNs and never keys. `claimSession` signs a token from them for each attempt. A session
     // that has no network gets none.
@@ -1627,7 +1691,8 @@ pub fn truncate(s: &str, max: usize) -> String {
     format!("{}…", &s[..end])
 }
 
-/// Expires leases that missed their heartbeat, and fails runs past `maxWallClockMinutes`.
+/// Expires leases that missed their heartbeat, and fails runs past `maxWallClockMinutes`. Time
+/// spent waiting at a gate does not count, so a gated run never times out while it waits.
 pub fn tick(tx: &Transaction, env: &Env) -> R<()> {
     let expired: Vec<String> = {
         let mut st = tx.prepare(
@@ -1642,8 +1707,8 @@ pub fn tick(tx: &Transaction, env: &Env) -> R<()> {
     }
     let late: Vec<(String, i64)> = {
         let mut st = tx.prepare(
-            "SELECT id, max_wall_clock_minutes FROM runs WHERE status IN ('running', 'gated')
-             AND created_at + max_wall_clock_minutes * 60000 < ?1",
+            "SELECT id, max_wall_clock_minutes FROM runs WHERE status = 'running'
+             AND created_at + gated_ms + max_wall_clock_minutes * 60000 < ?1",
         )?;
         st.query_map([env.now], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?
@@ -1686,8 +1751,8 @@ pub enum ClaimOutcome {
     /// Nothing is ready for these runner names.
     Empty,
     Claimed(Box<Claim>),
-    /// The oldest ready session needs a platform this provider does not run. The session stays
-    /// ready, with the reason in its `error`, and no attempt is used.
+    /// Every ready session for these names needs a platform this machine does not run. The
+    /// oldest stays ready, with the reason in its `error`, and no attempt is used.
     Refused {
         session_id: String,
         runner: String,
@@ -1743,6 +1808,63 @@ pub fn provider_refuses(provider: &str, runner: &str, spec: Option<&Value>) -> O
     None
 }
 
+/// Why a machine whose registered capabilities are `caps` cannot run a session whose runner
+/// file is `spec`: another OS, architecture or macOS version, or computer use it did not
+/// register. A machine that registered no `os` is not checked here; its runner checks itself.
+pub fn machine_refuses(caps: &Value, runner: &str, spec: Option<&Value>) -> Option<String> {
+    let have_os = caps.get("os").and_then(Value::as_str)?;
+    let platform = spec.and_then(|s| s.get("platform"));
+    let os = platform.and_then(|p| p.get("os")).and_then(Value::as_str).unwrap_or(
+        if platform.and_then(|p| p.get("mac")).is_some() {
+            "macos"
+        } else {
+            "linux"
+        },
+    );
+    if os != have_os {
+        return Some(format!(
+            "runners/{runner}.yaml asks for {os}, and the machine that asked registered {have_os}"
+        ));
+    }
+    if let (Some(want), Some(have)) = (
+        platform.and_then(|p| p.get("arch")).and_then(Value::as_str),
+        caps.get("arch").and_then(Value::as_str),
+    ) && want != have
+    {
+        return Some(format!(
+            "runners/{runner}.yaml asks for {want}, and the machine that asked registered {have}"
+        ));
+    }
+    if os == "macos"
+        && let Some(v) = platform.and_then(|p| p.pointer("/mac/version"))
+    {
+        let want = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
+        match caps.get("macVersion").and_then(Value::as_str) {
+            Some(have) if have == want || have.starts_with(&format!("{want}.")) => {}
+            Some(have) => {
+                return Some(format!(
+                    "runners/{runner}.yaml asks for macOS {want}, and the machine that asked registered {have}"
+                ));
+            }
+            None => {
+                return Some(format!(
+                    "runners/{runner}.yaml asks for macOS {want}, and the machine that asked registered no version"
+                ));
+            }
+        }
+    }
+    let wants_cu = spec
+        .and_then(|s| s.pointer("/capabilities/computerUse"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if wants_cu && !caps.get("computerUse").and_then(Value::as_bool).unwrap_or(false) {
+        return Some(format!(
+            "runners/{runner}.yaml asks for capabilities.computerUse, which the machine that asked did not register"
+        ));
+    }
+    None
+}
+
 /// Gives the oldest ready session for one of `names` to `machine`, whose provider is
 /// `provider`. The name `host` also serves sessions whose resolved runner is unset. The session
 /// starts in `preparing`; the runner moves it to `running` with `heartbeatSession`.
@@ -1756,8 +1878,22 @@ pub fn claim(
     let pairs: Vec<Value> = names.iter().map(|(f, n)| json!([f, n])).collect();
     // Sessions of removed or disabled factories stay where they are; disabled factories finish
     // their running runs, so only removal stops claims.
-    let row: Option<(String, Option<String>, Option<String>, String)> = tx
+    // The machine's registered platform (phase 8), so it is never handed a session it would
+    // refuse. A machine that registered no `os` checks the platform itself.
+    let caps: Value = tx
         .query_row(
+            "SELECT capabilities FROM runner_machines WHERE id = ?1",
+            [machine],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten()
+        .and_then(|c| serde_json::from_str(&c).ok())
+        .unwrap_or(Value::Null);
+    // Oldest first. A session this machine cannot run is skipped, with the reason in its
+    // `error`, so it never holds back the sessions behind it.
+    let rows: Vec<(String, Option<String>, Option<String>, String)> = {
+        let mut st = tx.prepare(
             "SELECT s.id, s.runner, s.runner_spec, s.factory_id FROM sessions s
              JOIN runs r ON r.id = s.run_id JOIN factories f ON f.id = s.factory_id
              WHERE s.status = 'ready' AND f.removed_at IS NULL
@@ -1765,24 +1901,44 @@ pub fn claim(
                AND EXISTS (SELECT 1 FROM json_each(?1) p
                            WHERE json_extract(p.value, '$[0]') = s.factory_id
                              AND json_extract(p.value, '$[1]') = COALESCE(s.runner, 'host'))
-             ORDER BY s.created_at, s.rowid LIMIT 1",
-            params![Value::Array(pairs).to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()?;
-    let Some((id, runner, spec, factory)) = row else {
-        return Ok(ClaimOutcome::Empty);
+             ORDER BY s.created_at, s.rowid",
+        )?;
+        st.query_map(params![Value::Array(pairs).to_string()], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<Result<_, _>>()?
     };
-    let runner = runner.unwrap_or_else(|| HOST_RUNNER.to_string());
-    let spec: Option<Value> = spec.and_then(|s| serde_json::from_str(&s).ok());
-    if let Some(detail) = provider_refuses(provider, &runner, spec.as_ref()) {
-        tx.execute("UPDATE sessions SET error = ?2 WHERE id = ?1", params![id, detail])?;
-        return Ok(ClaimOutcome::Refused {
-            session_id: id,
-            runner,
-            detail,
-        });
+    let mut first_refusal: Option<(String, String, String)> = None;
+    let mut chosen: Option<(String, String, String, Option<Value>)> = None;
+    for (id, runner, spec, factory) in rows {
+        let runner = runner.unwrap_or_else(|| HOST_RUNNER.to_string());
+        let spec: Option<Value> = spec.and_then(|s| serde_json::from_str(&s).ok());
+        let refusal = provider_refuses(provider, &runner, spec.as_ref())
+            .or_else(|| machine_refuses(&caps, &runner, spec.as_ref()));
+        match refusal {
+            Some(detail) => {
+                tx.execute(
+                    "UPDATE sessions SET error = ?2 WHERE id = ?1 AND error IS NOT ?2",
+                    params![id, detail],
+                )?;
+                first_refusal.get_or_insert((id, runner, detail));
+            }
+            None => {
+                chosen = Some((id, factory, runner, spec));
+                break;
+            }
+        }
     }
+    let Some((id, factory, runner, spec)) = chosen else {
+        return Ok(match first_refusal {
+            Some((session_id, runner, detail)) => ClaimOutcome::Refused {
+                session_id,
+                runner,
+                detail,
+            },
+            None => ClaimOutcome::Empty,
+        });
+    };
     let lease = new_lease();
     let expires = env.now + env.lease_ms;
     tx.execute(
@@ -1842,6 +1998,44 @@ fn substitute_secrets(v: &mut Value, secrets: &BTreeMap<String, String>) {
         Value::Object(o) => o.values_mut().for_each(|x| substitute_secrets(x, secrets)),
         _ => {}
     }
+}
+
+/// Who a live session's cloud tokens are for, and the providers its packet names.
+pub struct CloudSubject {
+    pub factory: String,
+    pub run_id: String,
+    pub stage: String,
+    pub worker: String,
+    pub session: String,
+    pub attempt: i64,
+    pub kind: String,
+    pub cloud: Value,
+}
+
+/// For `renewCloudIdentity`: the session must hold this lease and its packet must name `cloud`.
+pub fn cloud_subject(tx: &Transaction, session: &str, lease: &str) -> R<CloudSubject> {
+    let s = live_session(tx, session, lease)?;
+    let Some(cloud) = s.packet.get("cloud").filter(|c| c.is_object()).cloned() else {
+        return Err(EngineError::Conflict(
+            "the session's packet names no cloud providers".into(),
+        ));
+    };
+    let factory: String = tx.query_row(
+        "SELECT ifnull(factory_id, '') FROM sessions WHERE id = ?1",
+        [&s.id],
+        |r| r.get(0),
+    )?;
+    let text = |k: &str| s.packet.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    Ok(CloudSubject {
+        factory,
+        run_id: s.run_id.clone(),
+        stage: text("stage"),
+        worker: text("worker"),
+        session: s.id.clone(),
+        attempt: s.attempt,
+        kind: s.kind.clone(),
+        cloud,
+    })
 }
 
 /// What a heartbeat reports besides the lease.
@@ -1933,8 +2127,9 @@ pub fn append_log(
     Ok((seq, false))
 }
 
+/// `next` must be an outgoing edge. `end` counts only where the stage declares an edge to it.
 fn valid_next(next: &str, edges: &[Edge]) -> bool {
-    next == "end" || edges.iter().any(|e| e.target == next)
+    edges.iter().any(|e| e.target == next)
 }
 
 /// Stores a session's result and moves the run.
@@ -1977,6 +2172,11 @@ pub fn submit_result(tx: &Transaction, env: &Env, session: &str, req: &SubmitRes
             Err(e) => fail_attempt(tx, env, &s, &e),
         };
     }
+    let diff = req
+        .diff
+        .as_deref()
+        .filter(|d| !d.trim().is_empty())
+        .map(|d| capped(&redact.text(d), DIFF_CAP));
     let result: SessionResult = match serde_json::from_value(raw) {
         Ok(r) => r,
         Err(e) => return fail_attempt(tx, env, &s, &format!("result.json does not match the contract: {e}")),
@@ -2009,7 +2209,7 @@ pub fn submit_result(tx: &Transaction, env: &Env, session: &str, req: &SubmitRes
     let check_next = |next: Option<&str>, required: bool| -> Result<(), String> {
         match next {
             Some(n) if !valid_next(n, &edges) => Err(format!(
-                "next `{n}` is not an outgoing edge of `{}` in scope `{}`, or end",
+                "next `{n}` is not an outgoing edge of `{}` in scope `{}`",
                 visit.stage,
                 ctx.bp.scope_name(visit.scope)
             )),
@@ -2046,11 +2246,12 @@ pub fn submit_result(tx: &Transaction, env: &Env, session: &str, req: &SubmitRes
     if visit.mode == "solo" {
         finish_session(tx, env, &s)?;
         tx.execute(
-            "UPDATE stage_visits SET outputs = ?2, artifacts = ?3 WHERE id = ?1",
+            "UPDATE stage_visits SET outputs = ?2, artifacts = ?3, diff = ?4 WHERE id = ?1",
             params![
                 visit.id,
                 result.outputs.clone().unwrap_or_default(),
-                json!(result.artifacts).to_string()
+                json!(result.artifacts).to_string(),
+                diff
             ],
         )?;
         if let Some(pr) = result
@@ -2082,11 +2283,12 @@ pub fn submit_result(tx: &Transaction, env: &Env, session: &str, req: &SubmitRes
     }
     finish_session(tx, env, &s)?;
     tx.execute(
-        "UPDATE stage_visits SET outputs = ?2, artifacts = ?3 WHERE id = ?1",
+        "UPDATE stage_visits SET outputs = ?2, artifacts = ?3, diff = ?4 WHERE id = ?1",
         params![
             visit.id,
             result.outputs.clone().unwrap_or_default(),
-            json!(result.artifacts).to_string()
+            json!(result.artifacts).to_string(),
+            diff
         ],
     )?;
     if let Some(pr) = result
@@ -2219,7 +2421,7 @@ fn summary(tx: &rusqlite::Connection, run: &str) -> R<Map<String, Value>> {
         .query_row(
             "SELECT id, status, reason, intent, stage_visits, pull_request, created_at, updated_at, finished_at,
                     (SELECT stage FROM stage_visits v WHERE v.run_id = runs.id AND v.mode != 'start'
-                     ORDER BY seq DESC LIMIT 1), ifnull(factory_id, ''), origin
+                     ORDER BY seq DESC LIMIT 1), ifnull(factory_id, ''), origin, scoring_blocked
              FROM runs WHERE id = ?1",
             [run],
             |r| {
@@ -2235,6 +2437,7 @@ fn summary(tx: &rusqlite::Connection, run: &str) -> R<Map<String, Value>> {
                 m.insert("createdAt".into(), Value::String(time(r.get(6)?)));
                 m.insert("updatedAt".into(), Value::String(time(r.get(7)?)));
                 put(&mut m, "finishedAt", opt_time(r.get(8)?));
+                put(&mut m, "scoringBlocked", r.get::<_, Option<String>>(12)?);
                 let origin: Option<Origin> = r
                     .get::<_, Option<String>>(11)?
                     .and_then(|o| serde_json::from_str(&o).ok());
@@ -2354,7 +2557,8 @@ pub fn run_view(conn: &rusqlite::Connection, run: &str, now: i64) -> R<Value> {
     let mut open_gates = Vec::new();
     {
         let mut st = conn.prepare(
-            "SELECT id, seq, scope_name, stage, worker, runner, mode, status, attempts, outputs, artifacts, next
+            "SELECT id, seq, scope_name, stage, worker, runner, mode, status, attempts, outputs, artifacts, next,
+                    length(CAST(diff AS BLOB))
              FROM stage_visits WHERE run_id = ?1 ORDER BY seq",
         )?;
         let rows = st.query_map([run], |r| {
@@ -2371,10 +2575,12 @@ pub fn run_view(conn: &rusqlite::Connection, run: &str, now: i64) -> R<Value> {
                 r.get::<_, Option<String>>(9)?,
                 r.get::<_, String>(10)?,
                 r.get::<_, Option<String>>(11)?,
+                r.get::<_, Option<i64>>(12)?,
             ))
         })?;
         for row in rows {
-            let (id, seq, scope, stage, worker, runner, mode, status, attempts, outputs, artifacts, next) = row?;
+            let (id, seq, scope, stage, worker, runner, mode, status, attempts, outputs, artifacts, next, diff_bytes) =
+                row?;
             seq_of.insert(id, (seq, stage.clone()));
             let vg = gates.remove(&id).unwrap_or_default();
             if status == "gated" {
@@ -2405,6 +2611,9 @@ pub fn run_view(conn: &rusqlite::Connection, run: &str, now: i64) -> R<Value> {
                 serde_json::from_str(&artifacts).unwrap_or(json!([])),
             );
             put(&mut v, "next", next);
+            if let Some(n) = diff_bytes.filter(|n| *n > 0) {
+                v.insert("diffBytes".into(), Value::from(n));
+            }
             v.insert("gates".into(), Value::Array(vg));
             v.insert(
                 "scores".into(),

@@ -43,6 +43,15 @@ impl Forge {
     }
 
     async fn with(edit: impl FnOnce(&Path)) -> Forge {
+        Forge::build(edit, "").await
+    }
+
+    /// A forge whose intake routes also answer the `FORGE_INGRESS_HOSTS` names in `ingress`.
+    async fn with_ingress(ingress: &str) -> Forge {
+        Forge::build(|_| {}, ingress).await
+    }
+
+    async fn build(edit: impl FnOnce(&Path), ingress: &str) -> Forge {
         let dir = tempfile::tempdir().unwrap();
         copy_tree(&example(), dir.path());
         // Run on the `host` runner.
@@ -50,7 +59,12 @@ impl Forge {
         let text = std::fs::read_to_string(&f).unwrap();
         std::fs::write(&f, text.replace("\n  runner: linux\n", "\n")).unwrap();
         edit(dir.path());
-        let state = state_with(
+        let config = server::Config::build(None, None, None, Some(dir.path().to_str().unwrap()), None, None)
+            .unwrap()
+            .with_ingress_hosts(ingress)
+            .unwrap();
+        let state = state_on(
+            config,
             dir.path(),
             Options {
                 secrets: secrets(),
@@ -83,7 +97,16 @@ impl Forge {
     }
 
     async fn post(&self, uri: &str, headers: &[(&str, String)], body: &[u8]) -> (u16, Value) {
-        let mut req = request("POST", uri).header("content-type", "application/json");
+        self.post_at("127.0.0.1:8740", uri, headers, body).await
+    }
+
+    /// Posts with `host` as the `Host` header.
+    async fn post_at(&self, host: &str, uri: &str, headers: &[(&str, String)], body: &[u8]) -> (u16, Value) {
+        let mut req = axum::http::Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("host", host)
+            .header("content-type", "application/json");
         for (k, v) in headers {
             req = req.header(*k, v);
         }
@@ -107,10 +130,15 @@ impl Forge {
     }
 
     async fn sentry(&self, delivery: &str, payload: &Value, secret: &str) -> (u16, Value) {
+        self.sentry_at("127.0.0.1:8740", delivery, payload, secret).await
+    }
+
+    async fn sentry_at(&self, host: &str, delivery: &str, payload: &Value, secret: &str) -> (u16, Value) {
         let body = payload.to_string();
         let sig = hex(&hmac_sha256(secret.as_bytes(), body.as_bytes()));
         let ts = (self.state.now() / 1000).to_string();
-        self.post(
+        self.post_at(
+            host,
             "/factories/default/webhooks/sentry",
             &[
                 ("sentry-hook-resource", "issue".to_string()),
@@ -304,8 +332,61 @@ async fn a_sentry_delivery_opens_a_run_at_the_intake_stage() {
             .unwrap()
             .contains("TypeError in sync")
     );
-    // x-forge.untrustedIntake: the first stage has no network.
+    // x-forge.untrustedIntake: the first stage reaches only the model API.
     assert_eq!(p["networkPolicy"], json!({}));
+    assert_eq!(p["modelHosts"], json!(["api.anthropic.com"]), "{p:#}");
+}
+
+#[tokio::test]
+async fn run_secrets_on_the_automation_replace_the_target_workers_list() {
+    let f = Forge::with(|root| {
+        let a = root.join("automations/issue-labeled/automation.md");
+        let text = std::fs::read_to_string(&a).unwrap();
+        std::fs::write(
+            &a,
+            text.replacen("---\n", "---\nx-forge:\n  runSecrets: [ANTHROPIC_API_KEY]\n", 1),
+        )
+        .unwrap();
+    })
+    .await;
+    let (status, out) = f.github("issues", "gh-cap", &issue_labeled("forge"), GITHUB_HOOK).await;
+    assert_eq!(status, 202, "{out:#}");
+    let s = f.claim().await;
+    // The foreman declares GITHUB_TOKEN, but the automation's runs hold only ANTHROPIC_API_KEY.
+    assert_eq!(s["packet"]["secrets"], json!(["ANTHROPIC_API_KEY"]));
+}
+
+#[tokio::test]
+async fn an_ingress_host_reaches_the_intake_routes_and_nothing_else() {
+    let f = Forge::with_ingress("hooks.example").await;
+    let (status, out) = f
+        .sentry_at("hooks.example", "req-ingress", &sentry_issue(), SENTRY_HOOK)
+        .await;
+    assert_eq!(status, 202, "{out:#}");
+    assert_eq!(out["status"], "dispatched", "{out:#}");
+    // A name that is not listed is still refused on the intake routes.
+    let (status, _) = f
+        .sentry_at("evil.example", "req-evil", &sentry_issue(), SENTRY_HOOK)
+        .await;
+    assert_eq!(status, 421);
+    // The ingress name reaches no other route, even with the operator token.
+    for (method, uri) in [
+        ("GET", "/factories/default/deliveries"),
+        ("GET", "/openapi.json"),
+        ("POST", "/factories/default/validate"),
+        ("GET", "/factories/default/webhooks/sentry"),
+    ] {
+        let req = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", "hooks.example")
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let (resp, _) = send(&f.app, req).await;
+        assert_eq!(resp.status(), 421, "{method} {uri}");
+    }
+    assert_eq!(f.runs().await.len(), 1);
 }
 
 #[tokio::test]

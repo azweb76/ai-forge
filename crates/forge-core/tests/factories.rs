@@ -108,7 +108,7 @@ impl Forge {
 
     /// A new token for `factory/host`, and that endpoint's settings.
     async fn host_endpoint(&self, factory: &str, shared: Option<bool>) -> String {
-        let mut b = json!({ "provider": "host" });
+        let mut b = json!({ "provider": "host", "rotateToken": true });
         if let Some(s) = shared {
             b["shared"] = s.into();
         }
@@ -118,6 +118,7 @@ impl Forge {
         assert_eq!(status, 200, "{t:#}");
         assert_matches_schema("RunnerEndpointToken", &t);
         assert_eq!(t["factory"], factory);
+        assert_eq!(t["tokenRotated"], true);
         t["token"].as_str().unwrap().to_string()
     }
 
@@ -370,7 +371,7 @@ async fn a_shared_token_serves_only_shared_endpoints() {
     assert_eq!(status, 422, "{body}");
 
     f.host_endpoint("default", Some(true)).await;
-    f.host_endpoint("payments", Some(true)).await;
+    let own = f.host_endpoint("payments", Some(true)).await;
     let (status, made) = f.post(TOKEN, "/runner-tokens", eps).await;
     assert_eq!(status, 201, "{made:#}");
     assert_matches_schema("RunnerTokenCreated", &made);
@@ -396,12 +397,57 @@ async fn a_shared_token_serves_only_shared_endpoints() {
         .await;
     assert_eq!(status, 200);
     assert_eq!(t["shared"], false);
+    assert_eq!(t["tokenRotated"], false, "{t:#}");
+    assert!(t.get("token").is_none(), "{t:#}");
     f.start("payments").await;
     assert!(f.claim(&shared, &machine).await.is_none());
+    // The edit kept payments/host's own token, so its machine still gets the work.
+    let (own_machine, _) = f.register(&own, &["host"]).await;
+    let s = f
+        .claim(&own, &own_machine)
+        .await
+        .expect("the endpoint's own token still claims");
+    assert_eq!(s["factory"], "payments");
+    // Asking for a new token stops the old one.
+    let fresh = f.host_endpoint("payments", None).await;
+    assert_ne!(fresh, own);
+    let (status, _) = f
+        .post(&own, "/sessions/claim", json!({ "machineId": own_machine }))
+        .await;
+    assert_eq!(status, 401);
     let (status, _) = f
         .post(TOKEN, "/runner-tokens", json!({ "endpoints": ["payments/host"] }))
         .await;
     assert_eq!(status, 422);
+
+    // An admin lists the shared tokens by id, without the token, and revokes one.
+    let (status, list) = f.get(TOKEN, "/runner-tokens").await;
+    assert_eq!(status, 200, "{list:#}");
+    assert_matches_schema("RunnerTokenList", &list);
+    let id = made["id"].as_str().unwrap();
+    let t = list["tokens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id)
+        .expect("the shared token is listed")
+        .clone();
+    assert_eq!(t["endpoints"], json!([{ "factory": "default", "name": "host" }]));
+    assert_eq!(t["provider"], "host");
+    assert!(!list.to_string().contains(&shared));
+    let (status, _) = f.call("DELETE", TOKEN, "/runner-tokens/abc", None).await;
+    assert_eq!(status, 404);
+    let (status, gone) = f.call("DELETE", TOKEN, &format!("/runner-tokens/{id}"), None).await;
+    assert_eq!(status, 200, "{gone:#}");
+    assert_matches_schema("RunnerTokenView", &gone);
+    assert!(gone["revokedAt"].is_string());
+    let (_, list) = f.get(TOKEN, "/runner-tokens").await;
+    assert!(list["tokens"].as_array().unwrap().iter().all(|t| t["id"] != id));
+    f.start("default").await;
+    let (status, _) = f
+        .post(&shared, "/sessions/claim", json!({ "machineId": machine }))
+        .await;
+    assert_eq!(status, 401);
 }
 
 #[tokio::test]
@@ -437,7 +483,7 @@ async fn a_phase_4_database_keeps_its_runs_and_tokens_under_default() {
         .unwrap();
     }
     let db = Db::open_with(&db_path, None).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 7);
+    assert_eq!(db.schema_version().unwrap(), 10);
     assert_eq!(db.factories().unwrap().len(), 1);
     assert_eq!(
         db.executors().unwrap().len(),

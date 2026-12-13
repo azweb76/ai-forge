@@ -5,7 +5,8 @@
 //!
 //! The agent is a script that setupCommands installs in a small Debian image. It checks what the
 //! container gets: the packet, the repositories, the secrets on a tmpfs, no runner token, no
-//! route to the Forge API, and for the implementer (`networkPolicy: {}`) no network at all.
+//! route to the Forge API, and for the implementer (`networkPolicy: {}`) only its model API host,
+//! through the proxy.
 //!
 //! Needs Docker. Without it the test passes with a note, unless FORGE_REQUIRE_DOCKER=1 (as in CI).
 #![cfg(unix)]
@@ -53,11 +54,21 @@ case "$FORGE_SESSION_KIND:$FORGE_STAGE" in
   routing:spec) echo '{"next":"plan"}' > $r ;;
   stage:plan) echo '{"outputs":"1. Add the flag."}' > $r ;;
   stage:implement)
-    # networkPolicy {} : no proxy, and no interface but loopback.
-    test -z "${HTTPS_PROXY:-}" || { echo "the implementer has a proxy" >&2; exit 9; }
-    test "$(ls /sys/class/net)" = lo || { echo "interfaces: $(ls /sys/class/net)" >&2; exit 9; }
+    # networkPolicy {} : the proxy allows the model API host and nothing else.
+    test -n "${HTTPS_PROXY:-}" || { echo "the implementer has no proxy" >&2; exit 9; }
     if timeout 3 bash -c 'exec 3<>/dev/tcp/1.1.1.1/80' 2>/dev/null; then echo "reached the internet" >&2; exit 9; fi
-    echo "implementing with no network"
+    p=${HTTPS_PROXY#http://}
+    exec 4<>"/dev/tcp/${p%:*}/${p##*:}"
+    printf 'CONNECT example.com:443 HTTP/1.1\r\nHost: example.com\r\n\r\n' >&4
+    read -r status <&4
+    case "$status" in *" 403 "*) ;; *) echo "the proxy let example.com through: $status" >&2; exit 9 ;; esac
+    exec 4<&-
+    exec 4<>"/dev/tcp/${p%:*}/${p##*:}"
+    printf 'CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com\r\n\r\n' >&4
+    read -t 10 -r status <&4 || true
+    case "$status" in *" 403 "*) echo "the proxy refused the model API" >&2; exit 9 ;; esac
+    exec 4<&-
+    echo "implementing with only the model API"
     sleep 3
     printf '{"outputs":"diff on top of: %s"}' "$(head -1 repos/acme/widgets/README.md)" > $r ;;
   stage:audit) echo '{"outputs":"PASS"}' > $r ;;
@@ -320,7 +331,7 @@ impl Runner<'_> {
             .collect();
         assert_eq!(order, ["preparing", "running", "finished"], "statuses seen: {seen:?}");
         assert!(
-            log_while_running.contains("implementing with no network"),
+            log_while_running.contains("implementing with only the model API"),
             "{log_while_running}"
         );
 
@@ -391,7 +402,7 @@ fn docker_runners_here_and_over_tls_take_the_example_to_a_pull_request() {
         "instanceShape": { "vcpus": 1, "memoryGb": 1 },
         "setupCommands": [setup],
     });
-    // The implementer gets no network.
+    // The implementer gets only its model API host.
     let worker = factory.join("workers/implementer/worker.md");
     let text = std::fs::read_to_string(&worker).unwrap();
     std::fs::write(&worker, text.replacen("---\n", "---\nnetworkPolicy: {}\n", 1)).unwrap();
@@ -446,7 +457,8 @@ fn docker_runners_here_and_over_tls_take_the_example_to_a_pull_request() {
         assert!(imp["machine"].as_str().unwrap().contains(runner.machine), "{imp:#}");
         assert_eq!(imp["runner"], "linux");
         assert_eq!(imp["placement"]["provider"], "docker");
-        assert_eq!(imp["placement"]["network"], "none");
+        // `{}` still reaches the model API, so the implementer sits behind the proxy.
+        assert_eq!(imp["placement"]["network"], "egress-proxy");
         assert!(
             imp["placement"]["imageDigest"].as_str().unwrap().contains("sha256:"),
             "{imp:#}"

@@ -380,6 +380,29 @@ const MIGRATION_7: &str = "
     CREATE INDEX benchmark_trials_by_suite ON benchmark_trials (factory_id, suite, created_at);
 ";
 
+/// Migration 8: time a run spends waiting at a gate does not count against
+/// `maxWallClockMinutes`. `gated_since` is set while the run is gated; `gated_ms` holds the
+/// waits that have ended.
+const MIGRATION_8: &str = "
+    ALTER TABLE runs ADD COLUMN gated_ms INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE runs ADD COLUMN gated_since INTEGER;
+    UPDATE runs SET gated_since = updated_at WHERE status = 'gated';
+";
+
+/// Migration 9: the repository changes a visit's session committed, as its runner sent them,
+/// cut at [`crate::runs::DIFF_CAP`].
+const MIGRATION_9: &str = "
+    ALTER TABLE stage_visits ADD COLUMN diff TEXT;
+";
+
+/// Migration 10: `scorers_kept` marks runs whose snapshot holds their scorers, even none, so
+/// scoring never reads the live tree for them. `scoring_blocked` says why the scorers of an
+/// older run could not be read, until they can.
+const MIGRATION_10: &str = "
+    ALTER TABLE runs ADD COLUMN scorers_kept INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE runs ADD COLUMN scoring_blocked TEXT;
+";
+
 /// The factory id an existing install's rows move under.
 pub const DEFAULT_FACTORY: &str = "default";
 
@@ -623,6 +646,18 @@ impl Db {
             tx.execute_batch(MIGRATION_7)?;
             tx.execute("INSERT INTO schema_migrations (version) VALUES (7)", [])?;
         }
+        if current < 8 {
+            tx.execute_batch(MIGRATION_8)?;
+            tx.execute("INSERT INTO schema_migrations (version) VALUES (8)", [])?;
+        }
+        if current < 9 {
+            tx.execute_batch(MIGRATION_9)?;
+            tx.execute("INSERT INTO schema_migrations (version) VALUES (9)", [])?;
+        }
+        if current < 10 {
+            tx.execute_batch(MIGRATION_10)?;
+            tx.execute("INSERT INTO schema_migrations (version) VALUES (10)", [])?;
+        }
         let broken: Option<String> = tx
             .query_row("SELECT \"table\" FROM pragma_foreign_key_check LIMIT 1", [], |r| {
                 r.get(0)
@@ -791,7 +826,7 @@ impl Db {
         env_name: &str,
     ) -> Result<(), DbError> {
         let tx = self.conn.transaction()?;
-        put_runner_endpoint_tx(&tx, factory, name, provider, None, hash, env_name, now_ms())?;
+        put_runner_endpoint_tx(&tx, factory, name, provider, None, hash, Some(env_name), true, now_ms())?;
         tx.commit()?;
         Ok(())
     }
@@ -855,9 +890,21 @@ impl Db {
     }
 }
 
-/// Creates or replaces the endpoint `(factory, name)` and gives it a new token of its own; the old
-/// one stops working. `shared` is kept when `None`. Turning `shared` off removes the endpoint from
-/// every shared token.
+/// What [`put_runner_endpoint_tx`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndpointPut {
+    pub shared: bool,
+    /// Whether the endpoint got a new token of its own (`hash`), which stopped the old one.
+    pub rotated: bool,
+    /// The variable the endpoint's token is read from.
+    pub env_name: String,
+}
+
+/// Creates or updates the endpoint `(factory, name)`. Its own token is kept unless `rotate` is
+/// set or it has none that works; then `hash` becomes its token and the old one stops working.
+/// `shared` is kept when `None`, and `env_name` when `None` (a new token defaults to
+/// [`crate::tokens::RUNNER_ENV`]). Turning `shared` off removes the endpoint from every shared
+/// token.
 #[allow(clippy::too_many_arguments)]
 pub fn put_runner_endpoint_tx(
     tx: &rusqlite::Transaction,
@@ -866,9 +913,20 @@ pub fn put_runner_endpoint_tx(
     provider: &str,
     shared: Option<bool>,
     hash: &str,
-    env_name: &str,
+    env_name: Option<&str>,
+    rotate: bool,
     now: i64,
-) -> Result<bool, rusqlite::Error> {
+) -> Result<EndpointPut, rusqlite::Error> {
+    let current: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT t.id, t.env_name FROM runner_token_endpoints b JOIN runner_tokens t ON t.id = b.token_id
+             WHERE b.factory_id = ?1 AND b.name = ?2 AND t.kind = 'endpoint' AND t.revoked_at IS NULL
+             ORDER BY t.id DESC LIMIT 1",
+            params![factory, name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let keep = current.filter(|_| !rotate);
     tx.execute(
         "INSERT INTO runner_endpoints (factory_id, name, provider, shared, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (factory_id, name) DO UPDATE SET provider = excluded.provider,
@@ -876,13 +934,15 @@ pub fn put_runner_endpoint_tx(
              created_at = excluded.created_at",
         params![factory, name, provider, shared.unwrap_or(false), now, shared.is_some()],
     )?;
-    // The endpoint's own token, and any shared token whose endpoints no longer agree with it.
-    tx.execute(
-        "UPDATE runner_tokens SET revoked_at = ?3
-         WHERE revoked_at IS NULL AND kind = 'endpoint'
-           AND id IN (SELECT token_id FROM runner_token_endpoints WHERE factory_id = ?1 AND name = ?2)",
-        params![factory, name, now],
-    )?;
+    // The endpoint's own token stops working when it is replaced.
+    if keep.is_none() {
+        tx.execute(
+            "UPDATE runner_tokens SET revoked_at = ?3
+             WHERE revoked_at IS NULL AND kind = 'endpoint'
+               AND id IN (SELECT token_id FROM runner_token_endpoints WHERE factory_id = ?1 AND name = ?2)",
+            params![factory, name, now],
+        )?;
+    }
     let shared_now: bool = tx.query_row(
         "SELECT shared FROM runner_endpoints WHERE factory_id = ?1 AND name = ?2",
         params![factory, name],
@@ -902,6 +962,19 @@ pub fn put_runner_endpoint_tx(
             params![factory, name, provider],
         )?;
     }
+    if let Some((id, old_env)) = keep {
+        let env_name = env_name.map(str::to_string).unwrap_or(old_env);
+        tx.execute(
+            "UPDATE runner_tokens SET env_name = ?2 WHERE id = ?1",
+            params![id, env_name],
+        )?;
+        return Ok(EndpointPut {
+            shared: shared_now,
+            rotated: false,
+            env_name,
+        });
+    }
+    let env_name = env_name.unwrap_or(crate::tokens::RUNNER_ENV).to_string();
     tx.execute(
         "INSERT INTO runner_tokens (token_hash, env_name, kind, created_at) VALUES (?1, ?2, 'endpoint', ?3)",
         params![hash, env_name, now],
@@ -911,7 +984,11 @@ pub fn put_runner_endpoint_tx(
         "INSERT INTO runner_token_endpoints (token_id, factory_id, name) VALUES (?1, ?2, ?3)",
         params![id, factory, name],
     )?;
-    Ok(shared_now)
+    Ok(EndpointPut {
+        shared: shared_now,
+        rotated: true,
+        env_name,
+    })
 }
 
 /// Takes an endpoint out of every shared token. A shared token left with no endpoint is revoked.

@@ -55,6 +55,8 @@ pub struct Scorer {
     pub resolved: Resolved,
     /// The runner file the judge is placed by, when it names a runner.
     pub runner_spec: Option<Value>,
+    /// The model API hosts the judge reaches whatever its network policy says.
+    pub model_hosts: Vec<String>,
 }
 
 fn strings(v: Option<&Value>) -> Vec<String> {
@@ -84,18 +86,47 @@ pub fn scorers(checked: &Checked) -> R<Vec<Scorer>> {
             errors,
         ));
     }
-    let empty = Map::new();
     let factory = checked.tree.factory_value().cloned().unwrap_or(Value::Null);
+    let files = checked.tree.scorers.iter().filter_map(|sc| {
+        let md = sc.data.as_ref()?;
+        Some((sc.id.as_str(), sc.file.as_str(), &md.front.value, md.body.as_str()))
+    });
+    build(&factory, files, |r| {
+        checked
+            .tree
+            .runners
+            .iter()
+            .find(|x| x.id == r)
+            .and_then(|x| x.data.as_ref())
+            .map(|d| d.value.clone())
+    })
+}
+
+/// The scorers a run's snapshot holds, with the snapshot's factory and runner files.
+pub fn scorers_in(snap: &crate::snapshot::Snapshot) -> R<Vec<Scorer>> {
+    let files = snap
+        .scorers
+        .iter()
+        .map(|(slug, f)| (slug.as_str(), f.file.as_str(), &f.front, f.body.as_str()));
+    build(&snap.factory, files, |r| snap.runners.get(r).cloned())
+}
+
+/// Scorers from `(slug, file, front matter, rubric)` items.
+fn build<'a>(
+    factory: &Value,
+    files: impl Iterator<Item = (&'a str, &'a str, &'a Value, &'a str)>,
+    runner_file: impl Fn(&str) -> Option<Value>,
+) -> R<Vec<Scorer>> {
+    let empty = Map::new();
     let defaults = factory
         .get("scorerDefaults")
         .and_then(Value::as_object)
         .unwrap_or(&empty);
     let allowlist = strings(factory.get("secrets"));
     let mut out = Vec::new();
-    for sc in &checked.tree.scorers {
-        let Some(md) = &sc.data else { continue };
-        let front = md.front.value.as_object().unwrap_or(&empty);
-        let name = non_empty(front.get("name")).unwrap_or_else(|| sc.id.clone());
+    for (slug, file, front, rubric) in files {
+        let front = front.as_object().unwrap_or(&empty);
+        let name = non_empty(front.get("name")).unwrap_or_else(|| slug.to_string());
         let target = if let Some(w) = front.get("workers") {
             Target::Workers(strings(Some(w)))
         } else if let Some(s) = front.get("stages") {
@@ -107,7 +138,7 @@ pub fn scorers(checked: &Checked) -> R<Vec<Scorer>> {
             .or_else(|| non_empty(defaults.get("model")))
             .ok_or_else(|| {
                 let msg = format!("scorer `{name}` has no model; set model or scorerDefaults.model");
-                EngineError::Unprocessable(msg.clone(), vec![diagnostic("scorer-model", &sc.file, "", msg)])
+                EngineError::Unprocessable(msg.clone(), vec![diagnostic("scorer-model", file, "", msg)])
             })?;
         let runner = non_empty(front.get("runner")).or_else(|| non_empty(defaults.get("runner")));
         // Only the scorer file's own secrets: a judge gets none unless its file declares them.
@@ -122,19 +153,11 @@ pub fn scorers(checked: &Checked) -> R<Vec<Scorer>> {
             .cloned()
             .unwrap_or_default();
         let network_policy = factory.get("networkPolicy").filter(|v| v.is_object()).cloned();
-        let runner_spec = runner.as_deref().and_then(|r| {
-            checked
-                .tree
-                .runners
-                .iter()
-                .find(|x| x.id == r)
-                .and_then(|x| x.data.as_ref())
-                .map(|d| d.value.clone())
-        });
+        let runner_spec = runner.as_deref().and_then(&runner_file);
         out.push(Scorer {
             name: name.clone(),
-            slug: sc.id.clone(),
-            file: sc.file.clone(),
+            slug: slug.to_string(),
+            file: file.to_string(),
             target,
             labels: front
                 .get("labels")
@@ -143,7 +166,7 @@ pub fn scorers(checked: &Checked) -> R<Vec<Scorer>> {
                 .unwrap_or_default(),
             passing_score: front.get("passingScore").and_then(Value::as_f64).unwrap_or(1.0),
             sampling_rate: front.get("samplingRate").and_then(Value::as_f64).unwrap_or(100.0),
-            rubric: md.body.clone(),
+            rubric: rubric.to_string(),
             resolved: Resolved {
                 worker: name,
                 agent: Agent::Model(model),
@@ -154,6 +177,7 @@ pub fn scorers(checked: &Checked) -> R<Vec<Scorer>> {
                 required_repos: Vec::new(),
             },
             runner_spec,
+            model_hosts: resolve::model_hosts(factory, resolve::DEFAULT_EXECUTOR),
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -185,6 +209,7 @@ struct Scored {
     mode: String,
     outputs: Option<String>,
     artifacts: Value,
+    diff: Option<String>,
 }
 
 /// Scores a stored visit, or the finished run. Returns whether anything new was stored, and the
@@ -222,7 +247,7 @@ pub fn score_run(
         Some(seq) => {
             let v = tx
                 .query_row(
-                    "SELECT id, seq, scope_name, stage, worker, mode, outputs, artifacts FROM stage_visits
+                    "SELECT id, seq, scope_name, stage, worker, mode, outputs, artifacts, diff FROM stage_visits
                      WHERE run_id = ?1 AND seq = ?2",
                     params![info.id, seq],
                     |r| {
@@ -236,6 +261,7 @@ pub fn score_run(
                             mode: r.get(5)?,
                             outputs: r.get(6)?,
                             artifacts: serde_json::from_str(&artifacts).unwrap_or(json!([])),
+                            diff: r.get(8)?,
                         })
                     },
                 )
@@ -419,6 +445,35 @@ fn visit_log(tx: &Transaction, visit: i64) -> R<String> {
     Ok(format!("…{}", &log[start..]))
 }
 
+/// Each visit's repository changes, oldest first, keeping the newest that fit in
+/// [`runs::DIFF_CAP`] bytes together.
+fn run_changes(tx: &Transaction, run: &str) -> R<Vec<Value>> {
+    let mut st = tx.prepare(
+        "SELECT seq, stage, worker, diff FROM stage_visits
+         WHERE run_id = ?1 AND diff IS NOT NULL AND diff != '' ORDER BY seq DESC",
+    )?;
+    let rows = st.query_map([run], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    let mut left = runs::DIFF_CAP;
+    for row in rows {
+        let (seq, stage, worker, diff) = row?;
+        if diff.len() > left {
+            break;
+        }
+        left -= diff.len();
+        out.push(json!({ "visit": seq, "stage": stage, "worker": worker, "diff": diff }));
+    }
+    out.reverse();
+    Ok(out)
+}
+
 fn build_packet(
     tx: &Transaction,
     run: &RunInfo,
@@ -460,6 +515,12 @@ fn build_packet(
                 }),
             );
             materials.insert("log".into(), Value::String(visit_log(tx, v.id)?));
+            if let Some(d) = v.diff.as_deref().filter(|d| !d.is_empty()) {
+                materials.insert(
+                    "repositoryChanges".into(),
+                    json!([{ "visit": v.seq, "stage": v.stage, "worker": v.worker, "diff": d }]),
+                );
+            }
         }
         None => {
             let all = runs::earlier(tx, &run.id, "", &[])?;
@@ -469,6 +530,10 @@ fn build_packet(
                 latest.push(v);
             }
             materials.insert("earlierOutputs".into(), Value::Array(latest));
+            let changes = run_changes(tx, &run.id)?;
+            if !changes.is_empty() {
+                materials.insert("repositoryChanges".into(), Value::Array(changes));
+            }
         }
     }
     materials.insert("gateAnswers".into(), json!([]));
@@ -505,6 +570,9 @@ fn build_packet(
     p.insert("mcpServers".into(), Value::Object(r.mcp_servers.clone()));
     if let Some(np) = &r.network_policy {
         p.insert("networkPolicy".into(), np.clone());
+    }
+    if !sc.model_hosts.is_empty() {
+        p.insert("modelHosts".into(), json!(sc.model_hosts));
     }
     p.insert("repositories".into(), json!([]));
     p.insert("instructions".into(), Value::Object(instructions));
@@ -694,7 +762,7 @@ pub fn pending_runs(conn: &rusqlite::Connection, limit: i64) -> R<Vec<String>> {
            AND ((r.status = 'done' AND r.scored_at IS NULL)
                 OR EXISTS (SELECT 1 FROM stage_visits v WHERE v.run_id = r.id AND v.outputs IS NOT NULL
                            AND v.scored_at IS NULL AND v.mode != 'start'))
-         ORDER BY r.updated_at LIMIT ?1",
+         ORDER BY r.scoring_blocked IS NOT NULL, r.updated_at LIMIT ?1",
     )?;
     let runs = st
         .query_map([limit], |r| r.get(0))?

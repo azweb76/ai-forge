@@ -169,11 +169,18 @@ impl Forge {
     }
 
     async fn submit(&self, s: &Value, result: Value) -> Value {
+        self.submit_with(s, json!({ "result": result })).await
+    }
+
+    /// Submits `extra` (a `result`, a `diff`) with the session's lease and exit code 0.
+    async fn submit_with(&self, s: &Value, extra: Value) -> Value {
+        let mut req = json!({ "leaseId": s["leaseId"], "exitCode": 0 });
+        req.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         let (status, body) = post_as(
             &self.app,
             RUNNER_TOKEN,
             &format!("/sessions/{}/result", s["sessionId"].as_str().unwrap()),
-            json!({ "leaseId": s["leaseId"], "exitCode": 0, "result": result }),
+            req,
         )
         .await;
         assert_eq!(status, 200, "{body:#}");
@@ -196,6 +203,18 @@ impl Forge {
     /// run id. The audit stage session is queued next, ahead of any judge.
     async fn to_audit(&self, implement: &str) -> String {
         let id = self.create("Add a --dry-run flag").await;
+        self.drive_to_audit(&id, implement).await;
+        id
+    }
+
+    /// Drives run `id` from its start to its implement visit.
+    async fn drive_to_audit(&self, id: &str, implement: &str) {
+        self.drive_to_implement(id).await;
+        self.step("stage", "implement", json!({ "outputs": implement })).await;
+    }
+
+    /// Drives run `id` until its implement session is ready.
+    async fn drive_to_implement(&self, id: &str) {
         self.step(
             "stage",
             "intake",
@@ -214,8 +233,6 @@ impl Forge {
         self.step("routing", "spec", json!({ "next": "plan" })).await;
         self.step("stage", "plan", json!({ "outputs": "1. Add the flag." }))
             .await;
-        self.step("stage", "implement", json!({ "outputs": implement })).await;
-        id
     }
 
     /// Finishes a run that is at audit.
@@ -300,6 +317,109 @@ async fn a_finished_implement_visit_gets_one_score_from_its_label() {
     assert_eq!(d["decisions"][0]["status"], "scored");
     assert_eq!(d["decisions"][0]["sampled"], true);
     assert_eq!(f.count("SELECT COUNT(*) FROM sessions WHERE kind = 'scorer'"), 1);
+}
+
+#[tokio::test]
+async fn a_judge_reads_the_repository_changes_the_runner_sent() {
+    let f = Forge::with(|d| scorer(d, "review", "stages: [implement]\nsamplingRate: 100\n")).await;
+    let id = f.create("Add a --dry-run flag").await;
+    f.drive_to_implement(&id).await;
+    let s = f.expect("stage", "implement").await;
+    let diff = "# acme/widgets\ndiff --git a/cli.rs b/cli.rs\n+    dry_run: bool, // sk-shh\n";
+    let a = f
+        .submit_with(&s, json!({ "result": { "outputs": "Added the flag." }, "diff": diff }))
+        .await;
+    assert_eq!(a["outcome"], "accepted", "{a:#}");
+    let run = f.run(&id).await;
+    let implement = run["visits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["stage"] == "implement")
+        .unwrap();
+    assert_eq!(implement["diffBytes"], diff.len() as i64);
+    assert!(
+        run["visits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["stage"] != "implement")
+            .all(|v| v.get("diffBytes").is_none())
+    );
+
+    f.step("stage", "audit", json!({ "outputs": "PASS" })).await;
+    let judge = f.expect("scorer", "implement").await;
+    let changes = &judge["packet"]["materials"]["repositoryChanges"];
+    assert_eq!(changes.as_array().unwrap().len(), 1, "{changes:#}");
+    assert_eq!(changes[0]["stage"], "implement");
+    assert_eq!(changes[0]["diff"], diff);
+    let prompt = judge["prompt"].as_str().unwrap();
+    assert!(prompt.contains("### Repository changes"), "{prompt}");
+    assert!(prompt.contains("```diff\n# acme/widgets"), "{prompt}");
+}
+
+#[tokio::test]
+async fn an_older_runs_blocked_scoring_shows_on_the_run_and_waits_behind_the_others() {
+    let f = Forge::with(|_| {}).await;
+    let old = f.create("Add a --dry-run flag").await;
+    let new = f.create("Add a --verbose flag").await;
+    // `old` stands for a run started before snapshots kept scorers.
+    f.state
+        .db()
+        .conn()
+        .execute("UPDATE runs SET scorers_kept = 0 WHERE id = ?1", [&old])
+        .unwrap();
+    let yaml = f._dir.path().join("factory.yaml");
+    let good = std::fs::read_to_string(&yaml).unwrap();
+    std::fs::write(&yaml, format!("{good}blueprint: nope\n")).unwrap();
+    for _ in 0..2 {
+        f.step("stage", "intake", json!({ "outputs": "Add it.", "next": "spec" }))
+            .await;
+    }
+    let r = f.run(&old).await;
+    assert!(r["scoringBlocked"].as_str().unwrap().contains("error(s)"), "{r:#}");
+    // A run whose snapshot keeps its scorers does not read the broken tree.
+    assert!(f.run(&new).await.get("scoringBlocked").is_none());
+
+    // Both waiting, the blocked run comes after the other, however old its last change.
+    {
+        let mut db = f.state.db();
+        let c = db.conn();
+        c.execute("UPDATE stage_visits SET scored_at = NULL", []).unwrap();
+        c.execute("UPDATE runs SET updated_at = 0 WHERE id = ?1", [&old])
+            .unwrap();
+        assert_eq!(
+            forge_core::score::pending_runs(c, 1).unwrap(),
+            std::slice::from_ref(&new)
+        );
+        assert_eq!(
+            forge_core::score::pending_runs(c, 2).unwrap(),
+            [new.clone(), old.clone()]
+        );
+    }
+
+    // Once the factory validates again, scoring goes ahead and the note goes.
+    std::fs::write(&yaml, good).unwrap();
+    let (status, body) = f.score(&old, json!({ "visit": 1 })).await;
+    assert!(status == 200 || status == 201, "{status} {body:#}");
+    assert!(f.run(&old).await.get("scoringBlocked").is_none());
+}
+
+#[tokio::test]
+async fn a_run_is_scored_by_the_scorers_it_started_with() {
+    let f = Forge::with(|d| scorer(d, "review", "stages: [implement]\nsamplingRate: 100\n")).await;
+    let id = f.create("Add a --dry-run flag").await;
+    // After the run starts, the scorer goes and the factory stops validating.
+    let root = f._dir.path();
+    std::fs::remove_dir_all(root.join("scorers/review")).unwrap();
+    let yaml = root.join("factory.yaml");
+    let text = std::fs::read_to_string(&yaml).unwrap();
+    std::fs::write(&yaml, format!("{text}blueprint: nope\n")).unwrap();
+    f.drive_to_audit(&id, "The diff.").await;
+    f.step("stage", "audit", json!({ "outputs": "PASS" })).await;
+    let judge = f.expect("scorer", "implement").await;
+    assert_eq!(judge["packet"]["scorer"], "review");
+    assert_eq!(judge["packet"]["model"], "judge-model");
 }
 
 #[tokio::test]
@@ -552,16 +672,20 @@ async fn a_factory_without_scorers_scores_nothing() {
 async fn the_sweep_scores_what_a_restart_left_unscored() {
     let f = Forge::with(|_| {}).await;
     let id = f.to_audit("The diff.").await;
-    // As if the server stopped between storing implement and asking scoreRun about it.
+    // As if the server stopped between storing implement and asking scoreRun about it. The run
+    // is an older one that kept no scorers, so the scorer added now is the one that applies.
     scorer(f._dir.path(), "review", "stages: [implement]\n");
-    f.state
-        .db()
-        .conn()
-        .execute(
+    {
+        let mut db = f.state.db();
+        let c = db.conn();
+        c.execute(
             "UPDATE stage_visits SET scored_at = NULL WHERE run_id = ?1 AND stage = 'implement'",
             [&id],
         )
         .unwrap();
+        c.execute("UPDATE runs SET scorers_kept = 0 WHERE id = ?1", [&id])
+            .unwrap();
+    }
     forge_core::api_runs::score_sweep(&f.state).await;
     f.step("stage", "audit", json!({ "outputs": "PASS" })).await;
     let judge = f.expect("scorer", "implement").await;

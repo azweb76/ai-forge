@@ -1,8 +1,9 @@
 //! Egress for containers: the `networkPolicy` a session carries, and the HTTP proxy that enforces
 //! it.
 //!
-//! A container whose policy denies everything (`{}`, or an empty `allowedHosts`) runs with
-//! `--network none`. Any other container joins an internal Docker network, which has no route
+//! A container whose policy denies everything (`{}`, or an empty `allowedHosts`) and whose
+//! harness calls no known model host runs with `--network none`. The packet's `modelHosts` are
+//! platform egress: `{}` still reaches them through the proxy. Any other container joins an internal Docker network, which has no route
 //! out, and gets `HTTP_PROXY` and `HTTPS_PROXY` pointing at this proxy on the network's gateway.
 //! The proxy knows each container by its address and allows a request only when:
 //!
@@ -58,16 +59,32 @@ pub fn normalize(host: &str) -> String {
         .unwrap_or(h)
 }
 
-/// The egress for a packet's `networkPolicy`. Absent or null allows any host; `{}` denies all.
-pub fn egress(policy: Option<&serde_json::Map<String, Value>>) -> Egress {
+/// The egress for a packet's `networkPolicy` and `modelHosts`. Absent or null allows any host;
+/// `{}` denies all but the model hosts. The model hosts are platform egress: a policy that lists
+/// `allowedHosts` allows them too, and only `deniedHosts` refuses them.
+pub fn egress(policy: Option<&serde_json::Map<String, Value>>, model_hosts: &[String]) -> Egress {
     let Some(p) = policy else {
         return Egress::Proxy(Policy::default());
     };
-    let allow = hosts(p.get("allowedHosts"));
     let deny = hosts(p.get("deniedHosts")).unwrap_or_default();
-    match &allow {
+    let model: Vec<String> = model_hosts
+        .iter()
+        .map(|h| normalize(h))
+        .filter(|h| !h.is_empty() && !deny.contains(h))
+        .collect();
+    let mut allow = hosts(p.get("allowedHosts"));
+    if allow.is_none() && p.get("deniedHosts").is_none() {
         // `{}` (or only `x-` keys): deny all non-platform egress.
-        None if p.get("deniedHosts").is_none() => Egress::None,
+        allow = Some(Vec::new());
+    }
+    if let Some(a) = allow.as_mut() {
+        for h in &model {
+            if !a.contains(h) {
+                a.push(h.clone());
+            }
+        }
+    }
+    match &allow {
         Some(a) if a.iter().all(|h| deny.contains(h)) => Egress::None,
         _ => Egress::Proxy(Policy { allow, deny }),
     }
@@ -319,12 +336,39 @@ mod tests {
     use serde_json::json;
 
     fn eg(v: Value) -> Egress {
-        egress(v.as_object())
+        egress(v.as_object(), &[])
+    }
+
+    #[test]
+    fn model_hosts_are_platform_egress() {
+        let model = vec!["API.anthropic.com".to_string()];
+        // `{}` still reaches the model, and nothing else.
+        let Egress::Proxy(p) = egress(json!({}).as_object(), &model) else {
+            panic!()
+        };
+        assert!(p.refuses("api.anthropic.com").is_none());
+        assert!(p.refuses("evil.example").is_some());
+        // An allow list gains the model host.
+        let Egress::Proxy(p) = egress(json!({ "allowedHosts": ["github.com"] }).as_object(), &model) else {
+            panic!()
+        };
+        assert!(p.refuses("github.com").is_none());
+        assert!(p.refuses("api.anthropic.com").is_none());
+        // Only deniedHosts refuses it.
+        assert_eq!(
+            egress(
+                json!({ "allowedHosts": [], "deniedHosts": ["api.anthropic.com"] }).as_object(),
+                &model
+            ),
+            Egress::None
+        );
+        // No policy: open, as before.
+        assert_eq!(egress(None, &model), Egress::Proxy(Policy::default()));
     }
 
     #[test]
     fn policies() {
-        assert_eq!(egress(None), Egress::Proxy(Policy::default()));
+        assert_eq!(egress(None, &[]), Egress::Proxy(Policy::default()));
         assert_eq!(eg(json!({})), Egress::None);
         assert_eq!(eg(json!({ "x-note": 1 })), Egress::None);
         assert_eq!(eg(json!({ "allowedHosts": [] })), Egress::None);

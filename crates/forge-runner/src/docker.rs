@@ -70,7 +70,7 @@ pub fn registry(image: &str) -> String {
 }
 
 /// A container name for a session attempt.
-fn container_name(session: &str, attempt: i64) -> String {
+pub(crate) fn container_name(session: &str, attempt: i64) -> String {
     let clean: String = session
         .chars()
         .map(|c| {
@@ -107,6 +107,11 @@ pub fn unsupported(spec: &Map<String, Value>) -> Option<String> {
 }
 
 impl Docker {
+    /// The docker command this provider runs.
+    pub fn cli(&self) -> &str {
+        &self.cli
+    }
+
     pub async fn start(args: &RunnerArgs) -> anyhow::Result<Docker> {
         let cli = args.docker.clone();
         docker(&cli, &["version", "--format", "{{.Server.Version}}"])
@@ -303,7 +308,7 @@ impl Docker {
             return Outcome::failed(125, format!("could not pull {image}: {e:#}"));
         }
         let name = container_name(&s.session_id, s.attempt);
-        let egress = crate::proxy::egress(s.packet.network_policy.as_ref());
+        let egress = crate::proxy::egress(s.packet.network_policy.as_ref(), &s.packet.model_hosts);
         let placement = self.placement(image, &name, &egress).await;
         let (uid, gid) = owner(ws);
         let out = self

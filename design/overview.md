@@ -34,9 +34,9 @@ Every route requires a credential except `GET /openapi.json`, `GET /docs`, and `
 
 | Credential | Held by | Allows |
 | --- | --- | --- |
-| Admin token | CLI, console | Every operation except runner and webhook routes, including `putFactory`, `deleteFactory`, `createRunnerToken`, and making operator tokens. |
+| Admin token | CLI, console | Every operation except runner and webhook routes, including `putFactory`, `deleteFactory`, `createRunnerToken`, `listRunnerTokens`, `revokeRunnerToken`, and making operator tokens. |
 | Operator token | CLI, console | Every operator operation, on the factories it is bound to. Any other factory's paths return 404. |
-| Runner token | `forge-runner`, `forge agent`, `forge-k8s` | `registerRunner`, `claimSession`, `heartbeatSession`, `appendSessionLog`, `submitSessionResult`, and from phase 9 `listReadySessions` and `getRunnerEndpoint`, limited to the runner endpoints (factory and name) the token is bound to. |
+| Runner token | `forge-runner`, `forge agent`, `forge-k8s` | `registerRunner`, `claimSession`, `heartbeatSession`, `appendSessionLog`, `submitSessionResult`, from phase 8 `renewCloudIdentity`, and from phase 9 `listReadySessions` and `getRunnerEndpoint`, limited to the runner endpoints (factory and name) the token is bound to. |
 | Service credential | Scheduler, scorer client inside `forge serve` | `createRun`, `scoreRun`, each for the factory named in the call. |
 
 Tokens are bearer tokens. The server stores a hash and the environment-variable name, never the value. `forge serve` prints a one-time admin token on first start, and, when `FORGE_FACTORY` is set, a host runner token for `default`. Operator tokens come from `forge token create`. A token for one runner endpoint comes from `putRunnerEndpoint`. A token for shared endpoints in several factories comes from `createRunnerToken`. A runner reads its token from an environment variable or, from phase 9, from a file named by `--token-file` or `FORGE_RUNNER_TOKEN_FILE`.
@@ -80,6 +80,8 @@ Operator operations take the factory in the path, `/factories/{factory}/...`. Ru
 | `putExecutor` | `PUT /factories/{factory}/executors/{harness}` | 4 |
 | `putRunnerEndpoint` | `PUT /factories/{factory}/runner-endpoints/{name}` | 3 |
 | `createRunnerToken` | `POST /runner-tokens` | 4b |
+| `listRunnerTokens` | `GET /runner-tokens` | 4b |
+| `revokeRunnerToken` | `DELETE /runner-tokens/{tokenId}` | 4b |
 | `listOperatorTokens` | `GET /operator-tokens` | 4b |
 | `createOperatorToken` | `POST /operator-tokens` | 4b |
 | `revokeOperatorToken` | `DELETE /operator-tokens/{tokenId}` | 4b |
@@ -91,6 +93,7 @@ Operator operations take the factory in the path, `/factories/{factory}/...`. Ru
 | `createBenchmarkTrial` | `POST /factories/{factory}/benchmarks/{suite}/trials` | 7 |
 | `listBenchmarkTrials` | `GET /factories/{factory}/benchmarks/{suite}/trials` | 7 |
 | `getOidcConfiguration` | `GET /factories/{factory}/oidc/.well-known/openid-configuration` | 8 |
+| `renewCloudIdentity` | `POST /sessions/{sessionId}/cloud-identity` | 8 |
 | `getOidcKeys` | `GET /factories/{factory}/oidc/jwks` | 8 |
 | `listReadySessions` | `GET /sessions/ready` | 9 |
 | `getRunnerEndpoint` | `GET /factories/{factory}/runner-endpoints/{name}` | 9 |
@@ -125,7 +128,7 @@ A run has one status: `running`, `gated`, `done`, `failed`, or `cancelled`. `can
 
 `createRun` validates the factory's tree, stores a snapshot of the parsed tree, and records the git commit and a content hash. The run reads only its snapshot. A later edit to the factory files does not change a run already in progress.
 
-Each run has a budget, set under `x-forge.budget` in `factory.yaml`: `maxStageVisits` (default 25), `maxAttemptsPerVisit` (default 3), and `maxWallClockMinutes` (default 240). A visit that fails `maxAttemptsPerVisit` times, or a run that passes a limit, moves the run to `failed` with the reason.
+Each run has a budget, set under `x-forge.budget` in `factory.yaml`: `maxStageVisits` (default 25), `maxAttemptsPerVisit` (default 3), and `maxWallClockMinutes` (default 240). A visit that fails `maxAttemptsPerVisit` times, or a run that passes a limit, moves the run to `failed` with the reason. Time a run spends `gated`, waiting for a person to answer a gate, does not count against `maxWallClockMinutes`.
 
 ## Factory rules that every phase keeps
 
@@ -133,7 +136,7 @@ Each run has a budget, set under `x-forge.budget` in `factory.yaml`: `maxStageVi
 - Identity for workers, automations, runners, and webhooks comes from the path. Scorer and benchmark display names come from the `name` field. Benchmark task slugs are the filename.
 - Symlinks are not followed. YAML duplicate keys are rejected. Mapping key order is preserved, because the spec orders stages and gates by key order. Markdown frontmatter is a mapping. The body is raw text.
 - Exactly one worker has `workerRole: foreman`. `spawnableBy` is absent when a blueprint is present.
-- `workerDefaults` declares exactly one of `model` or `harness`. Omitted nullable fields inherit. A declared `secrets` list or `mcpServers` map replaces the parent. An automation's `requiredRepos` are added to the worker's list.
+- `workerDefaults` declares exactly one of `model` or `harness`. Omitted nullable fields inherit. A declared `secrets` list or `mcpServers` map replaces the parent. An automation's `requiredRepos` are added to the worker's list. An automation's or benchmark configuration's plain `model` swaps only the model of the worker's resolved agent, so a harness keeps its type, reasoning level and auth; a worker's own `model` still replaces an inherited harness.
 - Secret values never appear in factory files, SQLite, packets, or stored logs. The files and the `executors` rows store names.
 - The scope's worker judges `when` sentences, as spec §5.3 says. The server accepts `next` only when that stage is an outgoing edge of the scope.
 - A person answers gates and merges pull requests. Handoff records the pull request URL.

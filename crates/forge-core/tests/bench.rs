@@ -159,6 +159,11 @@ impl Forge {
     }
 
     async fn step(&self, kind: &str, stage: &str, result: Value) -> Value {
+        self.step_with(kind, stage, json!({ "result": result })).await
+    }
+
+    /// Claims the next session, checks it is `kind` on `stage`, and submits `extra` with it.
+    async fn step_with(&self, kind: &str, stage: &str, extra: Value) -> Value {
         let s = self
             .claim()
             .await
@@ -169,11 +174,13 @@ impl Forge {
             "{:#}",
             s["packet"]
         );
+        let mut req = json!({ "leaseId": s["leaseId"], "exitCode": 0 });
+        req.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         let (status, a) = post_as(
             &self.app,
             RUNNER_TOKEN,
             &format!("/sessions/{}/result", s["sessionId"].as_str().unwrap()),
-            json!({ "leaseId": s["leaseId"], "exitCode": 0, "result": result }),
+            req,
         )
         .await;
         assert_eq!(status, 200, "{a:#}");
@@ -184,12 +191,19 @@ impl Forge {
     /// Runs the implementer's solo visit of a trial, then its correctness judge.
     async fn finish(&self, label: &str) -> (Value, Value) {
         let work = self
-            .step("stage", "implementer", json!({ "outputs": "The diff adds --dry-run." }))
+            .step_with(
+                "stage",
+                "implementer",
+                json!({ "result": { "outputs": "The diff adds --dry-run." }, "diff": DIFF }),
+            )
             .await;
         let judge = self.step("scorer", "", json!({ "label": label })).await;
         (work, judge)
     }
 }
+
+/// What the implementer's runner sends as its committed changes.
+const DIFF: &str = "# acme/widgets\ndiff --git a/src/cli.rs b/src/cli.rs\n+    dry_run: bool,\n";
 
 async fn post_as(app: &Router, token: &str, uri: &str, body: Value) -> (u16, Value) {
     let req = request("POST", uri)
@@ -240,6 +254,9 @@ async fn two_configurations_of_one_task_are_two_judged_runs_from_the_same_commit
     );
     assert_eq!(judge["packet"]["scorer"], "forge:correctness");
     assert_eq!(judge["packet"]["model"], "sonnet");
+    let changes = &judge["packet"]["materials"]["repositoryChanges"];
+    assert_eq!(changes[0]["diff"], DIFF, "{changes:#}");
+    assert_eq!(changes.as_array().unwrap().len(), 1);
     assert!(
         judge["packet"]["instructions"]["rubric"]
             .as_str()
@@ -376,6 +393,28 @@ async fn a_task_scope_suite_runs_on_a_factory_without_a_blueprint() {
     .await;
     assert_eq!(status, 201, "{run:#}");
     f.step("stage", "foreman", json!({ "outputs": "Tidied." })).await;
+}
+
+#[tokio::test]
+async fn a_plain_model_in_a_configuration_keeps_the_workers_harness() {
+    let f = Forge::with(|d| {
+        example_on_host(d);
+        edit(
+            &d.join("benchmarks/implementation-bench/suite.yaml"),
+            "        harness:\n          type: claude-code\n          model: opus\n",
+            "        model: opus\n",
+        );
+    })
+    .await;
+    f.start("opus").await;
+    let (work, _) = f.finish("pass").await;
+    let p = &work["packet"];
+    assert_eq!(p["executor"], "claude-code", "{p:#}");
+    assert_eq!(p["harness"]["model"], "opus", "{p:#}");
+    assert!(
+        p["secrets"].as_array().unwrap().contains(&json!("ANTHROPIC_API_KEY")),
+        "{p:#}"
+    );
 }
 
 #[tokio::test]

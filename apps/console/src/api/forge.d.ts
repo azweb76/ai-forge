@@ -58,7 +58,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List shared runner tokens.
+         * @description Each active shared token's id, provider, endpoints and creation time; never the token.
+         *     Endpoint tokens are not listed: `putRunnerEndpoint` replaces those. Phase 4b.
+         */
+        get: operations["listRunnerTokens"];
         put?: never;
         /**
          * Issue a runner token for shared endpoints in several factories.
@@ -68,6 +73,27 @@ export interface paths {
          */
         post: operations["createRunnerToken"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runner-tokens/{tokenId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke a shared runner token.
+         * @description Revokes the shared token at once: its next request gets 401, and the sessions it holds
+         *     lose their lease when it expires. Give at least the first 8 characters of its id. Phase 4b.
+         */
+        delete: operations["revokeRunnerToken"];
         options?: never;
         head?: never;
         patch?: never;
@@ -381,6 +407,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{sessionId}/cloud-identity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sign fresh cloud tokens for a session that holds its lease.
+         * @description Signs a new `cloudIdentity` for a session whose packet names `cloud`, as `claimSession`
+         *     did, so the runner can renew the agent's cloud credentials before they expire. Only the
+         *     runner that holds the current lease gets one; a stale, unknown or revoked lease gets 409,
+         *     and so does a session with no cloud providers. Nothing is stored.
+         */
+        post: operations["renewCloudIdentity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{sessionId}/log": {
         parameters: {
             query?: never;
@@ -462,11 +511,13 @@ export interface paths {
         };
         get?: never;
         /**
-         * Configure a runner endpoint and issue its token.
-         * @description Binds the runner name to a provider and issues a new runner token for it, which replaces
-         *     the name's old token. The token is shown once. A runner with this token can register for
-         *     this name only, so it can claim only sessions whose runner is this name. The `host`
-         *     endpoint keeps the `host` provider.
+         * Configure a runner endpoint, and issue its token when asked or when it has none.
+         * @description Binds the runner name to a provider. A new endpoint, one whose token was revoked, or a
+         *     request with `rotateToken` gets a new runner token, which replaces the name's old token
+         *     and is shown once. Otherwise the endpoint keeps its token, so changing the provider,
+         *     `shared` or `tokenEnv` does not stop a running machine. A runner with the endpoint's token
+         *     can register for this name only, so it can claim only sessions whose runner is this name.
+         *     The `host` endpoint keeps the `host` provider.
          */
         put: operations["putRunnerEndpoint"];
         post?: never;
@@ -1050,6 +1101,11 @@ export interface components {
             updatedAt: string;
             /** Format: date-time */
             finishedAt?: string;
+            /**
+             * @description Why the scorers of a run started before its snapshot kept them cannot be read now,
+             *     such as the factory no longer validating. Cleared once scoring goes ahead.
+             */
+            scoringBlocked?: string;
         };
         /** @description The benchmark trial that started the run. */
         RunTrial: {
@@ -1324,6 +1380,11 @@ export interface components {
             artifacts: components["schemas"]["Artifact"][];
             /** @description The edge the routing decision followed. */
             next?: string;
+            /**
+             * Format: int64
+             * @description The size of the repository diff the visit's session committed, when its runner sent one.
+             */
+            diffBytes?: number;
             gates: components["schemas"]["GateRecord"][];
             /** @description Scores of this visit, oldest first. */
             scores: components["schemas"]["ScoreView"][];
@@ -1455,6 +1516,11 @@ export interface components {
             updatedAt: string;
             /** Format: date-time */
             finishedAt?: string;
+            /**
+             * @description Why the scorers of a run started before its snapshot kept them cannot be read now,
+             *     such as the factory no longer validating. Cleared once scoring goes ahead.
+             */
+            scoringBlocked?: string;
             snapshot: components["schemas"]["Snapshot"];
             budget: components["schemas"]["Budget"];
             repositories: components["schemas"]["PreparedRepository"][];
@@ -1549,8 +1615,21 @@ export interface components {
              *     last attempt, as stored (redacted), at most 100 KB.
              */
             log?: string;
+            /**
+             * @description For a scorer session, the repository changes its runner sent: the scored visit's, or
+             *     for a task scorer each visit's, oldest first, keeping the newest that fit in 64 KiB.
+             */
+            repositoryChanges?: components["schemas"]["RepositoryChange"][];
             gateAnswers: components["schemas"]["GateAnswer"][];
             delivery?: components["schemas"]["DeliveryMaterials"];
+        };
+        RepositoryChange: {
+            /** Format: int64 */
+            visit: number;
+            stage: string;
+            worker: string;
+            /** @description The visit's `git diff` text, at most 64 KiB. */
+            diff: string;
         };
         /** @description The event that started the run. Untrusted. */
         DeliveryMaterials: {
@@ -1606,6 +1685,13 @@ export interface components {
             networkPolicy?: {
                 [key: string]: unknown;
             } | null;
+            /**
+             * @description The hosts the session's harness calls for its model: `x-forge.modelHosts.<executor>` in
+             *     `factory.yaml`, else the hosts Forge knows for that harness type. They are platform
+             *     egress, so a `networkPolicy` that allows no other host, `{}` included, still allows
+             *     them; only `deniedHosts` refuses them. Absent when none is known.
+             */
+            modelHosts?: string[];
             /**
              * @description The factory's `cloudProviders` (phase 8): project numbers, pool and provider ids,
              *     service accounts and role ARNs, never keys. Absent when the factory has none and for a
@@ -1827,6 +1913,12 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        RenewCloudIdentityRequest: {
+            leaseId: string;
+        };
+        RenewCloudIdentityResponse: {
+            cloudIdentity: components["schemas"]["CloudIdentity"];
+        };
         Lease: {
             leaseId: string;
             /** Format: date-time */
@@ -1845,9 +1937,15 @@ export interface components {
             shared: boolean;
             /**
              * @description The variable the runner reads its token from: capital letters, digits and `_`, not
-             *     starting with a digit. Defaults to `FORGE_RUNNER_TOKEN`.
+             *     starting with a digit. Kept when left out; a new endpoint defaults to
+             *     `FORGE_RUNNER_TOKEN`.
              */
             tokenEnv?: string;
+            /**
+             * @description Issue a new token for the endpoint, which stops the old one.
+             * @default false
+             */
+            rotateToken: boolean;
         };
         RunnerEndpointToken: {
             factory: string;
@@ -1855,8 +1953,10 @@ export interface components {
             shared: boolean;
             provider: string;
             tokenEnv: string;
-            /** @description The new runner token. It is not stored and is shown only here. */
-            token: string;
+            /** @description Whether a new token was issued. When false the endpoint kept its token. */
+            tokenRotated: boolean;
+            /** @description The new runner token, when one was issued. It is not stored and is shown only here. */
+            token?: string;
             /** Format: date-time */
             createdAt: string;
             /** @description Whether the factory has `runners/<name>.yaml` (always true for `host`). */
@@ -1915,7 +2015,7 @@ export interface components {
             artifacts?: components["schemas"]["Artifact"][];
             /** @description Gates with a `when` to open. Read from inline and routing sessions. */
             openGates?: string[];
-            /** @description The chosen edge, for inline and routing sessions. An outgoing edge, or `end`. */
+            /** @description The chosen edge, for inline and routing sessions. It must be an outgoing edge of the stage; `end` only where the stage declares an edge to it. */
             next?: string;
             /** @description The pull request URL, recorded on the run. */
             pullRequest?: string;
@@ -1930,6 +2030,12 @@ export interface components {
             /** @description The runner's reason, when it could not run the session. */
             error?: string;
             result?: components["schemas"]["SessionResult"];
+            /**
+             * @description For a stage session, what the session committed in its repositories, as `git diff`
+             *     text from the commit each repository started on to its `HEAD`. The runner sends at most
+             *     64 KiB; the server keeps at most 64 KiB and redacts the session's secrets.
+             */
+            diff?: string;
         };
         ResultAccepted: {
             sessionId: string;
@@ -2004,7 +2110,23 @@ export interface components {
             /** @description The variable the runner reads its token from. Defaults to `FORGE_RUNNER_TOKEN`. */
             tokenEnv?: string;
         };
+        RunnerTokenView: {
+            /** @description The first 12 hex digits of the token's hash. */
+            id: string;
+            provider: string;
+            tokenEnv: string;
+            endpoints: components["schemas"]["EndpointRef"][];
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            revokedAt?: string;
+        };
+        RunnerTokenList: {
+            tokens: components["schemas"]["RunnerTokenView"][];
+        };
         RunnerTokenCreated: {
+            /** @description The first 12 hex digits of the token's hash, for `revokeRunnerToken`. */
+            id: string;
             endpoints: components["schemas"]["EndpointRef"][];
             provider: string;
             tokenEnv: string;
@@ -2261,6 +2383,30 @@ export interface operations {
             500: components["responses"]["InternalError"];
         };
     };
+    listRunnerTokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tokens. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerTokenList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
     createRunnerToken: {
         parameters: {
             query?: never;
@@ -2289,6 +2435,35 @@ export interface operations {
             415: components["responses"]["UnsupportedMediaType"];
             421: components["responses"]["MisdirectedRequest"];
             422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    revokeRunnerToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The token's id from `listRunnerTokens` or `createRunnerToken`. */
+                tokenId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The revoked token. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerTokenView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
     };
@@ -2826,6 +3001,39 @@ export interface operations {
             500: components["responses"]["InternalError"];
         };
     };
+    renewCloudIdentity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenewCloudIdentityRequest"];
+            };
+        };
+        responses: {
+            /** @description Fresh tokens, one per provider. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RenewCloudIdentityResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
     getSessionLog: {
         parameters: {
             query?: {
@@ -2978,7 +3186,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The endpoint and its new token. The answer is not cached. */
+            /** @description The endpoint, and its new token when one was issued. The answer is not cached. */
             200: {
                 headers: {
                     [name: string]: unknown;

@@ -525,6 +525,116 @@ pub async fn until_lost(mut rx: watch::Receiver<bool>) {
     }
 }
 
+/// Aborts its task when dropped.
+struct Aborting(tokio::task::JoinHandle<()>);
+
+impl Drop for Aborting {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Where renewed credentials go: the host workspace's secrets directory, or the container's
+/// tmpfs.
+enum SecretSink {
+    Host(PathBuf),
+    Docker { cli: String, container: String },
+}
+
+impl SecretSink {
+    async fn write(&self, name: &str, value: &str) -> anyhow::Result<()> {
+        match self {
+            SecretSink::Host(dir) => {
+                // Write beside it, then rename, so a reader never sees half a file.
+                let tmp = dir.join(format!(".{name}.new"));
+                std::fs::write(&tmp, value)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+                }
+                std::fs::rename(&tmp, dir.join(name))?;
+            }
+            SecretSink::Docker { cli, container } => {
+                // Overwrite in place: the file keeps its owner and mode.
+                let mut child = tokio::process::Command::new(cli)
+                    .args(["exec", "-i", "-u", "0", container, "sh", "-c", "cat > \"$0\""])
+                    .arg(format!("{}/{name}", crate::docker::SECRETS))
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    stdin.write_all(value.as_bytes()).await?;
+                }
+                if !child.wait().await?.success() {
+                    bail!("could not write {name} in the container");
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Renews a session's cloud credentials before they expire.
+struct Renew {
+    client: client::Client,
+    http: reqwest::Client,
+    endpoints: crate::cloud::Endpoints,
+    session: String,
+    lease: String,
+    sink: SecretSink,
+    redact: Redact,
+}
+
+impl Renew {
+    async fn run(self, log: mpsc::Sender<String>) {
+        let every = crate::cloud::refresh_every();
+        let mut wait = every;
+        loop {
+            tokio::time::sleep(wait).await;
+            match self.once().await {
+                Ok(()) => {
+                    let _ = log.send("forge runner: renewed the cloud credentials".into()).await;
+                    wait = every;
+                }
+                Err(e) => {
+                    let _ = log
+                        .send(format!("forge runner: could not renew the cloud credentials: {e:#}"))
+                        .await;
+                    wait = every.min(Duration::from_secs(60));
+                }
+            }
+        }
+    }
+
+    async fn once(&self) -> anyhow::Result<()> {
+        let req: types::RenewCloudIdentityRequest = serde_json::from_value(json!({ "leaseId": self.lease }))?;
+        let id = self
+            .client
+            .renew_cloud_identity(&self.session, &req)
+            .await
+            .map_err(|e| anyhow::anyhow!("renewCloudIdentity: {e}"))?
+            .into_inner()
+            .cloud_identity;
+        let creds = crate::cloud::exchange(&self.http, &self.endpoints, &self.session, &id).await?;
+        {
+            let mut r = self.redact.lock().unwrap_or_else(|e| e.into_inner());
+            for (name, value) in &creds {
+                if name != crate::cloud::AWS_CONFIG {
+                    r.push((name.clone(), value.clone()));
+                }
+            }
+        }
+        for (name, value) in &creds {
+            if name != crate::cloud::AWS_CONFIG {
+                self.sink.write(name, value).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The session log: lines are batched into chunks and appended in order.
 pub struct Log {
     tx: Option<mpsc::Sender<String>>,
@@ -538,7 +648,7 @@ impl Log {
         client: &client::Client,
         s: &types::ClaimedSession,
         lost: watch::Receiver<bool>,
-        redact: Vec<(String, String)>,
+        redact: Redact,
     ) -> Log {
         let (tx, mut rx) = mpsc::channel::<String>(256);
         let (client, sid, lease_id) = (client.clone(), s.session_id.clone(), s.lease_id.clone());
@@ -567,7 +677,11 @@ impl Log {
                     while !buf.is_char_boundary(end) {
                         end -= 1;
                     }
-                    let chunk: String = redacted(buf.drain(..end).collect(), &redact);
+                    let raw: String = buf.drain(..end).collect();
+                    let chunk = {
+                        let r = redact.lock().unwrap_or_else(|e| e.into_inner());
+                        redacted(raw, &r)
+                    };
                     let req = json!({ "leaseId": lease_id, "seq": seq, "chunk": chunk });
                     let Ok(req) = serde_json::from_value::<types::LogChunkRequest>(req) else {
                         break;
@@ -601,11 +715,19 @@ impl Log {
     }
 }
 
+/// Values the runner made itself, such as cloud credentials, that the log and the result must not
+/// show. Renewed credentials join it while the session runs.
+pub type Redact = Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
 /// Replaces each value in `redact` with `[secret:NAME]`.
 pub fn redacted(mut text: String, redact: &[(String, String)]) -> String {
     for (name, value) in redact {
-        // The whole value, and each `key = value` line's value, as in a credentials file.
-        let parts = value.lines().filter_map(|l| l.split_once('=').map(|(_, v)| v.trim()));
+        // The whole value, and each line's value: `key = value` as in a credentials file, or
+        // `"Key": "value",` as in credential_process JSON.
+        let parts = value.lines().filter_map(|l| {
+            let (_, v) = l.split_once('=').or_else(|| l.split_once(':'))?;
+            Some(v.trim().trim_end_matches(',').trim_matches('"'))
+        });
         for part in std::iter::once(value.trim()).chain(parts) {
             if part.len() >= 8 && text.contains(part) {
                 text = text.replace(part, &format!("[secret:{name}]"));
@@ -751,7 +873,30 @@ impl Ctx {
                 Err(e) => early = Some(format!("provider error: could not get cloud credentials: {e:#}")),
             }
         }
+        let had_cloud = !redact.is_empty();
+        let redact: Redact = Arc::new(std::sync::Mutex::new(redact));
         let log = Log::start(&self.client, &s, lease.lost.clone(), redact.clone());
+        // Renew the cloud credentials while the session runs.
+        let _refresh = (early.is_none() && had_cloud).then(|| {
+            let sink = match &self.docker {
+                Some(d) => SecretSink::Docker {
+                    cli: d.cli().to_string(),
+                    container: crate::docker::container_name(&s.session_id, s.attempt),
+                },
+                None => SecretSink::Host(ws.join(".forge/secrets")),
+            };
+            let renew = Renew {
+                client: self.client.clone(),
+                http: self.http.clone(),
+                endpoints: self.cloud.clone(),
+                session: s.session_id.clone(),
+                lease: s.lease_id.clone(),
+                sink,
+                redact: redact.clone(),
+            };
+            Aborting(tokio::spawn(renew.run(log.sender())))
+        });
+        let mut starts = Vec::new();
         let outcome = match early {
             Some(why) => {
                 eprintln!("{program}: {why}");
@@ -760,19 +905,30 @@ impl Ctx {
             }
             None => match self.prepare(&s, &ws, &lease).await {
                 Err(e) => Outcome::failed(127, format!("{e:#}")),
-                Ok(()) if lease.is_lost() => Outcome::lost(),
-                Ok(()) => match &self.docker {
-                    None => crate::host::execute(self, &s, &ws, &lease, &log).await,
-                    Some(d) => d.execute(self, &s, &ws, &lease, &log).await,
-                },
+                Ok(_) if lease.is_lost() => Outcome::lost(),
+                Ok(st) => {
+                    starts = st;
+                    match &self.docker {
+                        None => crate::host::execute(self, &s, &ws, &lease, &log).await,
+                        Some(d) => d.execute(self, &s, &ws, &lease, &log).await,
+                    }
+                }
             },
         };
+        drop(_refresh);
         log.finish().await;
         let lost = outcome.lost || lease.is_lost();
         let result = if lost {
             None
         } else {
-            Some(self.submit(&s, &ws, outcome, &redact).await)
+            let r = redact.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            // A stage session's commits go with its result, for the judges.
+            let diff = if kind(&s) == "stage" && outcome.exit_code == 0 {
+                crate::diff::committed(&starts).await
+            } else {
+                None
+            };
+            Some(self.submit(&s, &ws, outcome, diff, &r).await)
         };
         drop(lease);
         if !self.keep {
@@ -797,7 +953,13 @@ impl Ctx {
 
     /// The workspace on this machine: the repositories, the packet and the prompt. The host
     /// provider also writes the secrets here; the docker provider puts them on a tmpfs.
-    async fn prepare(&self, s: &types::ClaimedSession, ws: &Path, lease: &Lease) -> anyhow::Result<()> {
+    /// Returns each repository's starting commit.
+    async fn prepare(
+        &self,
+        s: &types::ClaimedSession,
+        ws: &Path,
+        lease: &Lease,
+    ) -> anyhow::Result<Vec<crate::diff::Start>> {
         let program = s.argv.first().context("the session has an empty argv")?;
         if !self.allowed.iter().any(|a| a == program) {
             bail!("`{program}` is not in {ALLOWED_ENV}; the runner did not start it");
@@ -810,6 +972,7 @@ impl Ctx {
         }
         let forge = ws.join(".forge");
         std::fs::create_dir_all(&forge)?;
+        let mut starts = Vec::new();
         for r in &s.repositories {
             let dest = inside(ws, &r.path)?;
             std::fs::create_dir_all(dest.parent().unwrap())?;
@@ -823,7 +986,7 @@ impl Ctx {
                 .output();
             let out = tokio::select! {
                 o = clone => o.context("run git")?,
-                _ = until_lost(lease.lost.clone()) => return Ok(()),
+                _ = until_lost(lease.lost.clone()) => return Ok(starts),
             };
             if !out.status.success() {
                 bail!(
@@ -852,7 +1015,7 @@ impl Ctx {
                     .output();
                 let out = tokio::select! {
                     o = checkout => o.context("run git")?,
-                    _ = until_lost(lease.lost.clone()) => return Ok(()),
+                    _ = until_lost(lease.lost.clone()) => return Ok(starts),
                 };
                 if !out.status.success() {
                     bail!(
@@ -863,11 +1026,18 @@ impl Ctx {
                     );
                 }
             }
+            if let Some(commit) = crate::diff::head(&dest).await {
+                starts.push(crate::diff::Start {
+                    dir: dest,
+                    label: format!("{}/{}", r.owner, r.name),
+                    commit,
+                });
+            }
         }
         std::fs::write(forge.join("packet.json"), serde_json::to_vec_pretty(&s.packet)?)?;
         std::fs::write(forge.join("prompt.md"), &s.prompt)?;
         let _ = std::fs::remove_file(forge.join("result.json"));
-        Ok(())
+        Ok(starts)
     }
 
     async fn submit(
@@ -875,9 +1045,13 @@ impl Ctx {
         s: &types::ClaimedSession,
         ws: &Path,
         o: Outcome,
+        diff: Option<String>,
         redact: &[(String, String)],
     ) -> anyhow::Result<types::ResultAccepted> {
         let mut req = json!({ "leaseId": s.lease_id, "exitCode": o.exit_code });
+        if let Some(d) = diff {
+            req["diff"] = Value::String(redacted(d, redact));
+        }
         let mut error = o.error.map(|e| redacted(e, redact));
         match std::fs::read(ws.join(".forge/result.json")) {
             Ok(bytes) => match serde_json::from_slice::<Value>(
@@ -943,6 +1117,20 @@ mod tests {
         assert_eq!(
             out,
             "key [secret:FORGE_AWS_CREDENTIALS] and [secret:FORGE_AWS_CREDENTIALS] in [default]"
+        );
+    }
+
+    #[test]
+    fn credential_process_json_is_redacted() {
+        let r = vec![(
+            "FORGE_AWS_CREDENTIALS".to_string(),
+            "{\n  \"Version\": 1,\n  \"AccessKeyId\": \"ASIAEXAMPLEKEY\",\n  \"SecretAccessKey\": \"s3cr3tv4lue\"\n}\n"
+                .to_string(),
+        )];
+        let out = redacted("ASIAEXAMPLEKEY s3cr3tv4lue Version".into(), &r);
+        assert_eq!(
+            out,
+            "[secret:FORGE_AWS_CREDENTIALS] [secret:FORGE_AWS_CREDENTIALS] Version"
         );
     }
 

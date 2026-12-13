@@ -111,8 +111,8 @@ impl Forge {
             "POST",
             RUNNER_TOKEN,
             "/runners/register",
-            json!({ "machine": "mac-mini", "names": ["host"], "provider": "host",
-                    "capabilities": { "os": "macos", "macVersion": "15.2", "computerUse": true } }),
+            json!({ "machine": "build-box", "names": ["host"], "provider": "host",
+                    "capabilities": { "os": "linux", "arch": "x86_64", "computerUse": true } }),
         )
         .await;
         assert_eq!(status, 200, "{reg:#}");
@@ -476,4 +476,21 @@ async fn each_factory_is_an_issuer_and_a_claim_carries_signed_cloud_tokens() {
         .get(&format!("/factories/default/runs/{}", run["id"].as_str().unwrap()))
         .await;
     assert!(!view.to_string().contains(id["aws"]["token"].as_str().unwrap()));
+
+    // The runner that holds the lease gets fresh tokens for the same subject; a stale lease does
+    // not.
+    let sid = s["sessionId"].as_str().unwrap();
+    let uri = format!("/sessions/{sid}/cloud-identity");
+    let (status, renewed) = call(&f.app, "POST", RUNNER_TOKEN, &uri, json!({ "leaseId": s["leaseId"] })).await;
+    assert_eq!(status, 200, "{renewed:#}");
+    assert_matches_schema("RenewCloudIdentityResponse", &renewed);
+    let again = verify(&jwks, renewed["cloudIdentity"]["aws"]["token"].as_str().unwrap());
+    assert_eq!(again["sub"], aws["sub"]);
+    assert_eq!(again["session"], aws["session"]);
+    assert_eq!(renewed["cloudIdentity"]["gcp"]["audience"], id["gcp"]["audience"]);
+    let (status, _) = call(&f.app, "POST", RUNNER_TOKEN, &uri, json!({ "leaseId": "lease_nope" })).await;
+    assert_eq!(status, 409);
+    // An operator token is not a runner.
+    let (status, _) = call(&f.app, "POST", TOKEN, &uri, json!({ "leaseId": s["leaseId"] })).await;
+    assert_ne!(status, 200);
 }

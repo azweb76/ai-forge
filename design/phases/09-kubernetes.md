@@ -103,7 +103,7 @@ Pods carry the session id, factory, and runner name as labels (`forge.dev/factor
 - A runner token also allows `listReadySessions` and `getRunnerEndpoint` for the endpoints it is bound to.
 - Session secrets come from the claim response and are written only to `/forge/inbox`, so they never reach etcd. They are gone when the pod is deleted.
 - `forge-k8s` has a namespace-scoped Role: pods create, delete, get, list, watch, and `leases` for leader election.
-- Rotation: create a new token with `putRunnerEndpoint`, update the Secret, and wait for the file to change in the mounts. No restart.
+- Rotation: create a new token with `putRunnerEndpoint` and `rotateToken`, update the Secret, and wait for the file to change in the mounts. No restart. Edits without `rotateToken`, such as `maxPods`, keep the token.
 
 ## Network
 

@@ -44,6 +44,8 @@ Operator operations take the factory in the path. Runner operations do not move,
 | `putExecutor` | `PUT /factories/{factory}/executors/{harness}` | Operator |
 | `putRunnerEndpoint` | `PUT /factories/{factory}/runner-endpoints/{name}` | Operator |
 | `createRunnerToken` | `POST /runner-tokens` | Admin |
+| `listRunnerTokens` | `GET /runner-tokens` | Admin |
+| `revokeRunnerToken` | `DELETE /runner-tokens/{tokenId}` | Admin |
 | `listRunners` | `GET /runners?factory=` | Operator |
 | `getSessionLog` | `GET /sessions/{sessionId}/log` | Operator for the session's factory |
 | `registerRunner`, `claimSession`, `heartbeatSession`, `appendSessionLog`, `submitSessionResult` | unchanged | Runner |
@@ -89,7 +91,7 @@ One runner can serve several factories, but only where each factory opts in:
 
 - `putRunnerEndpoint` still makes a token that serves only that endpoint.
 - A factory's operator sets `shared: true` on an endpoint to accept runners that also serve other factories. The default is `false`.
-- An admin calls `createRunnerToken` with a list of endpoints, such as `payments/linux` and `docs/linux`. Every listed endpoint must be shared. Turning `shared` off removes that endpoint from every shared token.
+- An admin calls `createRunnerToken` with a list of endpoints, such as `payments/linux` and `docs/linux`. Every listed endpoint must be shared. Turning `shared` off removes that endpoint from every shared token. `listRunnerTokens` shows each active shared token by id (the first 12 hex digits of its hash), with its provider and endpoints, and `revokeRunnerToken` revokes one at once (`forge runner tokens`, `forge runner revoke <id>`).
 - `registerRunner` and `listRunners` report the `(factory, name)` pairs a machine serves. The runner keeps a session's secrets only for that session.
 - CLI: `forge runner token linux --factory payments`, and `forge runner token --shared payments/linux docs/linux` with the admin token.
 

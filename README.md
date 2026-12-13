@@ -117,6 +117,7 @@ A registry credential for a private image is `user:password` in the runner's env
 | `FORGE_API` | `http://` plus `FORGE_LISTEN` | The URL clients use. The server answers only this `Host`, plus the loopback names when it is unset. |
 | `FORGE_DB` | `./forge.sqlite` | The runtime database. One `forge serve` holds it at a time. |
 | `FORGE_TLS_CERT`, `FORGE_TLS_KEY` | unset | PEM files. Set both to serve HTTPS. |
+| `FORGE_INGRESS_HOSTS` | unset | Server: more `Host` names, comma-separated `host[:port]`, that only the two intake `POST` routes answer, for a webhook sender that reaches the server through a tunnel or an ingress. Every other route refuses them (421). |
 | `FORGE_EXECUTORS` | unset | Server: harness type to argv, as JSON. Seeds executor rows an operator has not set. |
 | `FORGE_CONSOLE_DIR` | unset | Server: serve the console from this directory (a `next build` export) instead of the embedded one. |
 | `FORGE_CONSOLE_EMBED` | unset | Build time: the console export to embed in `forge`. Without it, `/console/` answers 503 with how to build it. |

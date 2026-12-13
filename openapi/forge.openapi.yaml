@@ -140,6 +140,27 @@ paths:
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "500": { $ref: "#/components/responses/InternalError" }
   /runner-tokens:
+    get:
+      operationId: listRunnerTokens
+      x-forge-phase: 4
+      tags: [runners]
+      summary: List shared runner tokens.
+      description: |
+        Each active shared token's id, provider, endpoints and creation time; never the token.
+        Endpoint tokens are not listed: `putRunnerEndpoint` replaces those. Phase 4b.
+      security:
+        - adminToken: []
+      responses:
+        "200":
+          description: The tokens.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunnerTokenList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
     post:
       operationId: createRunnerToken
       x-forge-phase: 4
@@ -170,6 +191,38 @@ paths:
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "422": { $ref: "#/components/responses/Unprocessable" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /runner-tokens/{tokenId}:
+    delete:
+      operationId: revokeRunnerToken
+      x-forge-phase: 4
+      tags: [runners]
+      summary: Revoke a shared runner token.
+      description: |
+        Revokes the shared token at once: its next request gets 401, and the sessions it holds
+        lose their lease when it expires. Give at least the first 8 characters of its id. Phase 4b.
+      security:
+        - adminToken: []
+      parameters:
+        - name: tokenId
+          in: path
+          required: true
+          description: The token's id from `listRunnerTokens` or `createRunnerToken`.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: The revoked token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunnerTokenView"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "500": { $ref: "#/components/responses/InternalError" }
   /operator-tokens:
     get:
@@ -702,6 +755,41 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "500": { $ref: "#/components/responses/InternalError" }
+  /sessions/{sessionId}/cloud-identity:
+    post:
+      operationId: renewCloudIdentity
+      x-forge-phase: 8
+      tags: [runners]
+      summary: Sign fresh cloud tokens for a session that holds its lease.
+      description: |
+        Signs a new `cloudIdentity` for a session whose packet names `cloud`, as `claimSession`
+        did, so the runner can renew the agent's cloud credentials before they expire. Only the
+        runner that holds the current lease gets one; a stale, unknown or revoked lease gets 409,
+        and so does a session with no cloud providers. Nothing is stored.
+      security:
+        - runnerToken: []
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RenewCloudIdentityRequest"
+      responses:
+        "200":
+          description: Fresh tokens, one per provider.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RenewCloudIdentityResponse"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /sessions/{sessionId}/log:
     post:
       operationId: appendSessionLog
@@ -844,12 +932,14 @@ paths:
       operationId: putRunnerEndpoint
       x-forge-phase: 3
       tags: [runners]
-      summary: Configure a runner endpoint and issue its token.
+      summary: Configure a runner endpoint, and issue its token when asked or when it has none.
       description: |
-        Binds the runner name to a provider and issues a new runner token for it, which replaces
-        the name's old token. The token is shown once. A runner with this token can register for
-        this name only, so it can claim only sessions whose runner is this name. The `host`
-        endpoint keeps the `host` provider.
+        Binds the runner name to a provider. A new endpoint, one whose token was revoked, or a
+        request with `rotateToken` gets a new runner token, which replaces the name's old token
+        and is shown once. Otherwise the endpoint keeps its token, so changing the provider,
+        `shared` or `tokenEnv` does not stop a running machine. A runner with the endpoint's token
+        can register for this name only, so it can claim only sessions whose runner is this name.
+        The `host` endpoint keeps the `host` provider.
       parameters:
         - $ref: "#/components/parameters/FactoryId"
         - name: name
@@ -870,7 +960,7 @@ paths:
               $ref: "#/components/schemas/RunnerEndpointRequest"
       responses:
         "200":
-          description: The endpoint and its new token. The answer is not cached.
+          description: The endpoint, and its new token when one was issued. The answer is not cached.
           content:
             application/json:
               schema:
@@ -1968,6 +2058,11 @@ components:
         finishedAt:
           type: string
           format: date-time
+        scoringBlocked:
+          type: string
+          description: |
+            Why the scorers of a run started before its snapshot kept them cannot be read now,
+            such as the factory no longer validating. Cleared once scoring goes ahead.
     RunTrial:
       type: object
       required: [id, suite, task, configuration]
@@ -2429,6 +2524,10 @@ components:
         next:
           type: string
           description: The edge the routing decision followed.
+        diffBytes:
+          type: integer
+          format: int64
+          description: The size of the repository diff the visit's session committed, when its runner sent one.
         gates:
           type: array
           items:
@@ -2641,6 +2740,11 @@ components:
         finishedAt:
           type: string
           format: date-time
+        scoringBlocked:
+          type: string
+          description: |
+            Why the scorers of a run started before its snapshot kept them cannot be read now,
+            such as the factory no longer validating. Cleared once scoring goes ahead.
         snapshot:
           $ref: "#/components/schemas/Snapshot"
         budget:
@@ -2822,12 +2926,33 @@ components:
           description: |
             For a scorer session on a visit, the end of that visit's stage session log from its
             last attempt, as stored (redacted), at most 100 KB.
+        repositoryChanges:
+          type: array
+          description: |
+            For a scorer session, the repository changes its runner sent: the scored visit's, or
+            for a task scorer each visit's, oldest first, keeping the newest that fit in 64 KiB.
+          items:
+            $ref: "#/components/schemas/RepositoryChange"
         gateAnswers:
           type: array
           items:
             $ref: "#/components/schemas/GateAnswer"
         delivery:
           $ref: "#/components/schemas/DeliveryMaterials"
+    RepositoryChange:
+      type: object
+      required: [visit, stage, worker, diff]
+      properties:
+        visit:
+          type: integer
+          format: int64
+        stage:
+          type: string
+        worker:
+          type: string
+        diff:
+          type: string
+          description: The visit's `git diff` text, at most 64 KiB.
     DeliveryMaterials:
       type: object
       required: [provider, event, body, matched]
@@ -2927,6 +3052,15 @@ components:
           description: |
             The resolved egress policy. Absent when none applies, and egress is open. `{}` denies
             all egress that is not the platform's own.
+        modelHosts:
+          type: array
+          items:
+            type: string
+          description: |
+            The hosts the session's harness calls for its model: `x-forge.modelHosts.<executor>` in
+            `factory.yaml`, else the hosts Forge knows for that harness type. They are platform
+            egress, so a `networkPolicy` that allows no other host, `{}` included, still allows
+            them; only `deniedHosts` refuses them. Absent when none is known.
         cloud:
           type: object
           additionalProperties: true
@@ -3321,6 +3455,20 @@ components:
           type: object
           additionalProperties: true
           description: Where the session runs, at most 4096 bytes as JSON. Replaces the earlier value.
+    RenewCloudIdentityRequest:
+      type: object
+      required: [leaseId]
+      additionalProperties: false
+      properties:
+        leaseId:
+          type: string
+          minLength: 1
+    RenewCloudIdentityResponse:
+      type: object
+      required: [cloudIdentity]
+      properties:
+        cloudIdentity:
+          $ref: "#/components/schemas/CloudIdentity"
     Lease:
       type: object
       required: [leaseId, leaseExpiresAt, status]
@@ -3353,10 +3501,15 @@ components:
           maxLength: 128
           description: |
             The variable the runner reads its token from: capital letters, digits and `_`, not
-            starting with a digit. Defaults to `FORGE_RUNNER_TOKEN`.
+            starting with a digit. Kept when left out; a new endpoint defaults to
+            `FORGE_RUNNER_TOKEN`.
+        rotateToken:
+          type: boolean
+          default: false
+          description: Issue a new token for the endpoint, which stops the old one.
     RunnerEndpointToken:
       type: object
-      required: [factory, name, provider, shared, tokenEnv, token, createdAt]
+      required: [factory, name, provider, shared, tokenEnv, tokenRotated, createdAt]
       properties:
         factory:
           type: string
@@ -3368,9 +3521,12 @@ components:
           type: string
         tokenEnv:
           type: string
+        tokenRotated:
+          type: boolean
+          description: Whether a new token was issued. When false the endpoint kept its token.
         token:
           type: string
-          description: The new runner token. It is not stored and is shown only here.
+          description: The new runner token, when one was issued. It is not stored and is shown only here.
         createdAt:
           type: string
           format: date-time
@@ -3466,7 +3622,7 @@ components:
             type: string
         next:
           type: string
-          description: The chosen edge, for inline and routing sessions. An outgoing edge, or `end`.
+          description: The chosen edge, for inline and routing sessions. It must be an outgoing edge of the stage; `end` only where the stage declares an edge to it.
         pullRequest:
           type: string
           description: The pull request URL, recorded on the run.
@@ -3492,6 +3648,12 @@ components:
           description: The runner's reason, when it could not run the session.
         result:
           $ref: "#/components/schemas/SessionResult"
+        diff:
+          type: string
+          description: |
+            For a stage session, what the session committed in its repositories, as `git diff`
+            text from the commit each repository started on to its `HEAD`. The runner sends at most
+            64 KiB; the server keeps at most 64 KiB and redacts the session's secrets.
     ResultAccepted:
       type: object
       required: [sessionId, outcome, runStatus]
@@ -3633,10 +3795,42 @@ components:
           minLength: 1
           maxLength: 128
           description: The variable the runner reads its token from. Defaults to `FORGE_RUNNER_TOKEN`.
+    RunnerTokenView:
+      type: object
+      required: [id, provider, tokenEnv, endpoints, createdAt]
+      properties:
+        id:
+          type: string
+          description: The first 12 hex digits of the token's hash.
+        provider:
+          type: string
+        tokenEnv:
+          type: string
+        endpoints:
+          type: array
+          items:
+            $ref: "#/components/schemas/EndpointRef"
+        createdAt:
+          type: string
+          format: date-time
+        revokedAt:
+          type: string
+          format: date-time
+    RunnerTokenList:
+      type: object
+      required: [tokens]
+      properties:
+        tokens:
+          type: array
+          items:
+            $ref: "#/components/schemas/RunnerTokenView"
     RunnerTokenCreated:
       type: object
-      required: [endpoints, provider, tokenEnv, token, createdAt]
+      required: [id, endpoints, provider, tokenEnv, token, createdAt]
       properties:
+        id:
+          type: string
+          description: The first 12 hex digits of the token's hash, for `revokeRunnerToken`.
         endpoints:
           type: array
           items:

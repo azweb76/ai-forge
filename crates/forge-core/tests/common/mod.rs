@@ -40,8 +40,13 @@ pub fn copy_tree(from: &Path, to: &Path) {
 /// State with `factory` as the factory `default`, on the default loopback config, with an
 /// in-memory database, [`TOKEN`] as its admin token and [`RUNNER_TOKEN`] bound to `default/host`.
 pub fn state_with(factory: &Path, opts: server::Options) -> Arc<AppState> {
-    forge_core::schemas::init();
     let config = Config::build(None, None, None, Some(factory.to_str().unwrap()), None, None).unwrap();
+    state_on(config, factory, opts)
+}
+
+/// As [`state_with`], on `config`.
+pub fn state_on(config: Config, factory: &Path, opts: server::Options) -> Arc<AppState> {
+    forge_core::schemas::init();
     let mut db = Db::open(Path::new(":memory:")).unwrap();
     server::bootstrap_default(&db, factory).unwrap();
     db.add_operator_token(&tokens::hash(TOKEN), tokens::OPERATOR_ENV)

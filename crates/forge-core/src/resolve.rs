@@ -14,6 +14,38 @@ use serde_json::{Map, Value};
 /// The executor row for the `model` shorthand.
 pub const DEFAULT_EXECUTOR: &str = "default";
 
+/// The model API hosts Forge knows for a harness type, used when `x-forge.modelHosts` in
+/// `factory.yaml` names none for it.
+const KNOWN_MODEL_HOSTS: &[(&str, &[&str])] = &[
+    ("claude-code", &["api.anthropic.com"]),
+    ("codex", &["api.openai.com"]),
+    ("gemini", &["generativelanguage.googleapis.com"]),
+];
+
+/// The hosts a session on `executor` must reach to call its model: `x-forge.modelHosts.<executor>`
+/// in `factory.yaml`, else the hosts Forge knows for that harness type. They are platform egress:
+/// a `networkPolicy` that allows no other host, `{}` included, still allows these, and only
+/// `deniedHosts` can refuse them.
+pub fn model_hosts(factory: &Value, executor: &str) -> Vec<String> {
+    if let Some(list) = factory
+        .pointer("/x-forge/modelHosts")
+        .and_then(|m| m.get(executor))
+        .and_then(Value::as_array)
+    {
+        return list
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect();
+    }
+    KNOWN_MODEL_HOSTS
+        .iter()
+        .find(|(k, _)| *k == executor)
+        .map(|(_, hosts)| hosts.iter().map(|h| h.to_string()).collect())
+        .unwrap_or_default()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Harness {
     pub kind: String,
@@ -206,15 +238,13 @@ pub fn resolve(factory: &Value, worker: &str, front: &Value) -> Result<Resolved,
 }
 
 /// Layers an automation's per-run overrides (spec §5.4) over its target worker: `workerDefaults`,
-/// then the worker, then the automation. A `model` replaces the harness; a sparse `harness` is
-/// applied over the worker's agent; `runner` replaces; `secrets` and `mcpServers` replace; the
+/// then the worker, then the automation. A sparse `harness` is applied over the worker's agent,
+/// then a `model` swaps only the model and keeps the harness type, reasoning level and auth; `runner` replaces; `secrets` and `mcpServers` replace; the
 /// automation's `requiredRepos` are added to the worker's.
 pub fn apply_automation(factory: &Value, mut r: Resolved, auto: &Value) -> Result<Resolved, String> {
     let empty = Map::new();
     let auto = auto.as_object().unwrap_or(&empty);
-    if let Some(m) = non_empty(auto.get("model")) {
-        r.agent = Agent::Model(m);
-    } else if let Some(h) = auto.get("harness").and_then(Value::as_object) {
+    if let Some(h) = auto.get("harness").and_then(Value::as_object) {
         let mut p = match &r.agent {
             Agent::Model(m) => Partial {
                 model: m.clone(),
@@ -239,6 +269,12 @@ pub fn apply_automation(factory: &Value, mut r: Resolved, auto: &Value) -> Resul
             reasoning_level: p.reasoning_level,
             auth: p.auth,
         });
+    }
+    if let Some(m) = non_empty(auto.get("model")) {
+        match &mut r.agent {
+            Agent::Model(old) => *old = m,
+            Agent::Harness(h) => h.model = m,
+        }
     }
     if let Some(runner) = non_empty(auto.get("runner")) {
         r.runner = Some(runner);
@@ -410,9 +446,17 @@ mod tests {
         assert_eq!(r.secrets, vec!["B"]);
         assert_eq!(r.runner.as_deref(), Some("linux"));
         assert_eq!(r.required_repos.len(), 1);
+        // A plain `model` keeps the worker's harness and swaps only its model.
         let r = apply_automation(&f, w.clone(), &json!({ "model": "m", "runner": "mac" })).unwrap();
-        assert_eq!(r.agent, Agent::Model("m".into()));
+        let Agent::Harness(h) = &r.agent else {
+            panic!("{:?}", r.agent)
+        };
+        assert_eq!((h.kind.as_str(), h.model.as_str()), ("claude-code", "m"));
         assert_eq!(r.runner.as_deref(), Some("mac"));
+        let plain = factory(json!({ "model": "small" }));
+        let w2 = resolve(&plain, "w", &json!({})).unwrap();
+        let r = apply_automation(&plain, w2, &json!({ "model": "m" })).unwrap();
+        assert_eq!(r.agent, Agent::Model("m".into()));
         assert_eq!(apply_automation(&f, w.clone(), &json!({})).unwrap(), w);
     }
 

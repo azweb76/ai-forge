@@ -798,6 +798,7 @@ impl<'a> Ctx<'a> {
             }
             self.runner_ref(&a.file, doc, "/runner");
             self.required_repos(&a.file, doc);
+            self.run_secrets(&a.file, doc, worker.as_deref(), stage.as_deref());
 
             let Some(triggers) = v.get("triggers").and_then(Value::as_array) else {
                 continue;
@@ -856,6 +857,122 @@ impl<'a> Ctx<'a> {
                         format!("Forge knows no filter keys for provider `{provider}`; this trigger will not dispatch"),
                     ),
                     None => {}
+                }
+            }
+        }
+    }
+
+    /// A delivery's run holds only `x-forge.runSecrets`, else its target worker's secrets. Warns
+    /// when a stage the run can reach needs a secret outside that cap.
+    fn run_secrets(&mut self, file: &str, doc: &Document, worker: Option<&str>, stage: Option<&str>) {
+        let v = &doc.value;
+        let named = crate::runs::run_secrets(v);
+        if let Some(list) = v.pointer("/x-forge/runSecrets").and_then(Value::as_array) {
+            for (i, name) in list.iter().enumerate() {
+                if let Some(name) = name.as_str() {
+                    self.secret(file, doc, &format!("/x-forge/runSecrets/{i}"), name);
+                }
+            }
+        }
+        let external = v
+            .get("triggers")
+            .and_then(Value::as_array)
+            .is_some_and(|t| t.iter().any(|tr| tr.get("provider").is_some()));
+        if !external {
+            return;
+        }
+        let factory = &self.f.value;
+        // A stage target runs its stage's worker as declared; any other target runs the
+        // automation's worker (else the blueprint's) with the automation's overrides.
+        let target = match stage {
+            Some(_) => None,
+            None => worker
+                .map(str::to_string)
+                .or_else(|| self.blueprint.as_ref().map(|b| b.worker.clone())),
+        };
+        let resolved = |name: &str| -> Vec<String> {
+            self.tree
+                .workers
+                .iter()
+                .find(|w| w.id == name)
+                .and_then(|w| w.data.as_ref())
+                .and_then(|m| crate::resolve::resolve(factory, name, &m.front.value).ok())
+                .and_then(|r| {
+                    if target.as_deref() == Some(name) {
+                        crate::resolve::apply_automation(factory, r, v).ok()
+                    } else {
+                        Some(r)
+                    }
+                })
+                .map(|r| r.secrets)
+                .unwrap_or_default()
+        };
+        // (where, worker) pairs the run can start sessions for.
+        let mut reach: Vec<(String, String)> = Vec::new();
+        let bp = self.blueprint.as_ref();
+        let first: Vec<String> = match (stage, &target, bp) {
+            (Some(st), _, Some(bp)) if bp.stage(st).is_some() => vec![st.to_string()],
+            (None, Some(w), Some(bp)) if *w == bp.worker => {
+                bp.scopes[0].start.iter().map(|e| e.target.clone()).collect()
+            }
+            (None, Some(w), _) => {
+                reach.push((format!("worker `{w}`"), w.clone()));
+                Vec::new()
+            }
+            _ => return,
+        };
+        if let Some(bp) = bp {
+            let mut stages = BTreeSet::new();
+            let mut scopes = BTreeSet::new();
+            if !first.is_empty() && stage.is_none() {
+                scopes.insert(0);
+            }
+            for f in &first {
+                let (a, b) = bp.reachable(f);
+                stages.extend(a);
+                scopes.extend(b);
+            }
+            for i in stages {
+                let st = &bp.stages[i];
+                reach.push((format!("stage `{}`", st.name), st.worker.clone()));
+            }
+            for sc in scopes {
+                reach.push((
+                    format!("routing in `{}`", bp.scope_name(sc)),
+                    bp.scopes[sc].worker.clone(),
+                ));
+            }
+        }
+        let cap = match named {
+            Some(c) => c,
+            None => match (stage, &target) {
+                (Some(st), _) => match bp.and_then(|b| b.stage(st)) {
+                    Some(s) => resolved(&s.worker.clone()),
+                    None => return,
+                },
+                (None, Some(w)) => resolved(w),
+                _ => return,
+            },
+        };
+        let mut seen = BTreeSet::new();
+        for (place, w) in reach {
+            for secret in resolved(&w) {
+                if !cap.contains(&secret) && seen.insert((w.clone(), secret.clone())) {
+                    let pointer = if v.pointer("/x-forge/runSecrets").is_some() {
+                        "/x-forge/runSecrets"
+                    } else {
+                        ""
+                    };
+                    self.warn(
+                        "run-secrets-cap",
+                        file,
+                        Some(doc),
+                        pointer,
+                        format!(
+                            "{place} uses worker `{w}`, which needs secret `{secret}`, but a run this automation starts from a delivery holds only [{}]; add it to x-forge.runSecrets if the stage should have it",
+                            cap.join(", ")
+                        ),
+                    );
                 }
             }
         }

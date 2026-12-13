@@ -8,11 +8,15 @@
 //!   `serviceAccountEmail` is set, `generateAccessToken` for that service account. The access token
 //!   goes to `FORGE_GCP_ACCESS_TOKEN`; `CLOUDSDK_AUTH_ACCESS_TOKEN_FILE` names it.
 //! - AWS: `AssumeRoleWithWebIdentity` on `roleArn`. The temporary keys go to
-//!   `FORGE_AWS_CREDENTIALS` as a shared credentials file; `AWS_SHARED_CREDENTIALS_FILE` names it.
+//!   `FORGE_AWS_CREDENTIALS` as `credential_process` JSON with their `Expiration`, and
+//!   `FORGE_AWS_CONFIG` holds a profile whose `credential_process` prints that file.
+//!   `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` both name the profile, so the SDKs and the
+//!   CLI read the keys through the process and ask again when they expire.
 //!
 //! The OIDC token itself never reaches the agent, and none of this goes back to the server: the
-//! runner redacts the values from the log and the result. The credentials are not refreshed, so a
-//! session that runs past their lifetime (an hour) loses cloud access.
+//! runner redacts the values from the log and the result. Credentials last an hour; while the
+//! session runs, the runner asks `renewCloudIdentity` for fresh tokens every 45 minutes
+//! (`FORGE_RUNNER_CLOUD_REFRESH_SECONDS`), exchanges them again, and rewrites the files.
 
 use crate::client::types;
 use anyhow::{Context, bail};
@@ -21,8 +25,25 @@ use std::time::Duration;
 
 pub const GCP_SECRET: &str = "FORGE_GCP_ACCESS_TOKEN";
 pub const AWS_SECRET: &str = "FORGE_AWS_CREDENTIALS";
+pub const AWS_CONFIG: &str = "FORGE_AWS_CONFIG";
+
+/// The AWS profile: no keys, only a process that prints the current ones. The path comes from
+/// `FORGE_SECRETS_DIR`, which the agent's environment always has.
+pub const AWS_PROFILE: &str =
+    "[default]\ncredential_process = sh -c 'cat \"$FORGE_SECRETS_DIR/FORGE_AWS_CREDENTIALS\"'\n";
+
+/// How often the runner renews a session's cloud credentials.
+pub fn refresh_every() -> Duration {
+    std::env::var("FORGE_RUNNER_CLOUD_REFRESH_SECONDS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|s| *s > 0)
+        .map(Duration::from_secs)
+        .unwrap_or(Duration::from_secs(45 * 60))
+}
 
 /// Endpoints, overridable for tests and for private service endpoints.
+#[derive(Clone)]
 pub struct Endpoints {
     pub gcp_sts: String,
     pub gcp_iam: String,
@@ -64,6 +85,7 @@ pub async fn exchange(
             .await
             .context("AWS AssumeRoleWithWebIdentity")?;
         out.push((AWS_SECRET.to_string(), ini));
+        out.push((AWS_CONFIG.to_string(), AWS_PROFILE.to_string()));
     }
     Ok(out)
 }
@@ -149,9 +171,16 @@ async fn aws(
     }
     let field = |tag: &str| xml_field(&text, tag).with_context(|| format!("the answer has no {tag}"));
     let (key, secret, token) = (field("AccessKeyId")?, field("SecretAccessKey")?, field("SessionToken")?);
-    Ok(format!(
-        "[default]\naws_access_key_id = {key}\naws_secret_access_key = {secret}\naws_session_token = {token}\n"
-    ))
+    let mut creds = json!({
+        "Version": 1,
+        "AccessKeyId": key,
+        "SecretAccessKey": secret,
+        "SessionToken": token,
+    });
+    if let Some(exp) = xml_field(&text, "Expiration") {
+        creds["Expiration"] = json!(exp);
+    }
+    Ok(format!("{}\n", serde_json::to_string_pretty(&creds)?))
 }
 
 fn xml_field(text: &str, tag: &str) -> Option<String> {
@@ -177,8 +206,9 @@ pub fn env(secrets: &[&str], path: impl Fn(&str) -> String) -> Vec<(String, Stri
     if secrets.contains(&GCP_SECRET) {
         out.push(("CLOUDSDK_AUTH_ACCESS_TOKEN_FILE".into(), path(GCP_SECRET)));
     }
-    if secrets.contains(&AWS_SECRET) {
-        out.push(("AWS_SHARED_CREDENTIALS_FILE".into(), path(AWS_SECRET)));
+    if secrets.contains(&AWS_CONFIG) {
+        out.push(("AWS_CONFIG_FILE".into(), path(AWS_CONFIG)));
+        out.push(("AWS_SHARED_CREDENTIALS_FILE".into(), path(AWS_CONFIG)));
     }
     out
 }
@@ -205,13 +235,16 @@ mod tests {
 
     #[test]
     fn env_follows_the_secrets() {
-        let e = env(&[AWS_SECRET], |n| format!("/s/{n}"));
+        let e = env(&[AWS_SECRET, AWS_CONFIG], |n| format!("/s/{n}"));
         assert_eq!(
             e,
-            [(
-                "AWS_SHARED_CREDENTIALS_FILE".to_string(),
-                "/s/FORGE_AWS_CREDENTIALS".to_string()
-            )]
+            [
+                ("AWS_CONFIG_FILE".to_string(), "/s/FORGE_AWS_CONFIG".to_string()),
+                (
+                    "AWS_SHARED_CREDENTIALS_FILE".to_string(),
+                    "/s/FORGE_AWS_CONFIG".to_string()
+                ),
+            ]
         );
         assert!(env(&[], |n| n.to_string()).is_empty());
     }

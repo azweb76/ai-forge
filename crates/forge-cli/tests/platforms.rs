@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 const FORGE: &str = env!("CARGO_BIN_EXE_forge");
 const GCP_ACCESS: &str = "ya29.fake-sa-token-0123456789";
 const AWS_SECRET: &str = "fakeSecretAccessKey0123456789";
+/// AWS session tokens issued by the fake STS, so each exchange gets a new one.
+static ISSUED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 const AGENT: &str = r#"#!/bin/sh
 set -eu
@@ -29,12 +31,23 @@ case "$FORGE_RUNNER" in
     grep -q 'Write-Output win-setup' ps-setup.txt
     grep -q 'ErrorActionPreference' ps-setup.txt
     test "$FORGE_OS" = windows ;;
-  desk) test "${FORGE_COMPUTER_USE:-}" = 1 ;;
+  desk)
+    test "${FORGE_COMPUTER_USE:-}" = 1
+    # The runner renews the cloud credentials while the session runs.
+    first=$(cat "$FORGE_SECRETS_DIR/FORGE_AWS_CREDENTIALS")
+    i=0
+    while [ "$(cat "$FORGE_SECRETS_DIR/FORGE_AWS_CREDENTIALS")" = "$first" ]; do
+      i=$((i + 1)); [ $i -lt 100 ] || { echo "the AWS credentials were not renewed" >&2; exit 7; }
+      sleep 0.1
+    done
+    echo "renewed $(sh -c 'cat "$FORGE_SECRETS_DIR/FORGE_AWS_CREDENTIALS"' | grep -c SessionToken)" ;;
   *) echo "unexpected runner $FORGE_RUNNER" >&2; exit 5 ;;
 esac
 # Cloud credentials arrive as files; the OIDC token does not.
 echo "gcp token $(cat "$CLOUDSDK_AUTH_ACCESS_TOKEN_FILE")"
-grep -q "aws_secret_access_key = " "$AWS_SHARED_CREDENTIALS_FILE"
+grep -q "credential_process" "$AWS_CONFIG_FILE"
+test "$AWS_SHARED_CREDENTIALS_FILE" = "$AWS_CONFIG_FILE"
+sh -c 'cat "$FORGE_SECRETS_DIR/FORGE_AWS_CREDENTIALS"' | grep -q '"SecretAccessKey"' 
 if grep -rq "eyJ" .forge/packet.json "$FORGE_SECRETS_DIR"; then echo "an OIDC token reached the agent" >&2; exit 6; fi
 printf '{"outputs":"ok on %s, secret %s"}' "$FORGE_RUNNER" "$(cat "$CLOUDSDK_AUTH_ACCESS_TOKEN_FILE")" > .forge/result.json
 "#;
@@ -196,13 +209,14 @@ fn fake_clouds() -> (String, Arc<Mutex<Vec<String>>>) {
                     .unwrap_or("")
                     .to_string();
                 keep.lock().unwrap().push(token);
+                let n = ISSUED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 (
                     "200 OK",
                     "text/xml",
                     format!(
                         "<AssumeRoleWithWebIdentityResponse><AssumeRoleWithWebIdentityResult><Credentials>\
                          <AccessKeyId>ASIAFAKEKEY0123</AccessKeyId><SecretAccessKey>{AWS_SECRET}</SecretAccessKey>\
-                         <SessionToken>FwoGZXIvYXdzEFAKESESSION</SessionToken><Expiration>2030-01-01T00:00:00Z</Expiration>\
+                         <SessionToken>FwoGZXIvYXdzEFAKESESSION{n:04}</SessionToken><Expiration>2030-01-01T00:00:00Z</Expiration>\
                          </Credentials></AssumeRoleWithWebIdentityResult></AssumeRoleWithWebIdentityResponse>"
                     ),
                 )
@@ -316,6 +330,7 @@ fn macos_windows_and_computer_use_sessions_run_on_runners_that_advertised_them()
                 ("FORGE_RUNNER_GCP_STS_URL", clouds.as_str()),
                 ("FORGE_RUNNER_GCP_IAM_URL", clouds.as_str()),
                 ("FORGE_RUNNER_AWS_STS_URL", clouds.as_str()),
+                ("FORGE_RUNNER_CLOUD_REFRESH_SECONDS", "1"),
             ],
         )
     };
@@ -326,16 +341,17 @@ fn macos_windows_and_computer_use_sessions_run_on_runners_that_advertised_them()
         run["id"].as_str().unwrap().to_string()
     };
 
-    // macOS: a runner that advertised linux refuses the session, and the attempt fails.
+    // macOS: the server does not hand the session to a runner that registered linux, and no
+    // attempt is used.
     let mac = token("mac");
     let run_mac = start("Build the Mac app");
     let (code, _, err) = agent(&mac, "mac", &["--os", "linux"]);
-    assert_eq!(code, 0, "{err}");
-    assert!(err.contains("advertised linux"), "{err}");
+    assert_eq!(code, 3, "{err}");
+    assert!(err.contains("registered linux"), "{err}");
     let r = show(&s, &run_mac);
-    assert_eq!(r["visits"][0]["attempts"], 1, "{r:#}");
+    assert_eq!(r["visits"][0]["attempts"], 0, "{r:#}");
     assert!(
-        r["sessions"][0]["error"].as_str().unwrap().contains("provider error"),
+        r["sessions"][0]["error"].as_str().unwrap().contains("registered linux"),
         "{r:#}"
     );
     // One that advertised macOS 15.2 runs the setup and the agent.
@@ -351,7 +367,6 @@ fn macos_windows_and_computer_use_sessions_run_on_runners_that_advertised_them()
     let session = r["sessions"][0]["id"].as_str().unwrap();
     let (_, log, _) = forge(&s, &["run", "log", session], &[]);
     assert!(log.contains("gcp token [secret:FORGE_GCP_ACCESS_TOKEN]"), "{log}");
-    assert!(log.contains("advertised linux"), "{log}");
 
     // Windows: setupCommands go to PowerShell.
     use_runner(&factory, "win");
@@ -371,7 +386,11 @@ fn macos_windows_and_computer_use_sessions_run_on_runners_that_advertised_them()
     let (_, _, err) = agent(&desk, "desk", &["--os", "macos", "--computer-use"]);
     let r = show(&s, &run_desk);
     assert_eq!(r["status"], "done", "{err}\n{r:#}");
-    assert_eq!(r["visits"][0]["attempts"], 1, "{r:#}");
+    assert_eq!(r["visits"][0]["attempts"], 0, "the refusal used no attempt: {r:#}");
+    let session = r["sessions"][0]["id"].as_str().unwrap();
+    let (_, log, _) = forge(&s, &["run", "log", session], &[]);
+    assert!(log.contains("renewed the cloud credentials"), "{log}");
+    assert!(!log.contains("FwoGZXIvYXdzEFAKESESSION"), "{log}");
 
     // The runners exchanged a token for each provider on each successful claim, and no token
     // or credential is in SQLite or the run views.
