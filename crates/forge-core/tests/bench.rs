@@ -396,6 +396,28 @@ async fn a_task_scope_suite_runs_on_a_factory_without_a_blueprint() {
 }
 
 #[tokio::test]
+async fn a_plain_model_in_a_configuration_keeps_the_workers_harness() {
+    let f = Forge::with(|d| {
+        example_on_host(d);
+        edit(
+            &d.join("benchmarks/implementation-bench/suite.yaml"),
+            "        harness:\n          type: claude-code\n          model: opus\n",
+            "        model: opus\n",
+        );
+    })
+    .await;
+    f.start("opus").await;
+    let (work, _) = f.finish("pass").await;
+    let p = &work["packet"];
+    assert_eq!(p["executor"], "claude-code", "{p:#}");
+    assert_eq!(p["harness"]["model"], "opus", "{p:#}");
+    assert!(
+        p["secrets"].as_array().unwrap().contains(&json!("ANTHROPIC_API_KEY")),
+        "{p:#}"
+    );
+}
+
+#[tokio::test]
 async fn the_comparison_marks_a_trial_whose_executor_argv_differs() {
     let f = Forge::with(example_on_host).await;
     f.start("sonnet").await;

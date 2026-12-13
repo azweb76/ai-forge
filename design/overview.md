@@ -136,7 +136,7 @@ Each run has a budget, set under `x-forge.budget` in `factory.yaml`: `maxStageVi
 - Identity for workers, automations, runners, and webhooks comes from the path. Scorer and benchmark display names come from the `name` field. Benchmark task slugs are the filename.
 - Symlinks are not followed. YAML duplicate keys are rejected. Mapping key order is preserved, because the spec orders stages and gates by key order. Markdown frontmatter is a mapping. The body is raw text.
 - Exactly one worker has `workerRole: foreman`. `spawnableBy` is absent when a blueprint is present.
-- `workerDefaults` declares exactly one of `model` or `harness`. Omitted nullable fields inherit. A declared `secrets` list or `mcpServers` map replaces the parent. An automation's `requiredRepos` are added to the worker's list.
+- `workerDefaults` declares exactly one of `model` or `harness`. Omitted nullable fields inherit. A declared `secrets` list or `mcpServers` map replaces the parent. An automation's `requiredRepos` are added to the worker's list. An automation's or benchmark configuration's plain `model` swaps only the model of the worker's resolved agent, so a harness keeps its type, reasoning level and auth; a worker's own `model` still replaces an inherited harness.
 - Secret values never appear in factory files, SQLite, packets, or stored logs. The files and the `executors` rows store names.
 - The scope's worker judges `when` sentences, as spec §5.3 says. The server accepts `next` only when that stage is an outgoing edge of the scope.
 - A person answers gates and merges pull requests. Handoff records the pull request URL.

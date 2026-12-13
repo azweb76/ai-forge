@@ -238,15 +238,13 @@ pub fn resolve(factory: &Value, worker: &str, front: &Value) -> Result<Resolved,
 }
 
 /// Layers an automation's per-run overrides (spec §5.4) over its target worker: `workerDefaults`,
-/// then the worker, then the automation. A `model` replaces the harness; a sparse `harness` is
-/// applied over the worker's agent; `runner` replaces; `secrets` and `mcpServers` replace; the
+/// then the worker, then the automation. A sparse `harness` is applied over the worker's agent,
+/// then a `model` swaps only the model and keeps the harness type, reasoning level and auth; `runner` replaces; `secrets` and `mcpServers` replace; the
 /// automation's `requiredRepos` are added to the worker's.
 pub fn apply_automation(factory: &Value, mut r: Resolved, auto: &Value) -> Result<Resolved, String> {
     let empty = Map::new();
     let auto = auto.as_object().unwrap_or(&empty);
-    if let Some(m) = non_empty(auto.get("model")) {
-        r.agent = Agent::Model(m);
-    } else if let Some(h) = auto.get("harness").and_then(Value::as_object) {
+    if let Some(h) = auto.get("harness").and_then(Value::as_object) {
         let mut p = match &r.agent {
             Agent::Model(m) => Partial {
                 model: m.clone(),
@@ -271,6 +269,12 @@ pub fn apply_automation(factory: &Value, mut r: Resolved, auto: &Value) -> Resul
             reasoning_level: p.reasoning_level,
             auth: p.auth,
         });
+    }
+    if let Some(m) = non_empty(auto.get("model")) {
+        match &mut r.agent {
+            Agent::Model(old) => *old = m,
+            Agent::Harness(h) => h.model = m,
+        }
     }
     if let Some(runner) = non_empty(auto.get("runner")) {
         r.runner = Some(runner);
@@ -442,9 +446,17 @@ mod tests {
         assert_eq!(r.secrets, vec!["B"]);
         assert_eq!(r.runner.as_deref(), Some("linux"));
         assert_eq!(r.required_repos.len(), 1);
+        // A plain `model` keeps the worker's harness and swaps only its model.
         let r = apply_automation(&f, w.clone(), &json!({ "model": "m", "runner": "mac" })).unwrap();
-        assert_eq!(r.agent, Agent::Model("m".into()));
+        let Agent::Harness(h) = &r.agent else {
+            panic!("{:?}", r.agent)
+        };
+        assert_eq!((h.kind.as_str(), h.model.as_str()), ("claude-code", "m"));
         assert_eq!(r.runner.as_deref(), Some("mac"));
+        let plain = factory(json!({ "model": "small" }));
+        let w2 = resolve(&plain, "w", &json!({})).unwrap();
+        let r = apply_automation(&plain, w2, &json!({ "model": "m" })).unwrap();
+        assert_eq!(r.agent, Agent::Model("m".into()));
         assert_eq!(apply_automation(&f, w.clone(), &json!({})).unwrap(), w);
     }
 
