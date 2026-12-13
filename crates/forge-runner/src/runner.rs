@@ -896,6 +896,7 @@ impl Ctx {
             };
             Aborting(tokio::spawn(renew.run(log.sender())))
         });
+        let mut starts = Vec::new();
         let outcome = match early {
             Some(why) => {
                 eprintln!("{program}: {why}");
@@ -904,11 +905,14 @@ impl Ctx {
             }
             None => match self.prepare(&s, &ws, &lease).await {
                 Err(e) => Outcome::failed(127, format!("{e:#}")),
-                Ok(()) if lease.is_lost() => Outcome::lost(),
-                Ok(()) => match &self.docker {
-                    None => crate::host::execute(self, &s, &ws, &lease, &log).await,
-                    Some(d) => d.execute(self, &s, &ws, &lease, &log).await,
-                },
+                Ok(_) if lease.is_lost() => Outcome::lost(),
+                Ok(st) => {
+                    starts = st;
+                    match &self.docker {
+                        None => crate::host::execute(self, &s, &ws, &lease, &log).await,
+                        Some(d) => d.execute(self, &s, &ws, &lease, &log).await,
+                    }
+                }
             },
         };
         drop(_refresh);
@@ -918,7 +922,13 @@ impl Ctx {
             None
         } else {
             let r = redact.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            Some(self.submit(&s, &ws, outcome, &r).await)
+            // A stage session's commits go with its result, for the judges.
+            let diff = if kind(&s) == "stage" && outcome.exit_code == 0 {
+                crate::diff::committed(&starts).await
+            } else {
+                None
+            };
+            Some(self.submit(&s, &ws, outcome, diff, &r).await)
         };
         drop(lease);
         if !self.keep {
@@ -943,7 +953,13 @@ impl Ctx {
 
     /// The workspace on this machine: the repositories, the packet and the prompt. The host
     /// provider also writes the secrets here; the docker provider puts them on a tmpfs.
-    async fn prepare(&self, s: &types::ClaimedSession, ws: &Path, lease: &Lease) -> anyhow::Result<()> {
+    /// Returns each repository's starting commit.
+    async fn prepare(
+        &self,
+        s: &types::ClaimedSession,
+        ws: &Path,
+        lease: &Lease,
+    ) -> anyhow::Result<Vec<crate::diff::Start>> {
         let program = s.argv.first().context("the session has an empty argv")?;
         if !self.allowed.iter().any(|a| a == program) {
             bail!("`{program}` is not in {ALLOWED_ENV}; the runner did not start it");
@@ -956,6 +972,7 @@ impl Ctx {
         }
         let forge = ws.join(".forge");
         std::fs::create_dir_all(&forge)?;
+        let mut starts = Vec::new();
         for r in &s.repositories {
             let dest = inside(ws, &r.path)?;
             std::fs::create_dir_all(dest.parent().unwrap())?;
@@ -969,7 +986,7 @@ impl Ctx {
                 .output();
             let out = tokio::select! {
                 o = clone => o.context("run git")?,
-                _ = until_lost(lease.lost.clone()) => return Ok(()),
+                _ = until_lost(lease.lost.clone()) => return Ok(starts),
             };
             if !out.status.success() {
                 bail!(
@@ -998,7 +1015,7 @@ impl Ctx {
                     .output();
                 let out = tokio::select! {
                     o = checkout => o.context("run git")?,
-                    _ = until_lost(lease.lost.clone()) => return Ok(()),
+                    _ = until_lost(lease.lost.clone()) => return Ok(starts),
                 };
                 if !out.status.success() {
                     bail!(
@@ -1009,11 +1026,18 @@ impl Ctx {
                     );
                 }
             }
+            if let Some(commit) = crate::diff::head(&dest).await {
+                starts.push(crate::diff::Start {
+                    dir: dest,
+                    label: format!("{}/{}", r.owner, r.name),
+                    commit,
+                });
+            }
         }
         std::fs::write(forge.join("packet.json"), serde_json::to_vec_pretty(&s.packet)?)?;
         std::fs::write(forge.join("prompt.md"), &s.prompt)?;
         let _ = std::fs::remove_file(forge.join("result.json"));
-        Ok(())
+        Ok(starts)
     }
 
     async fn submit(
@@ -1021,9 +1045,13 @@ impl Ctx {
         s: &types::ClaimedSession,
         ws: &Path,
         o: Outcome,
+        diff: Option<String>,
         redact: &[(String, String)],
     ) -> anyhow::Result<types::ResultAccepted> {
         let mut req = json!({ "leaseId": s.lease_id, "exitCode": o.exit_code });
+        if let Some(d) = diff {
+            req["diff"] = Value::String(redacted(d, redact));
+        }
         let mut error = o.error.map(|e| redacted(e, redact));
         match std::fs::read(ws.join(".forge/result.json")) {
             Ok(bytes) => match serde_json::from_slice::<Value>(

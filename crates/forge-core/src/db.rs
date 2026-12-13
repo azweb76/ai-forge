@@ -389,6 +389,12 @@ const MIGRATION_8: &str = "
     UPDATE runs SET gated_since = updated_at WHERE status = 'gated';
 ";
 
+/// Migration 9: the repository changes a visit's session committed, as its runner sent them,
+/// cut at [`crate::runs::DIFF_CAP`].
+const MIGRATION_9: &str = "
+    ALTER TABLE stage_visits ADD COLUMN diff TEXT;
+";
+
 /// The factory id an existing install's rows move under.
 pub const DEFAULT_FACTORY: &str = "default";
 
@@ -635,6 +641,10 @@ impl Db {
         if current < 8 {
             tx.execute_batch(MIGRATION_8)?;
             tx.execute("INSERT INTO schema_migrations (version) VALUES (8)", [])?;
+        }
+        if current < 9 {
+            tx.execute_batch(MIGRATION_9)?;
+            tx.execute("INSERT INTO schema_migrations (version) VALUES (9)", [])?;
         }
         let broken: Option<String> = tx
             .query_row("SELECT \"table\" FROM pragma_foreign_key_check LIMIT 1", [], |r| {

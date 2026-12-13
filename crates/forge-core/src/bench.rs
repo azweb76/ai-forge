@@ -413,6 +413,9 @@ pub(crate) fn judge(conn: &Connection, run: &str) -> R<Option<Scorer>> {
         rubric: format!(
             "Decide whether this run did what its benchmark task asked, judged only by the task's success criteria.\n\n\
              Success criteria:\n\n{criteria}\n\n\
+             The materials hold the stages' outputs and, when the runner sent them, the repository changes each \
+             session committed. Judge the work by those changes where they are shown, not only by what the stages say \
+             they did.\n\n\
              Choose `pass` when the work meets every criterion. Choose `fail` when it misses any of them, or when the \
              materials do not show that it meets them."
         ),

@@ -233,6 +233,25 @@ pub struct SubmitResult {
     pub error: Option<String>,
     #[serde(default)]
     pub result: Option<Value>,
+    /// The changes the session committed in its repositories, as `git diff` text. Kept up to
+    /// [`DIFF_CAP`] bytes.
+    #[serde(default)]
+    pub diff: Option<String>,
+}
+
+/// The most of a visit's repository diff that is kept, and that a judge reads.
+pub const DIFF_CAP: usize = 64 * 1024;
+
+/// `text` cut to at most `cap` bytes on a character boundary, with a note when it was cut.
+pub fn capped(text: &str, cap: usize) -> String {
+    if text.len() <= cap {
+        return text.to_string();
+    }
+    let mut end = cap;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n[the diff was cut at {} KiB]\n", &text[..end], cap / 1024)
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -2145,6 +2164,11 @@ pub fn submit_result(tx: &Transaction, env: &Env, session: &str, req: &SubmitRes
             Err(e) => fail_attempt(tx, env, &s, &e),
         };
     }
+    let diff = req
+        .diff
+        .as_deref()
+        .filter(|d| !d.trim().is_empty())
+        .map(|d| capped(&redact.text(d), DIFF_CAP));
     let result: SessionResult = match serde_json::from_value(raw) {
         Ok(r) => r,
         Err(e) => return fail_attempt(tx, env, &s, &format!("result.json does not match the contract: {e}")),
@@ -2214,11 +2238,12 @@ pub fn submit_result(tx: &Transaction, env: &Env, session: &str, req: &SubmitRes
     if visit.mode == "solo" {
         finish_session(tx, env, &s)?;
         tx.execute(
-            "UPDATE stage_visits SET outputs = ?2, artifacts = ?3 WHERE id = ?1",
+            "UPDATE stage_visits SET outputs = ?2, artifacts = ?3, diff = ?4 WHERE id = ?1",
             params![
                 visit.id,
                 result.outputs.clone().unwrap_or_default(),
-                json!(result.artifacts).to_string()
+                json!(result.artifacts).to_string(),
+                diff
             ],
         )?;
         if let Some(pr) = result
@@ -2250,11 +2275,12 @@ pub fn submit_result(tx: &Transaction, env: &Env, session: &str, req: &SubmitRes
     }
     finish_session(tx, env, &s)?;
     tx.execute(
-        "UPDATE stage_visits SET outputs = ?2, artifacts = ?3 WHERE id = ?1",
+        "UPDATE stage_visits SET outputs = ?2, artifacts = ?3, diff = ?4 WHERE id = ?1",
         params![
             visit.id,
             result.outputs.clone().unwrap_or_default(),
-            json!(result.artifacts).to_string()
+            json!(result.artifacts).to_string(),
+            diff
         ],
     )?;
     if let Some(pr) = result
@@ -2522,7 +2548,8 @@ pub fn run_view(conn: &rusqlite::Connection, run: &str, now: i64) -> R<Value> {
     let mut open_gates = Vec::new();
     {
         let mut st = conn.prepare(
-            "SELECT id, seq, scope_name, stage, worker, runner, mode, status, attempts, outputs, artifacts, next
+            "SELECT id, seq, scope_name, stage, worker, runner, mode, status, attempts, outputs, artifacts, next,
+                    length(CAST(diff AS BLOB))
              FROM stage_visits WHERE run_id = ?1 ORDER BY seq",
         )?;
         let rows = st.query_map([run], |r| {
@@ -2539,10 +2566,12 @@ pub fn run_view(conn: &rusqlite::Connection, run: &str, now: i64) -> R<Value> {
                 r.get::<_, Option<String>>(9)?,
                 r.get::<_, String>(10)?,
                 r.get::<_, Option<String>>(11)?,
+                r.get::<_, Option<i64>>(12)?,
             ))
         })?;
         for row in rows {
-            let (id, seq, scope, stage, worker, runner, mode, status, attempts, outputs, artifacts, next) = row?;
+            let (id, seq, scope, stage, worker, runner, mode, status, attempts, outputs, artifacts, next, diff_bytes) =
+                row?;
             seq_of.insert(id, (seq, stage.clone()));
             let vg = gates.remove(&id).unwrap_or_default();
             if status == "gated" {
@@ -2573,6 +2602,9 @@ pub fn run_view(conn: &rusqlite::Connection, run: &str, now: i64) -> R<Value> {
                 serde_json::from_str(&artifacts).unwrap_or(json!([])),
             );
             put(&mut v, "next", next);
+            if let Some(n) = diff_bytes.filter(|n| *n > 0) {
+                v.insert("diffBytes".into(), Value::from(n));
+            }
             v.insert("gates".into(), Value::Array(vg));
             v.insert(
                 "scores".into(),

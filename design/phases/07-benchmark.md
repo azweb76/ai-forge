@@ -57,7 +57,7 @@ Choices the build made where this page is silent:
 
 Gaps left open:
 
-- The judge sees the stage outputs and the intent, not a diff of the repository, so it judges what the workers say they did.
+- The judge sees what each session committed, cut at 64 KiB. Work a session left uncommitted, or that goes past the cap, it judges from what the workers say they did.
 - A factory that stops validating blocks the judge like phase 6's scorers; the sweep picks it up once the factory validates again.
 - `x-forge.forgeHosts` is not checked by `validateFactory`; a missing mapping shows only when a trial starts.
 - No operation id in the document belongs to a phase after 7, so the 501 path for later-phase operations is no longer exercised by a test.

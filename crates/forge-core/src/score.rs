@@ -209,6 +209,7 @@ struct Scored {
     mode: String,
     outputs: Option<String>,
     artifacts: Value,
+    diff: Option<String>,
 }
 
 /// Scores a stored visit, or the finished run. Returns whether anything new was stored, and the
@@ -246,7 +247,7 @@ pub fn score_run(
         Some(seq) => {
             let v = tx
                 .query_row(
-                    "SELECT id, seq, scope_name, stage, worker, mode, outputs, artifacts FROM stage_visits
+                    "SELECT id, seq, scope_name, stage, worker, mode, outputs, artifacts, diff FROM stage_visits
                      WHERE run_id = ?1 AND seq = ?2",
                     params![info.id, seq],
                     |r| {
@@ -260,6 +261,7 @@ pub fn score_run(
                             mode: r.get(5)?,
                             outputs: r.get(6)?,
                             artifacts: serde_json::from_str(&artifacts).unwrap_or(json!([])),
+                            diff: r.get(8)?,
                         })
                     },
                 )
@@ -443,6 +445,35 @@ fn visit_log(tx: &Transaction, visit: i64) -> R<String> {
     Ok(format!("…{}", &log[start..]))
 }
 
+/// Each visit's repository changes, oldest first, keeping the newest that fit in
+/// [`runs::DIFF_CAP`] bytes together.
+fn run_changes(tx: &Transaction, run: &str) -> R<Vec<Value>> {
+    let mut st = tx.prepare(
+        "SELECT seq, stage, worker, diff FROM stage_visits
+         WHERE run_id = ?1 AND diff IS NOT NULL AND diff != '' ORDER BY seq DESC",
+    )?;
+    let rows = st.query_map([run], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    let mut left = runs::DIFF_CAP;
+    for row in rows {
+        let (seq, stage, worker, diff) = row?;
+        if diff.len() > left {
+            break;
+        }
+        left -= diff.len();
+        out.push(json!({ "visit": seq, "stage": stage, "worker": worker, "diff": diff }));
+    }
+    out.reverse();
+    Ok(out)
+}
+
 fn build_packet(
     tx: &Transaction,
     run: &RunInfo,
@@ -484,6 +515,12 @@ fn build_packet(
                 }),
             );
             materials.insert("log".into(), Value::String(visit_log(tx, v.id)?));
+            if let Some(d) = v.diff.as_deref().filter(|d| !d.is_empty()) {
+                materials.insert(
+                    "repositoryChanges".into(),
+                    json!([{ "visit": v.seq, "stage": v.stage, "worker": v.worker, "diff": d }]),
+                );
+            }
         }
         None => {
             let all = runs::earlier(tx, &run.id, "", &[])?;
@@ -493,6 +530,10 @@ fn build_packet(
                 latest.push(v);
             }
             materials.insert("earlierOutputs".into(), Value::Array(latest));
+            let changes = run_changes(tx, &run.id)?;
+            if !changes.is_empty() {
+                materials.insert("repositoryChanges".into(), Value::Array(changes));
+            }
         }
     }
     materials.insert("gateAnswers".into(), json!([]));

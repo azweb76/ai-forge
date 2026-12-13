@@ -1373,6 +1373,11 @@ export interface components {
             artifacts: components["schemas"]["Artifact"][];
             /** @description The edge the routing decision followed. */
             next?: string;
+            /**
+             * Format: int64
+             * @description The size of the repository diff the visit's session committed, when its runner sent one.
+             */
+            diffBytes?: number;
             gates: components["schemas"]["GateRecord"][];
             /** @description Scores of this visit, oldest first. */
             scores: components["schemas"]["ScoreView"][];
@@ -1598,8 +1603,21 @@ export interface components {
              *     last attempt, as stored (redacted), at most 100 KB.
              */
             log?: string;
+            /**
+             * @description For a scorer session, the repository changes its runner sent: the scored visit's, or
+             *     for a task scorer each visit's, oldest first, keeping the newest that fit in 64 KiB.
+             */
+            repositoryChanges?: components["schemas"]["RepositoryChange"][];
             gateAnswers: components["schemas"]["GateAnswer"][];
             delivery?: components["schemas"]["DeliveryMaterials"];
+        };
+        RepositoryChange: {
+            /** Format: int64 */
+            visit: number;
+            stage: string;
+            worker: string;
+            /** @description The visit's `git diff` text, at most 64 KiB. */
+            diff: string;
         };
         /** @description The event that started the run. Untrusted. */
         DeliveryMaterials: {
@@ -1992,6 +2010,12 @@ export interface components {
             /** @description The runner's reason, when it could not run the session. */
             error?: string;
             result?: components["schemas"]["SessionResult"];
+            /**
+             * @description For a stage session, what the session committed in its repositories, as `git diff`
+             *     text from the commit each repository started on to its `HEAD`. The runner sends at most
+             *     64 KiB; the server keeps at most 64 KiB and redacts the session's secrets.
+             */
+            diff?: string;
         };
         ResultAccepted: {
             sessionId: string;

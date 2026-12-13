@@ -2517,6 +2517,10 @@ components:
         next:
           type: string
           description: The edge the routing decision followed.
+        diffBytes:
+          type: integer
+          format: int64
+          description: The size of the repository diff the visit's session committed, when its runner sent one.
         gates:
           type: array
           items:
@@ -2910,12 +2914,33 @@ components:
           description: |
             For a scorer session on a visit, the end of that visit's stage session log from its
             last attempt, as stored (redacted), at most 100 KB.
+        repositoryChanges:
+          type: array
+          description: |
+            For a scorer session, the repository changes its runner sent: the scored visit's, or
+            for a task scorer each visit's, oldest first, keeping the newest that fit in 64 KiB.
+          items:
+            $ref: "#/components/schemas/RepositoryChange"
         gateAnswers:
           type: array
           items:
             $ref: "#/components/schemas/GateAnswer"
         delivery:
           $ref: "#/components/schemas/DeliveryMaterials"
+    RepositoryChange:
+      type: object
+      required: [visit, stage, worker, diff]
+      properties:
+        visit:
+          type: integer
+          format: int64
+        stage:
+          type: string
+        worker:
+          type: string
+        diff:
+          type: string
+          description: The visit's `git diff` text, at most 64 KiB.
     DeliveryMaterials:
       type: object
       required: [provider, event, body, matched]
@@ -3603,6 +3628,12 @@ components:
           description: The runner's reason, when it could not run the session.
         result:
           $ref: "#/components/schemas/SessionResult"
+        diff:
+          type: string
+          description: |
+            For a stage session, what the session committed in its repositories, as `git diff`
+            text from the commit each repository started on to its `HEAD`. The runner sends at most
+            64 KiB; the server keeps at most 64 KiB and redacts the session's secrets.
     ResultAccepted:
       type: object
       required: [sessionId, outcome, runStatus]

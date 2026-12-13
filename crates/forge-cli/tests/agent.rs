@@ -30,6 +30,9 @@ case "$FORGE_SESSION_KIND:$FORGE_STAGE" in
   stage:plan) echo '{"outputs":"1. Add the flag."}' > $r ;;
   stage:implement)
     head=$(git -C repos/acme/widgets log --format=%s -1)
+    echo "dry run" > repos/acme/widgets/dry.txt
+    git -C repos/acme/widgets add dry.txt
+    git -C repos/acme/widgets -c user.name=agent -c user.email=agent@example.test commit -q -m "Add --dry-run"
     printf '{"outputs":"diff on top of: %s"}' "$head" > $r ;;
   stage:audit) echo '{"outputs":"PASS"}' > $r ;;
   routing:audit) echo '{"next":"handoff"}' > $r ;;
@@ -263,6 +266,14 @@ fn an_agent_runs_the_example_to_a_pull_request() {
         .find(|v| v["stage"] == "implement")
         .unwrap();
     assert_eq!(implement["outputs"], "diff on top of: first widget");
+    // The runner sent what implement committed; no other stage committed anything.
+    assert!(implement["diffBytes"].as_i64().unwrap() > 0, "{implement:#}");
+    let mut others = r["visits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| v["stage"] != "implement");
+    assert!(others.all(|v| v.get("diffBytes").is_none()), "{r:#}");
 
     // The log has the script's output with the secret redacted.
     let session = r["sessions"][0]["id"].as_str().unwrap();

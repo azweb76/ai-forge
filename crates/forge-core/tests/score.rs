@@ -169,11 +169,18 @@ impl Forge {
     }
 
     async fn submit(&self, s: &Value, result: Value) -> Value {
+        self.submit_with(s, json!({ "result": result })).await
+    }
+
+    /// Submits `extra` (a `result`, a `diff`) with the session's lease and exit code 0.
+    async fn submit_with(&self, s: &Value, extra: Value) -> Value {
+        let mut req = json!({ "leaseId": s["leaseId"], "exitCode": 0 });
+        req.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         let (status, body) = post_as(
             &self.app,
             RUNNER_TOKEN,
             &format!("/sessions/{}/result", s["sessionId"].as_str().unwrap()),
-            json!({ "leaseId": s["leaseId"], "exitCode": 0, "result": result }),
+            req,
         )
         .await;
         assert_eq!(status, 200, "{body:#}");
@@ -202,6 +209,12 @@ impl Forge {
 
     /// Drives run `id` from its start to its implement visit.
     async fn drive_to_audit(&self, id: &str, implement: &str) {
+        self.drive_to_implement(id).await;
+        self.step("stage", "implement", json!({ "outputs": implement })).await;
+    }
+
+    /// Drives run `id` until its implement session is ready.
+    async fn drive_to_implement(&self, id: &str) {
         self.step(
             "stage",
             "intake",
@@ -220,7 +233,6 @@ impl Forge {
         self.step("routing", "spec", json!({ "next": "plan" })).await;
         self.step("stage", "plan", json!({ "outputs": "1. Add the flag." }))
             .await;
-        self.step("stage", "implement", json!({ "outputs": implement })).await;
     }
 
     /// Finishes a run that is at audit.
@@ -305,6 +317,45 @@ async fn a_finished_implement_visit_gets_one_score_from_its_label() {
     assert_eq!(d["decisions"][0]["status"], "scored");
     assert_eq!(d["decisions"][0]["sampled"], true);
     assert_eq!(f.count("SELECT COUNT(*) FROM sessions WHERE kind = 'scorer'"), 1);
+}
+
+#[tokio::test]
+async fn a_judge_reads_the_repository_changes_the_runner_sent() {
+    let f = Forge::with(|d| scorer(d, "review", "stages: [implement]\nsamplingRate: 100\n")).await;
+    let id = f.create("Add a --dry-run flag").await;
+    f.drive_to_implement(&id).await;
+    let s = f.expect("stage", "implement").await;
+    let diff = "# acme/widgets\ndiff --git a/cli.rs b/cli.rs\n+    dry_run: bool, // sk-shh\n";
+    let a = f
+        .submit_with(&s, json!({ "result": { "outputs": "Added the flag." }, "diff": diff }))
+        .await;
+    assert_eq!(a["outcome"], "accepted", "{a:#}");
+    let run = f.run(&id).await;
+    let implement = run["visits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["stage"] == "implement")
+        .unwrap();
+    assert_eq!(implement["diffBytes"], diff.len() as i64);
+    assert!(
+        run["visits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["stage"] != "implement")
+            .all(|v| v.get("diffBytes").is_none())
+    );
+
+    f.step("stage", "audit", json!({ "outputs": "PASS" })).await;
+    let judge = f.expect("scorer", "implement").await;
+    let changes = &judge["packet"]["materials"]["repositoryChanges"];
+    assert_eq!(changes.as_array().unwrap().len(), 1, "{changes:#}");
+    assert_eq!(changes[0]["stage"], "implement");
+    assert_eq!(changes[0]["diff"], diff);
+    let prompt = judge["prompt"].as_str().unwrap();
+    assert!(prompt.contains("### Repository changes"), "{prompt}");
+    assert!(prompt.contains("```diff\n# acme/widgets"), "{prompt}");
 }
 
 #[tokio::test]

@@ -99,6 +99,16 @@ fn section(out: &mut String, title: &str, body: &str) {
     let _ = write!(out, "## {title}\n\n{}\n\n", body.trim_end());
 }
 
+/// The longest run of `ch` in `text`, so a fence can be longer than anything inside it.
+fn longest_run(text: &str, ch: char) -> usize {
+    let (mut best, mut cur) = (0, 0);
+    for c in text.chars() {
+        cur = if c == ch { cur + 1 } else { 0 };
+        best = best.max(cur);
+    }
+    best
+}
+
 /// Renders the prompt for a packet. `nonce` names the materials block.
 pub fn render_prompt(packet: &Value, nonce: &str) -> String {
     let i = &packet["instructions"];
@@ -199,6 +209,20 @@ pub fn render_prompt(packet: &Value, nonce: &str) -> String {
             "The stage result to route"
         };
         block(&mut out, title, &Value::Array(vec![m["stageResult"].clone()]));
+    }
+    if let Some(changes) = m["repositoryChanges"].as_array().filter(|a| !a.is_empty()) {
+        out.push_str("### Repository changes\n\nWhat each session committed, from the commit it started on.\n\n");
+        for c in changes {
+            let diff = c["diff"].as_str().unwrap_or("").trim_end();
+            let fence = "`".repeat(longest_run(diff, '`').max(2) + 1);
+            let _ = write!(
+                out,
+                "#### Visit {} — `{}` ({})\n\n{fence}diff\n{diff}\n{fence}\n\n",
+                c["visit"],
+                c["stage"].as_str().unwrap_or(""),
+                c["worker"].as_str().unwrap_or(""),
+            );
+        }
     }
     if let Some(log) = m["log"].as_str().filter(|l| !l.trim().is_empty()) {
         let _ = write!(out, "### The session log\n\n```\n{}\n```\n\n", log.trim_end());
