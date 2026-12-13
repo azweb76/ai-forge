@@ -860,6 +860,37 @@ async fn max_wall_clock_minutes_fails_the_run() {
 }
 
 #[tokio::test]
+async fn time_waiting_at_a_gate_does_not_count_against_the_wall_clock() {
+    let f = Forge::new().await;
+    let run = f.create("Add --dry-run").await;
+    let id = run["id"].as_str().unwrap();
+    f.step(
+        "stage",
+        "intake",
+        json!({ "outputs": "Add --dry-run.", "next": "spec" }),
+    )
+    .await;
+    let (_, a) = f.step("stage", "spec", json!({ "outputs": "SPEC v1" })).await;
+    assert_eq!(a["runStatus"], "gated");
+
+    // Overnight at the gate: past the 240-minute budget, and the run still waits.
+    f.state.advance_clock(600 * 60_000);
+    f.state.tick().unwrap();
+    assert_eq!(f.run(id).await["status"], "gated");
+
+    assert_eq!(f.answer(id, "freeze", "approved").await.0, 200);
+    f.state.advance_clock(200 * 60_000);
+    f.state.tick().unwrap();
+    assert_eq!(f.run(id).await["status"], "running", "200 minutes of work so far");
+
+    f.state.advance_clock(50 * 60_000);
+    f.state.tick().unwrap();
+    let run = f.run(id).await;
+    assert_eq!(run["status"], "failed");
+    assert!(run["reason"].as_str().unwrap().contains("maxWallClockMinutes (240)"));
+}
+
+#[tokio::test]
 async fn a_runner_token_on_an_operator_route_names_the_token_it_needs() {
     let f = Forge::new().await;
     for uri in ["/factories/default/runs", "/runners"] {

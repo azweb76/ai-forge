@@ -125,7 +125,7 @@ A run has one status: `running`, `gated`, `done`, `failed`, or `cancelled`. `can
 
 `createRun` validates the factory's tree, stores a snapshot of the parsed tree, and records the git commit and a content hash. The run reads only its snapshot. A later edit to the factory files does not change a run already in progress.
 
-Each run has a budget, set under `x-forge.budget` in `factory.yaml`: `maxStageVisits` (default 25), `maxAttemptsPerVisit` (default 3), and `maxWallClockMinutes` (default 240). A visit that fails `maxAttemptsPerVisit` times, or a run that passes a limit, moves the run to `failed` with the reason.
+Each run has a budget, set under `x-forge.budget` in `factory.yaml`: `maxStageVisits` (default 25), `maxAttemptsPerVisit` (default 3), and `maxWallClockMinutes` (default 240). A visit that fails `maxAttemptsPerVisit` times, or a run that passes a limit, moves the run to `failed` with the reason. Time a run spends `gated`, waiting for a person to answer a gate, does not count against `maxWallClockMinutes`.
 
 ## Factory rules that every phase keeps
 

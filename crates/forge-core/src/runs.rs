@@ -917,9 +917,15 @@ pub(crate) fn touch(tx: &Transaction, run: &str, now: i64) -> R<()> {
     Ok(())
 }
 
+/// Sets the run's status. Entering `gated` starts the gate wait; leaving it adds the wait to
+/// `gated_ms`, which `maxWallClockMinutes` does not count.
 fn set_run_status(tx: &Transaction, run: &str, status: &str, now: i64) -> R<()> {
     tx.execute(
-        "UPDATE runs SET status = ?2, updated_at = ?3 WHERE id = ?1",
+        "UPDATE runs SET status = ?2, updated_at = ?3,
+                         gated_ms = gated_ms + CASE WHEN gated_since IS NOT NULL AND ?2 != 'gated'
+                                                    THEN ?3 - gated_since ELSE 0 END,
+                         gated_since = CASE WHEN ?2 = 'gated' THEN COALESCE(gated_since, ?3) ELSE NULL END
+         WHERE id = ?1",
         params![run, status, now],
     )?;
     Ok(())
@@ -937,7 +943,10 @@ fn set_visit_status(tx: &Transaction, visit: i64, status: &str, now: i64) -> R<(
 /// Ends the run as `done`, `failed` or `cancelled`, and revokes every lease it holds.
 fn finish_run(tx: &Transaction, run: &str, status: &str, reason: Option<&str>, now: i64) -> R<()> {
     tx.execute(
-        "UPDATE runs SET status = ?2, reason = ?3, updated_at = ?4, finished_at = ?4 WHERE id = ?1",
+        "UPDATE runs SET status = ?2, reason = ?3, updated_at = ?4, finished_at = ?4,
+                         gated_ms = gated_ms + CASE WHEN gated_since IS NOT NULL THEN ?4 - gated_since ELSE 0 END,
+                         gated_since = NULL
+         WHERE id = ?1",
         params![run, status, reason, now],
     )?;
     // A run that is done keeps its scorer sessions: they judge work that is finished. Any other
@@ -1627,7 +1636,8 @@ pub fn truncate(s: &str, max: usize) -> String {
     format!("{}…", &s[..end])
 }
 
-/// Expires leases that missed their heartbeat, and fails runs past `maxWallClockMinutes`.
+/// Expires leases that missed their heartbeat, and fails runs past `maxWallClockMinutes`. Time
+/// spent waiting at a gate does not count, so a gated run never times out while it waits.
 pub fn tick(tx: &Transaction, env: &Env) -> R<()> {
     let expired: Vec<String> = {
         let mut st = tx.prepare(
@@ -1642,8 +1652,8 @@ pub fn tick(tx: &Transaction, env: &Env) -> R<()> {
     }
     let late: Vec<(String, i64)> = {
         let mut st = tx.prepare(
-            "SELECT id, max_wall_clock_minutes FROM runs WHERE status IN ('running', 'gated')
-             AND created_at + max_wall_clock_minutes * 60000 < ?1",
+            "SELECT id, max_wall_clock_minutes FROM runs WHERE status = 'running'
+             AND created_at + gated_ms + max_wall_clock_minutes * 60000 < ?1",
         )?;
         st.query_map([env.now], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?

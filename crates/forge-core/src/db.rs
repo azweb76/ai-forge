@@ -380,6 +380,15 @@ const MIGRATION_7: &str = "
     CREATE INDEX benchmark_trials_by_suite ON benchmark_trials (factory_id, suite, created_at);
 ";
 
+/// Migration 8: time a run spends waiting at a gate does not count against
+/// `maxWallClockMinutes`. `gated_since` is set while the run is gated; `gated_ms` holds the
+/// waits that have ended.
+const MIGRATION_8: &str = "
+    ALTER TABLE runs ADD COLUMN gated_ms INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE runs ADD COLUMN gated_since INTEGER;
+    UPDATE runs SET gated_since = updated_at WHERE status = 'gated';
+";
+
 /// The factory id an existing install's rows move under.
 pub const DEFAULT_FACTORY: &str = "default";
 
@@ -622,6 +631,10 @@ impl Db {
         if current < 7 {
             tx.execute_batch(MIGRATION_7)?;
             tx.execute("INSERT INTO schema_migrations (version) VALUES (7)", [])?;
+        }
+        if current < 8 {
+            tx.execute_batch(MIGRATION_8)?;
+            tx.execute("INSERT INTO schema_migrations (version) VALUES (8)", [])?;
         }
         let broken: Option<String> = tx
             .query_row("SELECT \"table\" FROM pragma_foreign_key_check LIMIT 1", [], |r| {
