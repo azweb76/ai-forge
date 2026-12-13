@@ -51,6 +51,8 @@ pub struct Config {
     pub factory: Option<PathBuf>,
     /// `FORGE_TLS_CERT` and `FORGE_TLS_KEY`.
     pub tls: Option<Tls>,
+    /// `FORGE_INGRESS_HOSTS`: more `Host` values, answered on the intake routes only.
+    pub ingress_hosts: Vec<(String, u16)>,
 }
 
 /// A base URL split into its parts.
@@ -118,18 +120,40 @@ fn split_host_port(authority: &str, default_port: u16) -> Result<(String, u16), 
 }
 
 impl Config {
-    /// Reads `FORGE_LISTEN`, `FORGE_API`, `FORGE_DB`, `FORGE_FACTORY`, `FORGE_TLS_CERT` and
-    /// `FORGE_TLS_KEY`.
+    /// Reads `FORGE_LISTEN`, `FORGE_API`, `FORGE_DB`, `FORGE_FACTORY`, `FORGE_TLS_CERT`,
+    /// `FORGE_TLS_KEY` and `FORGE_INGRESS_HOSTS`.
     pub fn from_env() -> anyhow::Result<Config> {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-        Config::build(
+        let config = Config::build(
             var("FORGE_LISTEN").as_deref(),
             var("FORGE_API").as_deref(),
             var("FORGE_DB").as_deref(),
             var("FORGE_FACTORY").as_deref(),
             var("FORGE_TLS_CERT").as_deref(),
             var("FORGE_TLS_KEY").as_deref(),
-        )
+        )?;
+        match var("FORGE_INGRESS_HOSTS") {
+            Some(list) => config.with_ingress_hosts(&list),
+            None => Ok(config),
+        }
+    }
+
+    /// Adds `list`, comma-separated `host[:port]` values, as hosts the intake routes answer, for
+    /// a webhook sender that reaches this server through another name (a tunnel, an ingress). A
+    /// value with no port takes the `FORGE_API` scheme's default port.
+    pub fn with_ingress_hosts(mut self, list: &str) -> anyhow::Result<Config> {
+        let default_port = self.origin().default_port();
+        for item in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if item.contains(['/', '?', '#', '@']) {
+                bail!("FORGE_INGRESS_HOSTS: `{item}` must be host[:port], with no scheme or path");
+            }
+            let hp = split_host_port(item, default_port)
+                .map_err(|e| anyhow::anyhow!("FORGE_INGRESS_HOSTS: `{item}`: {e}"))?;
+            self.ingress_hosts.push(hp);
+        }
+        self.ingress_hosts.sort();
+        self.ingress_hosts.dedup();
+        Ok(self)
     }
 
     pub fn build(
@@ -178,6 +202,7 @@ impl Config {
             db: db.unwrap_or("forge.sqlite").into(),
             factory: factory.map(PathBuf::from),
             tls,
+            ingress_hosts: Vec::new(),
         })
     }
 
@@ -732,8 +757,26 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 
 // ---- Host and Origin -----------------------------------------------------------------------
 
+/// The routes a webhook sender calls: `POST /factories/{factory}/webhooks/{name}` and
+/// `POST /factories/{factory}/providers/{provider}/events`. They authenticate the sender
+/// themselves, so they may also answer the `FORGE_INGRESS_HOSTS` names.
+fn is_intake_route(method: &Method, path: &str) -> bool {
+    if *method != Method::POST {
+        return false;
+    }
+    let parts: Vec<&str> = path.strip_prefix('/').unwrap_or(path).split('/').collect();
+    if parts.iter().any(|p| p.is_empty()) {
+        return false;
+    }
+    matches!(
+        parts.as_slice(),
+        ["factories", _, "webhooks", _] | ["factories", _, "providers", _, "events"]
+    )
+}
+
 /// Refuses a foreign `Host` (421) on every route, which blocks DNS rebinding against a loopback
-/// bind, and a foreign `Origin` (403) on state-changing requests.
+/// bind, and a foreign `Origin` (403) on state-changing requests. A `FORGE_INGRESS_HOSTS` name is
+/// answered on the intake routes and refused everywhere else.
 async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
     let host = req
         .headers()
@@ -745,7 +788,10 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
     let host_ok = host
         .as_deref()
         .and_then(|h| split_host_port(h, default_port).ok())
-        .is_some_and(|hp| state.hosts.contains(&hp));
+        .is_some_and(|hp| {
+            state.hosts.contains(&hp)
+                || (state.config.ingress_hosts.contains(&hp) && is_intake_route(req.method(), req.uri().path()))
+        });
     if !host_ok {
         return problem(
             StatusCode::MISDIRECTED_REQUEST,
@@ -1203,6 +1249,44 @@ mod tests {
         assert_eq!(c.allowed_hosts(), vec![("f.example".to_string(), 443)]);
         assert!(Config::build(None, None, None, None, Some("c"), None).is_err());
         assert!(Config::build(None, Some("https://127.0.0.1:8740"), None, None, None, None).is_err());
+    }
+
+    #[test]
+    fn ingress_hosts_parse_and_stay_off_the_other_hosts() {
+        let c = Config::build(None, None, None, None, None, None)
+            .unwrap()
+            .with_ingress_hosts(" Hooks.Example , tunnel.example:8443,,hooks.example")
+            .unwrap();
+        assert_eq!(
+            c.ingress_hosts,
+            vec![("hooks.example".to_string(), 80), ("tunnel.example".to_string(), 8443)]
+        );
+        assert!(!c.allowed_hosts().iter().any(|(h, _)| h == "hooks.example"));
+        let c = Config::build(None, None, None, None, None, None).unwrap();
+        assert!(c.clone().with_ingress_hosts("https://hooks.example").is_err());
+        assert!(c.clone().with_ingress_hosts("hooks.example/path").is_err());
+        assert!(c.with_ingress_hosts("hooks.example:port").is_err());
+    }
+
+    #[test]
+    fn intake_routes_are_the_two_sender_posts() {
+        for path in [
+            "/factories/default/webhooks/sentry",
+            "/factories/f1/providers/github/events",
+        ] {
+            assert!(is_intake_route(&Method::POST, path), "{path}");
+            assert!(!is_intake_route(&Method::GET, path), "{path}");
+        }
+        for path in [
+            "/factories/default/webhooks",
+            "/factories/default/webhooks/sentry/x",
+            "/factories//webhooks/sentry",
+            "/factories/default/providers/github/events/1",
+            "/factories/default/deliveries",
+            "/factories/default/runs",
+        ] {
+            assert!(!is_intake_route(&Method::POST, path), "{path}");
+        }
     }
 
     #[test]
