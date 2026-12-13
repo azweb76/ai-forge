@@ -139,6 +139,20 @@ enum RunnerCommand {
         #[arg(long)]
         json: bool,
     },
+    /// List the active shared runner tokens by id, never the tokens (listRunnerTokens, admin token).
+    Tokens {
+        #[command(flatten)]
+        api: Api,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Revoke a shared runner token by its id, as `forge runner tokens` shows it
+    /// (revokeRunnerToken, admin token).
+    Revoke {
+        #[command(flatten)]
+        api: Api,
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -333,6 +347,34 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Command::Agent(args) => forge_runner::run(args, "forge agent").await,
         Command::Runner {
+            command: RunnerCommand::Tokens { api, json },
+        } => {
+            let list = call(&api, |c| async move { c.list_runner_tokens().await }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                for t in &list.tokens {
+                    let eps: Vec<String> = t
+                        .endpoints
+                        .iter()
+                        .map(|e| format!("{}/{}", e.factory, e.name))
+                        .collect();
+                    println!("{}  {}  {}  {}", t.id, t.created_at, t.provider, eps.join(", "));
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Runner {
+            command: RunnerCommand::Revoke { api, id },
+        } => {
+            let id: types::RevokeRunnerTokenTokenId = id
+                .parse()
+                .map_err(|e| anyhow::anyhow!("`{id}` is not a token id: {e}"))?;
+            let t = call(&api, |c| async move { c.revoke_runner_token(&id).await }).await?;
+            eprintln!("revoked {}", t.id);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Runner {
             command:
                 RunnerCommand::Token {
                     api,
@@ -361,7 +403,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         .map(|e| format!("{}/{}", e.factory, e.name))
                         .collect();
                     eprintln!(
-                        "shared token for {} ({}): give it to the runner as {}; it is not shown again",
+                        "shared token {} for {} ({}): give it to the runner as {}; it is not shown again",
+                        t.id,
                         eps.join(", "),
                         t.provider,
                         t.token_env

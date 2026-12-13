@@ -58,7 +58,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List shared runner tokens.
+         * @description Each active shared token's id, provider, endpoints and creation time; never the token.
+         *     Endpoint tokens are not listed: `putRunnerEndpoint` replaces those. Phase 4b.
+         */
+        get: operations["listRunnerTokens"];
         put?: never;
         /**
          * Issue a runner token for shared endpoints in several factories.
@@ -68,6 +73,27 @@ export interface paths {
          */
         post: operations["createRunnerToken"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runner-tokens/{tokenId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke a shared runner token.
+         * @description Revokes the shared token at once: its next request gets 401, and the sessions it holds
+         *     lose their lease when it expires. Give at least the first 8 characters of its id. Phase 4b.
+         */
+        delete: operations["revokeRunnerToken"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2040,7 +2066,23 @@ export interface components {
             /** @description The variable the runner reads its token from. Defaults to `FORGE_RUNNER_TOKEN`. */
             tokenEnv?: string;
         };
+        RunnerTokenView: {
+            /** @description The first 12 hex digits of the token's hash. */
+            id: string;
+            provider: string;
+            tokenEnv: string;
+            endpoints: components["schemas"]["EndpointRef"][];
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            revokedAt?: string;
+        };
+        RunnerTokenList: {
+            tokens: components["schemas"]["RunnerTokenView"][];
+        };
         RunnerTokenCreated: {
+            /** @description The first 12 hex digits of the token's hash, for `revokeRunnerToken`. */
+            id: string;
             endpoints: components["schemas"]["EndpointRef"][];
             provider: string;
             tokenEnv: string;
@@ -2297,6 +2339,30 @@ export interface operations {
             500: components["responses"]["InternalError"];
         };
     };
+    listRunnerTokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tokens. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerTokenList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
     createRunnerToken: {
         parameters: {
             query?: never;
@@ -2325,6 +2391,35 @@ export interface operations {
             415: components["responses"]["UnsupportedMediaType"];
             421: components["responses"]["MisdirectedRequest"];
             422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    revokeRunnerToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The token's id from `listRunnerTokens` or `createRunnerToken`. */
+                tokenId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The revoked token. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerTokenView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
     };

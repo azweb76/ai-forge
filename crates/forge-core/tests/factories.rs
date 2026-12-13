@@ -402,6 +402,35 @@ async fn a_shared_token_serves_only_shared_endpoints() {
         .post(TOKEN, "/runner-tokens", json!({ "endpoints": ["payments/host"] }))
         .await;
     assert_eq!(status, 422);
+
+    // An admin lists the shared tokens by id, without the token, and revokes one.
+    let (status, list) = f.get(TOKEN, "/runner-tokens").await;
+    assert_eq!(status, 200, "{list:#}");
+    assert_matches_schema("RunnerTokenList", &list);
+    let id = made["id"].as_str().unwrap();
+    let t = list["tokens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id)
+        .expect("the shared token is listed")
+        .clone();
+    assert_eq!(t["endpoints"], json!([{ "factory": "default", "name": "host" }]));
+    assert_eq!(t["provider"], "host");
+    assert!(!list.to_string().contains(&shared));
+    let (status, _) = f.call("DELETE", TOKEN, "/runner-tokens/abc", None).await;
+    assert_eq!(status, 404);
+    let (status, gone) = f.call("DELETE", TOKEN, &format!("/runner-tokens/{id}"), None).await;
+    assert_eq!(status, 200, "{gone:#}");
+    assert_matches_schema("RunnerTokenView", &gone);
+    assert!(gone["revokedAt"].is_string());
+    let (_, list) = f.get(TOKEN, "/runner-tokens").await;
+    assert!(list["tokens"].as_array().unwrap().iter().all(|t| t["id"] != id));
+    f.start("default").await;
+    let (status, _) = f
+        .post(&shared, "/sessions/claim", json!({ "machineId": machine }))
+        .await;
+    assert_eq!(status, 401);
 }
 
 #[tokio::test]

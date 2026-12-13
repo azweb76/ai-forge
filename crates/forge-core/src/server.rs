@@ -502,6 +502,12 @@ pub fn handlers() -> BTreeMap<&'static str, Handler> {
     m.insert("createRunnerToken", |s, r| {
         Box::pin(api_factories::create_runner_token(s, r))
     });
+    m.insert("listRunnerTokens", |s, r| {
+        Box::pin(api_factories::list_runner_tokens(s, r))
+    });
+    m.insert("revokeRunnerToken", |s, r| {
+        Box::pin(api_factories::revoke_runner_token(s, r))
+    });
     m.insert("listOperatorTokens", |s, r| {
         Box::pin(api_factories::list_operator_tokens(s, r))
     });

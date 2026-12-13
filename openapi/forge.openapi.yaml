@@ -140,6 +140,27 @@ paths:
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "500": { $ref: "#/components/responses/InternalError" }
   /runner-tokens:
+    get:
+      operationId: listRunnerTokens
+      x-forge-phase: 4
+      tags: [runners]
+      summary: List shared runner tokens.
+      description: |
+        Each active shared token's id, provider, endpoints and creation time; never the token.
+        Endpoint tokens are not listed: `putRunnerEndpoint` replaces those. Phase 4b.
+      security:
+        - adminToken: []
+      responses:
+        "200":
+          description: The tokens.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunnerTokenList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
     post:
       operationId: createRunnerToken
       x-forge-phase: 4
@@ -170,6 +191,38 @@ paths:
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "422": { $ref: "#/components/responses/Unprocessable" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /runner-tokens/{tokenId}:
+    delete:
+      operationId: revokeRunnerToken
+      x-forge-phase: 4
+      tags: [runners]
+      summary: Revoke a shared runner token.
+      description: |
+        Revokes the shared token at once: its next request gets 401, and the sessions it holds
+        lose their lease when it expires. Give at least the first 8 characters of its id. Phase 4b.
+      security:
+        - adminToken: []
+      parameters:
+        - name: tokenId
+          in: path
+          required: true
+          description: The token's id from `listRunnerTokens` or `createRunnerToken`.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: The revoked token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunnerTokenView"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "500": { $ref: "#/components/responses/InternalError" }
   /operator-tokens:
     get:
@@ -3691,10 +3744,42 @@ components:
           minLength: 1
           maxLength: 128
           description: The variable the runner reads its token from. Defaults to `FORGE_RUNNER_TOKEN`.
+    RunnerTokenView:
+      type: object
+      required: [id, provider, tokenEnv, endpoints, createdAt]
+      properties:
+        id:
+          type: string
+          description: The first 12 hex digits of the token's hash.
+        provider:
+          type: string
+        tokenEnv:
+          type: string
+        endpoints:
+          type: array
+          items:
+            $ref: "#/components/schemas/EndpointRef"
+        createdAt:
+          type: string
+          format: date-time
+        revokedAt:
+          type: string
+          format: date-time
+    RunnerTokenList:
+      type: object
+      required: [tokens]
+      properties:
+        tokens:
+          type: array
+          items:
+            $ref: "#/components/schemas/RunnerTokenView"
     RunnerTokenCreated:
       type: object
-      required: [endpoints, provider, tokenEnv, token, createdAt]
+      required: [id, endpoints, provider, tokenEnv, token, createdAt]
       properties:
+        id:
+          type: string
+          description: The first 12 hex digits of the token's hash, for `revokeRunnerToken`.
         endpoints:
           type: array
           items:
