@@ -71,10 +71,10 @@ A run that should work only in `acme/billing` still gets `acme/widgets`, because
 
 ### Add a repository to an existing factory
 
-1. Open the console's Factory page and edit `factory.yaml`, or edit it in your editor.
+1. Open `factory.yaml` under the factory's Files in the console, or edit it in your editor.
 2. Add the repository with `deferred: true`.
 3. Save. The next run uses the new file; a run already open keeps the factory as it was when it started.
-4. Commit the change. Forge does not commit for you; the Factory page shows what is uncommitted.
+4. Commit the change. Forge does not commit for you; each editor in the console shows when the tree has uncommitted changes.
 
 Check it first with `forge validate`, which exits 1 when the tree has errors.
 

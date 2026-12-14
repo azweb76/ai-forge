@@ -29,6 +29,7 @@ console: node
 console-check: node
 	$(PNPM) --filter @forge/console run check:api
 	$(PNPM) --filter @forge/console run check:docs
+	$(PNPM) --filter @forge/console run check:schemas
 	$(PNPM) --filter @forge/console run typecheck
 
 ## e2e: drive the console in a browser against a real forge serve and forge agent.

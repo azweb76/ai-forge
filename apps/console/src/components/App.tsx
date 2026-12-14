@@ -1,20 +1,42 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { client, describe, type Client, type Schemas } from "@/api/client";
+import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { describe, type Client, type Schemas } from "@/api/client";
 import AppBar from "@mui/material/AppBar";
 import Box from "@mui/material/Box";
+import Breadcrumbs from "@mui/material/Breadcrumbs";
 import Button from "@mui/material/Button";
 import Container from "@mui/material/Container";
+import Divider from "@mui/material/Divider";
+import Drawer from "@mui/material/Drawer";
+import IconButton from "@mui/material/IconButton";
+import Link from "@mui/material/Link";
+import List from "@mui/material/List";
+import ListItemButton from "@mui/material/ListItemButton";
+import ListItemIcon from "@mui/material/ListItemIcon";
+import ListItemText from "@mui/material/ListItemText";
+import Menu from "@mui/material/Menu";
+import MenuItem from "@mui/material/MenuItem";
 import Stack from "@mui/material/Stack";
-import TableBody from "@mui/material/TableBody";
-import TableCell from "@mui/material/TableCell";
-import TableHead from "@mui/material/TableHead";
-import TableRow from "@mui/material/TableRow";
+import TextField from "@mui/material/TextField";
 import Toolbar from "@mui/material/Toolbar";
 import Typography from "@mui/material/Typography";
+import useMediaQuery from "@mui/material/useMediaQuery";
+import { useTheme } from "@mui/material/styles";
+import ArrowDropDown from "@mui/icons-material/ArrowDropDown";
+import DashboardOutlined from "@mui/icons-material/DashboardOutlined";
+import FactoryOutlined from "@mui/icons-material/FactoryOutlined";
+import HistoryOutlined from "@mui/icons-material/HistoryOutlined";
+import InboxOutlined from "@mui/icons-material/InboxOutlined";
+import KeyOutlined from "@mui/icons-material/KeyOutlined";
+import MenuIcon from "@mui/icons-material/Menu";
+import MenuBookOutlined from "@mui/icons-material/MenuBookOutlined";
+import MemoryOutlined from "@mui/icons-material/MemoryOutlined";
 import OpenInNew from "@mui/icons-material/OpenInNew";
-import { A, ColorSchemeToggle, DataTable, Field, Hint, Notice, Panel, SelectField, at, useHash } from "./ui";
+import PlayArrowOutlined from "@mui/icons-material/PlayArrowOutlined";
+import PanToolOutlined from "@mui/icons-material/PanToolOutlined";
+import { ColorSchemeToggle, Field, Hint, Notice, Panel, atForge, forgePrefix, setCurrentForge, useHash } from "./ui";
+import { ForgesContext, connect, forgeById, linked, signedIn, useForges, type Forge, type Forges } from "./forges";
 import Runs from "./Runs";
 import RunView from "./RunView";
 import Runners from "./Runners";
@@ -24,109 +46,347 @@ import Blueprint from "./Blueprint";
 import Benchmarks from "./Benchmarks";
 import Setup from "./Setup";
 import Docs, { DocsFactory } from "./Docs";
+import Fleet, { FactoriesPage, FactoryOverview } from "./Fleet";
+import { FleetDeliveries, FleetRunners, FleetRuns, History } from "./Lists";
+import Access from "./Access";
+import { DefinitionList, KINDS } from "./Definitions";
+import Settings, { Executors } from "./Settings";
 
-/** A signed-in token, with the factory the view works on. */
+/** A signed-in token on one forge, with the factory a page works on. */
 export type Session = {
   api: Client;
   token: string;
-  /** The factory in the URL. */
+  /** The factory in the address. */
   factory: string;
   factories: Schemas["FactoryRecord"][];
   /** Whether the token is an admin token. */
   admin: boolean;
+  /** `null` for the home forge, else the link id. */
+  forge: string | null;
 };
 
-type SignedIn = Omit<Session, "factory">;
-
-const NAV: [string, string][] = [
-  ["/runs", "Runs"],
-  ["/deliveries", "Deliveries"],
-  ["/runners", "Runners"],
-  ["/factory", "Factory"],
-  ["/blueprint", "Blueprint"],
-  ["/benchmarks", "Benchmarks"],
-  ["/setup", "Setup"],
-  ["/docs", "Docs"],
+/** The sidebar: forge-wide sections, the same on every page. */
+const SECTIONS: { key: string; label: string; icon: ReactNode; admin?: boolean }[] = [
+  { key: "fleet", label: "Fleet", icon: <DashboardOutlined /> },
+  { key: "factories", label: "Factories", icon: <FactoryOutlined /> },
+  { key: "runs", label: "Runs", icon: <PlayArrowOutlined /> },
+  { key: "gates", label: "Gates", icon: <PanToolOutlined /> },
+  { key: "deliveries", label: "Deliveries", icon: <InboxOutlined /> },
+  { key: "runners", label: "Runners", icon: <MemoryOutlined /> },
+  { key: "access", label: "Access", icon: <KeyOutlined />, admin: true },
+  { key: "history", label: "History", icon: <HistoryOutlined /> },
 ];
 
-/** Signs in with an admin or operator token, then shows the view the hash names. Factory views
- * live under `#/f/{factory}/...`; a deep link `/console/f/{factory}/...` is moved into the hash.
- * The token is kept in memory only: reloading the page signs out. */
+/** The pages under a factory, by their first path segment, as the breadcrumbs name them. */
+export const FACTORY_PAGES: Record<string, string> = {
+  runs: "Runs",
+  gates: "Gates",
+  deliveries: "Deliveries",
+  blueprint: "Blueprint",
+  workers: "Workers",
+  skills: "Skills",
+  automations: "Automations",
+  webhooks: "Webhooks",
+  scorers: "Scorers",
+  benchmarks: "Benchmarks",
+  files: "Files",
+  runners: "Runners",
+  executors: "Executors",
+  settings: "Settings",
+  setup: "Setup",
+};
+
+/** An address, split: the forge, the path segments (decoded), and `?from=`. */
+type Route = { forge: string | null; segs: string[]; from: string | null };
+
+export function parseHash(hash: string): Route {
+  const [path, query = ""] = hash.split("?");
+  let segs = path.split("/").filter(Boolean).map((s) => {
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return s;
+    }
+  });
+  let forge: string | null = null;
+  if (segs[0] === "forges" && segs[1]) {
+    forge = segs[1];
+    segs = segs.slice(2);
+  }
+  const from = new URLSearchParams(query).get("from");
+  return { forge, segs, from };
+}
+
+/** The phase 4b address `#/f/{factory}/{section}/...`, moved to `#/factories/{factory}/...`. The
+ * old Factory section is Files now. */
+export function redirectOld(hash: string): string | null {
+  const m = hash.match(/^\/f\/([^/?]+)(?:\/([^/?]*))?(.*)$/);
+  if (!m) return null;
+  const section = m[2] === "factory" ? "files" : m[2] || "runs";
+  return `#/factories/${m[1]}/${section}${m[3]}`;
+}
+
+/** Signs in to the home forge, then shows the page the hash names. Deep links
+ * `/console/f/{factory}/...` and `#/f/{factory}/...` move to `#/factories/{factory}/...`. Every
+ * token is kept in memory only: reloading the page signs out of every forge. */
 export default function App() {
-  const [signed, setSigned] = useState<SignedIn | null>(null);
+  const [forges, setForges] = useState<Forge[]>([]);
   const hash = useHash();
   useEffect(() => {
-    // `/console/f/payments/runs` opens `#/f/payments/runs`.
+    // `/console/f/payments/runs` opens `#/factories/payments/runs`.
     const m = window.location.pathname.match(/\/console\/(f\/.+?)\/?$/);
     if (m) {
-      window.history.replaceState(null, "", `/console/#/${m[1]}`);
+      window.history.replaceState(null, "", `/console/${redirectOld(`/${m[1]}`) ?? "#/fleet"}`);
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     }
   }, []);
-  const refresh = useCallback(async () => {
-    if (!signed) return;
-    const { data } = await signed.api.GET("/factories");
-    if (data) setSigned({ ...signed, factories: data.factories, admin: data.admin });
-  }, [signed]);
-  if (!signed) return <SignIn onSignedIn={setSigned} />;
 
-  const parts = hash.split("/");
-  const ids = signed.factories.map((f) => f.id);
-  let factory: string | null = null;
-  let section: string;
-  let rest: string[];
-  if (parts[1] === "f" && parts[2]) {
-    factory = decodeURIComponent(parts[2]);
-    section = parts[3] ?? "runs";
-    rest = parts.slice(4);
-  } else {
-    // A hash with no factory: the only factory, or the list to pick from.
-    section = parts[1] ?? "";
-    rest = parts.slice(2);
-    if (ids.length === 1 && section !== "factories") {
-      window.location.hash = at(ids[0], `/${section || "runs"}${rest.length ? `/${rest.join("/")}` : ""}`);
-      return null;
+  const home = forgeById(forges, null);
+  const loadLinks = useCallback(async (api: Client) => {
+    const { data } = await api.GET("/forge-links");
+    const links = data?.links ?? [];
+    setForges((prev) => {
+      const kept = prev.filter((f) => f.id === null);
+      for (const l of links) {
+        const old = prev.find((f) => f.id === l.id);
+        kept.push(old && old.url === l.url.replace(/\/+$/, "") ? { ...old, label: l.label } : linked(l));
+      }
+      return kept;
+    });
+  }, []);
+
+  const value: Forges = useMemo(
+    () => ({
+      forges,
+      async signIn(id, token) {
+        const base = id === null ? { id: null, label: "This forge", url: window.location.origin } : forgeById(forges, id);
+        if (!base) return "There is no such forge link.";
+        const next = await connect(base, token);
+        if (next.state !== "ok") return next.detail ?? "Sign-in failed.";
+        setForges((prev) => (prev.some((f) => f.id === id) ? prev.map((f) => (f.id === id ? next : f)) : [next, ...prev]));
+        if (id === null && next.api) await loadLinks(next.api);
+        return null;
+      },
+      signOut(id) {
+        if (id === null) setForges([]);
+        else setForges((prev) => prev.map((f) => (f.id === id ? { ...f, api: null, token: null, factories: [], state: "signed-out" } : f)));
+      },
+      async refresh(id) {
+        const f = forgeById(forges, id);
+        if (!f?.api || !f.token) return;
+        const next = await connect(f, f.token);
+        setForges((prev) => prev.map((p) => (p.id === id ? { ...next, label: p.label } : p)));
+        if (id === null && next.api) await loadLinks(next.api);
+      },
+    }),
+    [forges, loadLinks],
+  );
+
+  if (!home || home.state !== "ok") {
+    return (
+      <ForgesContext.Provider value={value}>
+        <SignIn />
+      </ForgesContext.Provider>
+    );
+  }
+  const old = redirectOld(hash);
+  if (old) {
+    window.location.replace(old);
+    return null;
+  }
+  const route = parseHash(hash);
+  setCurrentForge(route.forge);
+  return (
+    <ForgesContext.Provider value={value}>
+      <Shell route={route} />
+    </ForgesContext.Provider>
+  );
+}
+
+const DRAWER = 220;
+
+function Shell({ route }: { route: Route }) {
+  const theme = useTheme();
+  const wide = useMediaQuery(theme.breakpoints.up("md"));
+  const [open, setOpen] = useState(false);
+  const { forges, signOut } = useForges();
+  const top = route.segs[0] ?? "fleet";
+  // A page under a factory keeps the sidebar section it was opened from.
+  const selected = route.from ?? (top === "factories" && route.segs[1] ? "factories" : top);
+  const sidebar = (
+    <Box component="nav" aria-label="Sections" sx={{ pt: 1 }}>
+      <List dense>
+        {SECTIONS.filter((s) => !s.admin || forges.some((f) => f.state === "ok" && f.admin)).map((s) => {
+          const current = s.key === selected;
+          return (
+            <ListItemButton
+              key={s.key}
+              component="a"
+              href={`#/${s.key}`}
+              selected={current}
+              aria-current={current ? "page" : undefined}
+              onClick={() => setOpen(false)}
+              sx={{ borderRadius: 1, mx: 1 }}
+            >
+              <ListItemIcon sx={{ minWidth: 36 }}>{s.icon}</ListItemIcon>
+              <ListItemText primary={s.label} />
+            </ListItemButton>
+          );
+        })}
+      </List>
+      <Divider sx={{ my: 1 }} />
+      <List dense>
+        <ListItemButton component="a" href="#/docs" selected={selected === "docs"} sx={{ borderRadius: 1, mx: 1 }}>
+          <ListItemIcon sx={{ minWidth: 36 }}>
+            <MenuBookOutlined />
+          </ListItemIcon>
+          <ListItemText primary="Docs" />
+        </ListItemButton>
+      </List>
+    </Box>
+  );
+  return (
+    <Box sx={{ display: "flex", minHeight: "100vh" }}>
+      <AppBar
+        position="fixed"
+        component="header"
+        sx={{ zIndex: (t) => t.zIndex.drawer + 1, borderBottom: 1, borderColor: "divider", bgcolor: "background.paper" }}
+      >
+        <Toolbar variant="dense" sx={{ gap: 2, py: 1 }}>
+          {wide ? null : (
+            <IconButton aria-label="Open the menu" onClick={() => setOpen(true)} edge="start">
+              <MenuIcon />
+            </IconButton>
+          )}
+          <Typography component="strong" variant="h2" sx={{ mr: 1 }}>
+            Forge
+          </Typography>
+          <Search />
+          <Box sx={{ flex: 1 }} />
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+            <Button href="/docs" target="_blank" rel="noreferrer" color="inherit" size="medium" endIcon={<OpenInNew fontSize="small" />} sx={{ display: { xs: "none", sm: "inline-flex" } }}>
+              API docs
+            </Button>
+            <ColorSchemeToggle />
+            <Button variant="outlined" color="inherit" size="medium" onClick={() => signOut(null)}>
+              Sign out
+            </Button>
+          </Stack>
+        </Toolbar>
+      </AppBar>
+      <Drawer
+        variant={wide ? "permanent" : "temporary"}
+        open={wide || open}
+        onClose={() => setOpen(false)}
+        sx={{ width: DRAWER, flexShrink: 0, "& .MuiDrawer-paper": { width: DRAWER, boxSizing: "border-box" } }}
+      >
+        <Toolbar variant="dense" sx={{ py: 1 }} />
+        {sidebar}
+      </Drawer>
+      <Container component="main" maxWidth="lg" sx={{ py: 3, flex: 1, minWidth: 0 }}>
+        <Toolbar variant="dense" sx={{ py: 1 }} />
+        <Page route={route} />
+      </Container>
+    </Box>
+  );
+}
+
+/** The page for an address. */
+function Page({ route }: { route: Route }) {
+  const { forges } = useForges();
+  const [top, ...rest] = route.segs.length ? route.segs : ["fleet"];
+  if (route.forge !== null) {
+    const f = forgeById(forges, route.forge);
+    if (!f) return <Notice tone="bad">There is no forge link {route.forge}.</Notice>;
+    if (f.state !== "ok") {
+      return (
+        <>
+          <Crumbs items={[["Forges", "#/fleet"], [f.label, null]]} />
+          <ForgeSignIn forge={f} />
+        </>
+      );
     }
   }
-  const signOut = () => setSigned(null);
-  if (!factory && section === "docs") {
-    // More than one factory and none picked: the guides still open, outside any factory.
+  switch (top) {
+    case "fleet":
+      return <Fleet />;
+    case "factories":
+      if (!rest[0]) return <FactoriesPage />;
+      return <FactoryPage route={route} factory={rest[0]} rest={rest.slice(1)} />;
+    case "runs":
+      return <FleetRuns />;
+    case "gates":
+      return <FleetRuns gates />;
+    case "deliveries":
+      return <FleetDeliveries />;
+    case "runners":
+      return <FleetRunners />;
+    case "access":
+      return <Access />;
+    case "history":
+      return <History />;
+    case "docs":
+      return <Docs factory={null} slug={rest[0]} section={rest[1]} />;
+    default:
+      return <Notice tone="bad">There is no page {route.segs.join("/")}.</Notice>;
+  }
+}
+
+/** A page under `#/factories/{factory}/...`, with its breadcrumbs. */
+function FactoryPage({ route, factory, rest }: { route: Route; factory: string; rest: string[] }) {
+  const { forges, refresh } = useForges();
+  const forge = forgeById(forges, route.forge)!;
+  const ids = forge.factories.map((f) => f.id);
+  const [section, ...more] = rest;
+  const id = more.join("/");
+  const crumbs: [string, string | null][] = [];
+  if (forge.id !== null) crumbs.push(["Forges", "#/fleet"], [forge.label, null]);
+  crumbs.push(["Factories", `#${forgePrefix(forge.id)}/factories`]);
+  const crumbsWithFactory = (
+    <Crumbs
+      items={crumbs}
+      factory={{ forge, factory, section: rest.length ? `/${section}` : "", others: ids }}
+      tail={[
+        ...(section ? [[FACTORY_PAGES[section] ?? section, more.length ? atForge(forge.id, factory, `/${section}`) : null] as [string, string | null]] : []),
+        ...(more.length ? [[id, null] as [string, string | null]] : []),
+      ]}
+    />
+  );
+  if (!ids.includes(factory)) {
     return (
       <>
-        <Header signed={signed} factory={null} section="docs" onSignOut={signOut} />
-        <Main>
-          <Docs factory={null} slug={rest[0] ? decodeURIComponent(rest[0]) : undefined} section={rest[1] ? decodeURIComponent(rest[1]) : undefined} />
-        </Main>
+        {crumbsWithFactory}
+        <Notice tone="bad">There is no factory {factory} that this token can see.</Notice>
       </>
     );
   }
-  if (!factory || !ids.includes(factory)) {
-    return (
-      <>
-        <Header signed={signed} factory={null} section="" onSignOut={signOut} />
-        <Main>
-          {factory ? (
-            <Notice tone="bad">There is no factory {factory} that this token can see.</Notice>
-          ) : null}
-          <Factories signed={signed} onChanged={refresh} />
-        </Main>
-      </>
-    );
-  }
-  const session: Session = { ...signed, factory };
-  const id = rest.map(decodeURIComponent).join("/");
-  let view;
+  const session: Session = {
+    api: forge.api!,
+    token: forge.token!,
+    factory,
+    factories: forge.factories,
+    admin: forge.admin,
+    forge: forge.id,
+  };
+  const onChanged = () => refresh(forge.id);
+  let view: ReactNode;
   switch (section) {
+    case undefined:
+      view = <FactoryOverview session={session} />;
+      break;
     case "runs":
       view = id ? <RunView session={session} runId={id} /> : <Runs session={session} />;
+      break;
+    case "gates":
+      view = <FleetRuns gates factory={session} />;
       break;
     case "deliveries":
       view = id ? <DeliveryView session={session} deliveryId={id} /> : <Deliveries session={session} />;
       break;
     case "runners":
-      view = <Runners session={session} />;
+      view = id ? <Factory session={session} resource={`runners/${id}`} /> : <Runners session={session} />;
       break;
-    case "factory":
+    case "files":
       view = <Factory session={session} resource={id || null} />;
       break;
     case "blueprint":
@@ -135,222 +395,206 @@ export default function App() {
     case "benchmarks":
       view = <Benchmarks session={session} suite={id || null} />;
       break;
-    case "setup":
-      view = <Setup session={session} onFactoriesChanged={refresh} />;
+    case "executors":
+      view = <Executors session={session} />;
       break;
-    case "docs":
-      view = <Docs factory={factory} slug={rest[0] ? decodeURIComponent(rest[0]) : undefined} section={rest[1] ? decodeURIComponent(rest[1]) : undefined} />;
+    case "settings":
+      view = <Settings session={session} tab={more[0] ?? "general"} onFactoriesChanged={onChanged} />;
+      break;
+    case "setup":
+      view = <Setup session={session} onFactoriesChanged={onChanged} />;
       break;
     default:
-      view = <Runs session={session} />;
+      if (KINDS[section]) {
+        view = id ? (
+          <Factory session={session} resource={`${section}/${id}`} />
+        ) : (
+          <DefinitionList session={session} kind={section} />
+        );
+      } else view = <Notice tone="bad">There is no page {section} under a factory.</Notice>;
   }
   return (
     <>
-      <Header signed={signed} factory={factory} section={section} onSignOut={signOut} />
-      <Main key={factory}>
-        <DocsFactory.Provider value={factory}>{view}</DocsFactory.Provider>
-      </Main>
+      {crumbsWithFactory}
+      <DocsFactory.Provider value={factory}>
+        <Box key={`${forge.id}/${factory}`}>{view}</Box>
+      </DocsFactory.Provider>
     </>
   );
 }
 
-function Main({ children }: { children: React.ReactNode }) {
-  return (
-    <Container component="main" maxWidth="lg" sx={{ py: 3 }}>
-      {children}
-    </Container>
-  );
-}
-
-function Header({
-  signed,
+/** Breadcrumbs: forge-wide crumbs, then the factory with a menu of the others, then the tail. */
+function Crumbs({
+  items,
   factory,
-  section,
-  onSignOut,
+  tail = [],
 }: {
-  signed: SignedIn;
-  factory: string | null;
-  section: string;
-  onSignOut: () => void;
+  items: [string, string | null][];
+  factory?: { forge: Forge; factory: string; section: string; others: string[] };
+  tail?: [string, string | null][];
 }) {
-  return (
-    <AppBar position="sticky" component="header" sx={{ borderBottom: 1, borderColor: "divider", bgcolor: "background.paper" }}>
-      <Toolbar variant="dense" sx={{ gap: 2, flexWrap: "wrap", py: 1 }}>
-        <Typography component="strong" variant="h2" sx={{ mr: 1 }}>
-          Forge
-        </Typography>
-        <SelectField
-          id="factory-switcher"
-          label="Factory"
-          margin="none"
-          fullWidth={false}
-          sx={{ minWidth: 180 }}
-          value={factory ?? ""}
-          onChange={(e) => {
-            window.location.hash = e.target.value ? at(e.target.value, `/${section || "runs"}`) : "#/factories";
-          }}
-        >
-          {factory ? null : <option value="">Pick a factory</option>}
-          {signed.factories.map((f) => (
-            <option key={f.id} value={f.id}>
-              {f.id === f.displayName ? f.id : `${f.id} (${f.displayName})`}
-              {f.enabled ? "" : " - disabled"}
-            </option>
-          ))}
-        </SelectField>
-        <Box sx={{ flex: 1 }} />
-        <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-          <Button href="#/factories" color="inherit" size="medium">
-            Factories
-          </Button>
-          {factory ? null : (
-            <Button href="#/docs" color="inherit" size="medium">
-              Docs
-            </Button>
-          )}
-          <Button href="/docs" target="_blank" rel="noreferrer" color="inherit" size="medium" endIcon={<OpenInNew fontSize="small" />}>
-            API docs
-          </Button>
-          <ColorSchemeToggle />
-          <Button variant="outlined" color="inherit" size="medium" onClick={onSignOut}>
-            Sign out
-          </Button>
-        </Stack>
-      </Toolbar>
-      {factory ? (
-        <Box
-          component="nav"
-          aria-label="Sections"
-          sx={{ display: "flex", gap: 0.5, flexWrap: "wrap", px: { xs: 2, sm: 3 }, pb: 1 }}
-        >
-          {NAV.map(([path, label]) => {
-            const current = `/${section}` === path;
-            return (
-              <Button
-                key={path}
-                href={at(factory, path)}
-                aria-current={current ? "page" : undefined}
-                color={current ? "primary" : "inherit"}
-                size="medium"
-                sx={{
-                  borderRadius: 0,
-                  borderBottom: 2,
-                  borderColor: current ? "primary.main" : "transparent",
-                  fontWeight: current ? 600 : 500,
-                }}
-              >
-                {label}
-              </Button>
-            );
-          })}
-        </Box>
-      ) : null}
-    </AppBar>
-  );
-}
-
-/** The factories the token sees (`listFactories`), and with the admin token, a form to add one. */
-function Factories({ signed, onChanged }: { signed: SignedIn; onChanged: () => Promise<void> }) {
-  return (
-    <>
-      <Typography variant="h1" gutterBottom>
-        Factories
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const crumb = ([label, href]: [string, string | null], i: number, last: boolean) =>
+    href && !last ? (
+      <Link key={i} href={href} underline="hover" color="inherit">
+        {label}
+      </Link>
+    ) : (
+      <Typography key={i} color={last ? "text.primary" : "inherit"} aria-current={last ? "page" : undefined}>
+        {label}
       </Typography>
-      <Panel>
-        {signed.factories.length === 0 ? (
-          <Hint sx={{ mb: 0 }}>
-            {signed.admin ? "There is no factory yet. Add one below." : "This token sees no factory."}
-          </Hint>
-        ) : (
-          <DataTable label="Factories">
-            <TableHead>
-              <TableRow>
-                <TableCell>Id</TableCell>
-                <TableCell>Name</TableCell>
-                <TableCell>Directory</TableCell>
-                <TableCell>State</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {signed.factories.map((f) => (
-                <TableRow key={f.id}>
-                  <TableCell>
-                    <A href={at(f.id, "/runs")}>{f.id}</A>
-                  </TableCell>
-                  <TableCell>{f.displayName}</TableCell>
-                  <TableCell>
-                    <code>{f.source}</code>
-                  </TableCell>
-                  <TableCell>{f.enabled ? "enabled" : "disabled"}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </DataTable>
-        )}
-      </Panel>
-      {signed.admin ? <AddFactory api={signed.api} onAdded={onChanged} /> : null}
-    </>
+    );
+  const all = [...items];
+  return (
+    <Breadcrumbs aria-label="Breadcrumbs" sx={{ mb: 2 }}>
+      {all.map((c, i) => crumb(c, i, !factory && i === all.length - 1))}
+      {factory ? (
+        <Stack key="factory" direction="row" sx={{ alignItems: "center" }}>
+          {tail.length ? (
+            <Link href={atForge(factory.forge.id, factory.factory, "")} underline="hover" color="inherit">
+              {factory.factory}
+            </Link>
+          ) : (
+            <Typography color="text.primary" aria-current="page">
+              {factory.factory}
+            </Typography>
+          )}
+          {factory.others.length > 1 ? (
+            <>
+              <IconButton size="small" aria-label="Other factories" onClick={(e) => setAnchor(e.currentTarget)} sx={{ p: 0.25 }}>
+                <ArrowDropDown fontSize="small" />
+              </IconButton>
+              <Menu anchorEl={anchor} open={anchor !== null} onClose={() => setAnchor(null)}>
+                {factory.others.map((o) => (
+                  <MenuItem
+                    key={o}
+                    selected={o === factory.factory}
+                    component="a"
+                    href={atForge(factory.forge.id, o, factory.section)}
+                    onClick={() => setAnchor(null)}
+                  >
+                    {o}
+                  </MenuItem>
+                ))}
+              </Menu>
+            </>
+          ) : null}
+        </Stack>
+      ) : null}
+      {factory ? tail.map((c, i) => crumb(c, 100 + i, i === tail.length - 1)) : null}
+    </Breadcrumbs>
   );
 }
 
-/** `putFactory` with the admin token: registers a directory on the server's host as a factory. */
-export function AddFactory({ api, onAdded }: { api: Client; onAdded: () => Promise<void> }) {
-  const [id, setId] = useState("");
-  const [source, setSource] = useState("");
+/** Finds a factory by id or name, or a run by id, across the signed-in forges. */
+function Search() {
+  const { forges } = useForges();
+  const [q, setQ] = useState("");
+  const [miss, setMiss] = useState(false);
+  async function go(e: FormEvent) {
+    e.preventDefault();
+    const term = q.trim();
+    if (!term) return;
+    setMiss(false);
+    const live = signedIn(forges);
+    for (const f of live) {
+      const hit = f.factories.find((x) => x.id === term || x.displayName.toLowerCase() === term.toLowerCase());
+      if (hit) {
+        window.location.hash = atForge(f.id, hit.id, "");
+        return;
+      }
+    }
+    for (const f of live) {
+      for (const fac of f.factories) {
+        const { data } = await f.api.GET("/factories/{factory}/runs/{runId}", { params: { path: { factory: fac.id, runId: term } } });
+        if (data) {
+          window.location.hash = atForge(f.id, fac.id, `/runs/${encodeURIComponent(term)}`);
+          return;
+        }
+      }
+    }
+    const slash = term.indexOf("/");
+    if (slash > 0) {
+      // `payments/workers/implementer`: a resource of a factory.
+      const fac = term.slice(0, slash);
+      const f = live.find((x) => x.factories.some((y) => y.id === fac));
+      if (f) {
+        window.location.hash = atForge(f.id, fac, `/files/${term.slice(slash + 1)}`);
+        return;
+      }
+    }
+    setMiss(true);
+  }
+  return (
+    <Box component="form" role="search" onSubmit={go} sx={{ display: { xs: "none", sm: "block" } }}>
+      <TextField
+        size="small"
+        margin="none"
+        placeholder="Factory, run or factory/resource"
+        value={q}
+        error={miss}
+        title={miss ? "Nothing found" : undefined}
+        onChange={(e) => {
+          setQ(e.target.value);
+          setMiss(false);
+        }}
+        slotProps={{ htmlInput: { "aria-label": "Search", spellCheck: false } }}
+        sx={{ width: 280 }}
+      />
+    </Box>
+  );
+}
+
+/** Signs in to a linked forge with a token that forge issued. */
+export function ForgeSignIn({ forge, compact }: { forge: Forge; compact?: boolean }) {
+  const { signIn } = useForges();
+  const [token, setToken] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError(null);
-    const { data, error } = await api.PUT("/factories/{factory}", {
-      params: { path: { factory: id.trim() } },
-      body: { source: source.trim(), enabled: true },
-    });
+    const err = await signIn(forge.id, token.trim());
     setBusy(false);
-    if (data) {
-      await onAdded();
-      window.location.hash = at(data.id, "/setup");
-    } else setError(describe(error));
+    if (err) setError(err);
+    else setToken("");
   }
-
   return (
-    <Panel>
-      <Typography variant="h2" gutterBottom>
-        Add a factory
-      </Typography>
-      <Hint>
-        A factory is a directory on the server&apos;s host. An empty directory is fine: Setup writes its{" "}
-        <code>factory.yaml</code>.
-      </Hint>
-      <form onSubmit={submit}>
-        <Field
-          id="factory-id"
-          label="Factory id"
-          value={id}
-          onChange={(e) => setId(e.target.value)}
-          placeholder="payments"
-          slotProps={{ htmlInput: { spellCheck: false } }}
+    <Box component="form" onSubmit={submit} aria-label={`Sign in to ${forge.label}`}>
+      {compact ? null : (
+        <Hint>
+          Paste an operator or admin token that <code>{forge.url}</code> issued. It is kept in this tab&apos;s memory and is
+          sent only to that forge.
+        </Hint>
+      )}
+      <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
+        <TextField
+          size="small"
+          margin="none"
+          type="password"
+          autoComplete="off"
+          placeholder="forge_op_..."
+          value={token}
+          onChange={(e) => setToken(e.target.value)}
+          slotProps={{ htmlInput: { "aria-label": `Token for ${forge.label}`, spellCheck: false } }}
+          sx={{ width: 260 }}
         />
-        <Field
-          id="factory-source"
-          label="Directory on the server"
-          value={source}
-          onChange={(e) => setSource(e.target.value)}
-          placeholder="/srv/factories/payments"
-          slotProps={{ htmlInput: { spellCheck: false } }}
-        />
-        {error ? <Notice tone="bad">{error}</Notice> : null}
-        <Button variant="contained" type="submit" disabled={busy || !id.trim() || !source.trim()} sx={{ mt: 1 }}>
-          Add factory
+        <Button variant="outlined" type="submit" disabled={busy || !token.trim()}>
+          Sign in
         </Button>
-      </form>
-    </Panel>
+      </Stack>
+      {error || forge.detail ? (
+        <Box sx={{ mt: 1 }}>
+          <Notice tone="bad">{error ?? forge.detail}</Notice>
+        </Box>
+      ) : null}
+    </Box>
   );
 }
 
-function SignIn({ onSignedIn }: { onSignedIn: (s: SignedIn) => void }) {
+function SignIn() {
+  const { signIn } = useForges();
   const [token, setToken] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -359,13 +603,9 @@ function SignIn({ onSignedIn }: { onSignedIn: (s: SignedIn) => void }) {
     e.preventDefault();
     setBusy(true);
     setError(null);
-    const t = token.trim();
-    const api = client(t);
     try {
-      const { data, error, response } = await api.GET("/factories");
-      if (response.status === 401) setError("That is not an operator or admin token for this server.");
-      else if (!data) setError(describe(error));
-      else onSignedIn({ api, token: t, factories: data.factories, admin: data.admin });
+      const err = await signIn(null, token.trim());
+      if (err) setError(err === "That is not an operator or admin token for this forge." ? "That is not an operator or admin token for this server." : err);
     } catch (err) {
       setError(describe(err, "The server did not answer."));
     } finally {

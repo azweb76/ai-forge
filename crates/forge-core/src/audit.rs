@@ -30,7 +30,8 @@ pub struct Pending {
 impl Pending {
     /// The row for `req`, or `None` for a read, a runner call, or a call with no caller.
     pub fn of(op: &Operation, req: &Request) -> Option<Pending> {
-        if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        // Reads, and `validateFactory`, which checks the tree and changes nothing.
+        if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) || op.id == "validateFactory" {
             return None;
         }
         let token = match req.extensions().get::<Caller>()? {

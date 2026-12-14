@@ -4,13 +4,15 @@
   "type": "module",
   "scripts": {
     "dev": "next dev",
-    "build": "node scripts/gen-docs.mjs && next build",
+    "build": "node scripts/gen-docs.mjs && node scripts/gen-schemas.mjs && next build",
     "typecheck": "tsc --noEmit",
     "gen:api": "node scripts/gen-api.mjs",
     "check:api": "node scripts/gen-api.mjs --check",
     "gen:docs": "node scripts/gen-docs.mjs",
     "check:docs": "node scripts/gen-docs.mjs --check",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "gen:schemas": "node scripts/gen-schemas.mjs",
+    "check:schemas": "node scripts/gen-schemas.mjs --check"
   },
   "dependencies": {
     "@emotion/cache": "11.14.0",

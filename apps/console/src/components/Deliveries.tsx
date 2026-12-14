@@ -193,7 +193,7 @@ export function DeliveryView({ session, deliveryId }: { session: Session; delive
               {d.matches.map((m) => (
                 <TableRow key={m.automation}>
                   <TableCell>
-                    <A href={at(session.factory, `/factory/automations/${encodeURIComponent(m.automation)}`)}>
+                    <A href={at(session.factory, `/automations/${encodeURIComponent(m.automation)}`)}>
                       {m.automation}
                     </A>
                     {m.enabled ? null : <Muted> (disabled)</Muted>}

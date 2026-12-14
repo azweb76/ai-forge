@@ -25,7 +25,7 @@ import { monospace } from "@/app/theme";
 export function useHash(): string {
   const [hash, setHash] = useState("");
   useEffect(() => {
-    const read = () => setHash(window.location.hash.replace(/^#/, "") || "/runs");
+    const read = () => setHash(window.location.hash.replace(/^#/, "") || "/fleet");
     read();
     window.addEventListener("hashchange", read);
     return () => window.removeEventListener("hashchange", read);
@@ -33,9 +33,72 @@ export function useHash(): string {
   return hash;
 }
 
-/** The hash of a view inside one factory, such as `at("payments", "/runs")`. */
-export function at(factory: string, path: string): string {
-  return `#/f/${encodeURIComponent(factory)}${path}`;
+/** The forge the page in view belongs to: `null` for the home forge, or a link id. App sets it
+ * before each render, so `at` links stay on the same forge. */
+let currentForge: string | null = null;
+export function setCurrentForge(forge: string | null) {
+  currentForge = forge;
+}
+
+/** The hash prefix of a forge: empty for the home forge, `/forges/{link}` for a linked one. */
+export function forgePrefix(forge: string | null): string {
+  return forge ? `/forges/${encodeURIComponent(forge)}` : "";
+}
+
+/** The hash of a page under a factory of a given forge. */
+export function atForge(forge: string | null, factory: string, path: string, from?: string): string {
+  return `#${forgePrefix(forge)}/factories/${encodeURIComponent(factory)}${path}${from ? `?from=${from}` : ""}`;
+}
+
+/** The hash of a page under a factory of the forge in view, such as `at("payments", "/runs")`. */
+export function at(factory: string, path: string, from?: string): string {
+  return atForge(currentForge, factory, path, from);
+}
+
+const HEALTH_COLOR: Record<string, ChipProps["color"]> = {
+  healthy: "success",
+  attention: "warning",
+  broken: "error",
+  disabled: "default",
+};
+
+/** A factory's health as a chip, with its reasons as the tooltip. */
+export function HealthChip({ health, reasons }: { health: string; reasons?: { message: string }[] }) {
+  const title = reasons?.map((r) => r.message).join("\n") ?? "";
+  return (
+    <Chip
+      component="span"
+      label={health}
+      color={HEALTH_COLOR[health] ?? "default"}
+      variant={health === "disabled" ? "outlined" : "filled"}
+      title={title || undefined}
+      sx={{ verticalAlign: "middle" }}
+    />
+  );
+}
+
+/** Calls `fn` now and every `ms` while the tab is visible. */
+export function useVisiblePoll(fn: () => Promise<void> | void, ms: number, deps: unknown[] = []) {
+  const [visible, setVisible] = useState(true);
+  useEffect(() => {
+    const read = () => setVisible(document.visibilityState !== "hidden");
+    read();
+    document.addEventListener("visibilitychange", read);
+    return () => document.removeEventListener("visibilitychange", read);
+  }, []);
+  usePoll(fn, ms, visible, deps);
+}
+
+/** "3m", "2h 5m", "4d": how long ago `iso` was, or how long from `iso` to `until`. */
+export function age(iso?: string | null, until?: number): string {
+  if (!iso) return "-";
+  const s = Math.max(0, Math.round(((until ?? Date.now()) - new Date(iso).getTime()) / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h}h ${m % 60}m`;
+  return `${Math.floor(h / 24)}d`;
 }
 
 /** Calls `fn` now and every `ms` while `active` holds. */
@@ -75,6 +138,9 @@ const STATUS_COLOR: Record<string, ChipProps["color"]> = {
   failed: "error",
   fail: "error",
   cancelled: "error",
+  skipped: "default",
+  queued: "warning",
+  scored: "success",
 };
 
 /** A run, session, visit or delivery status as a chip. */

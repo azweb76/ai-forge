@@ -13,6 +13,18 @@ export const HELP = {
   "setup.executor": { target: "building-features#2-start-the-server-with-the-executor-and-the-secrets", label: "Executors and secrets" },
   "runners.endpoints": { target: "push-and-pull-requests#in-a-container", label: "Pushing from a container" },
   "deliveries.automations": { target: "repositories#runs-from-issues", label: "Runs from issues" },
+  "fleet": { target: "operate-the-fleet#fleet-and-health", label: "Fleet and health" },
+  "fleet.runs": { target: "operate-the-fleet#runs-and-gates-across-factories", label: "Runs across factories" },
+  "fleet.gates": { target: "operate-the-fleet#runs-and-gates-across-factories", label: "Gates across factories" },
+  "fleet.runners": { target: "operate-the-fleet#runs-and-gates-across-factories", label: "The session queue" },
+  "definitions": { target: "operate-the-fleet#edit-a-factorys-files", label: "Editing a factory's files" },
+  "scores": { target: "operate-the-fleet#scores", label: "Scores and rescoring" },
+  "settings": { target: "operate-the-fleet#factory-settings", label: "Factory settings" },
+  "settings.secrets": { target: "operate-the-fleet#factory-settings", label: "Where secrets come from" },
+  "settings.identity": { target: "operate-the-fleet#factory-settings", label: "Cloud identity" },
+  "settings.intake": { target: "operate-the-fleet#factory-settings", label: "Intake URLs and schedules" },
+  "access": { target: "operate-the-fleet#access-and-history", label: "Tokens and access" },
+  "access.links": { target: "operate-the-fleet#watch-several-forges", label: "Watching several forges" },
 } satisfies Record<string, { target: DocTarget; label: string }>;
 
 export type HelpTopic = keyof typeof HELP;

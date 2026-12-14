@@ -25,11 +25,11 @@ import { GUIDES, type Guide } from "@/docs/guides.generated";
 import { HELP, type HelpTopic } from "@/docs/help";
 import { DataTable, Hint, Panel, Pre, at } from "./ui";
 
-/** The console link to a guide, or to one section of it. Docs live under the factory in view, so
- * the header and the factory switcher stay; with no factory, under `#/docs`. */
-export function docHref(factory: string | null, slug: string, section?: string): string {
+/** The console link to a guide, or to one section of it. Docs are a forge-wide page, `#/docs`;
+ * `factory` is kept so links can say where they were opened from, and is not part of the link. */
+export function docHref(_factory: string | null, slug: string, section?: string): string {
   const path = slug ? `/docs/${slug}${section ? `/${section}` : ""}` : "/docs";
-  return factory ? at(factory, path) : `#${path}`;
+  return `#${path}`;
 }
 
 /** The factory in view, which App provides, so that help panels link to the guides under it. */
@@ -305,7 +305,7 @@ function Markdown({
   return <Blocks tokens={tokens ?? all} ctx={ctx} />;
 }
 
-/** `#/f/{factory}/docs`: the guides, or one guide scrolled to a section. */
+/** `#/docs`: the guides, or one guide scrolled to a section. */
 export default function Docs({ factory, slug, section }: { factory: string | null; slug?: string; section?: string }) {
   const guide = slug ? GUIDES.find((g) => g.slug === slug) : undefined;
   useEffect(() => {

@@ -7,22 +7,33 @@
 // Phase 7: two configurations of the reference suite's task run from its pinned commit and are
 // judged, and the comparison marks the trial that ran a different executor argv. The MUI console
 // follows the system color scheme until a light or dark pick, which it keeps across reloads.
+// Phase 11: the console opens on the fleet, pages under a factory show breadcrumbs instead of a
+// switcher, old addresses redirect, Gates spans factories, a worker form creates and deletes, and
+// Access issues an operator token. See design/phases/11-fleet-console.md.
 import { expect, test, type Page } from "@playwright/test";
+import { spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { cpSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
-import { api, e2eState } from "./env";
+import { api, e2eState, repoRoot } from "./env";
 
 test.describe.configure({ mode: "serial" });
 
-/** Signs in at `path`. Once the payments test has added a second factory, a path without a
- * factory lands on the factory list, so later tests name `/console/f/default/runs`. */
-async function signIn(page: Page, path = "/console/") {
+/** Signs in at `path`, which lands on the Fleet page unless it names another one, and waits for
+ * the `heading` of that page. */
+async function signIn(page: Page, path = "/console/", heading = "Fleet") {
   await page.goto(path);
   await page.getByLabel("Operator token").fill(e2eState().token);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("heading", { name: "Runs", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible();
+}
+
+/** Moves to `hash` without reloading, so the token kept in memory stays. */
+async function go(page: Page, hash: string) {
+  await page.evaluate((h) => {
+    window.location.hash = h;
+  }, hash);
 }
 
 type Factory = { workers: { id: string; etag: string; body: string }[]; blueprint: { etag: string } };
@@ -43,10 +54,15 @@ test("the console lists the run, follows its log, and answers the gate", async (
   expect(created.status).toBe(201);
   const runId = created.body.id;
   await signIn(page);
+  await expect(page.getByRole("table", { name: "Factories of This forge" }).getByRole("link", { name: "default" })).toBeVisible();
+  await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Runs" }).click();
   const row = page.getByRole("table", { name: "Runs" }).getByRole("row").filter({ hasText: runId });
   await expect(row).toBeVisible();
   await row.getByRole("link", { name: runId }).click();
   await expect(page.getByRole("heading", { name: new RegExp(`Run ${runId}`) })).toBeVisible();
+  // The breadcrumbs name the factory, and the sidebar keeps Runs selected.
+  await expect(page.getByRole("navigation", { name: "Breadcrumbs" })).toContainText(`Factories/default/Runs/${runId}`);
+  await expect(page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Runs" })).toHaveAttribute("aria-current", "page");
 
   // The intake script prints one line a second for fifteen seconds; the log grows while it runs.
   const log = page.getByTestId("session-log");
@@ -84,7 +100,8 @@ test("the console lists the run, follows its log, and answers the gate", async (
 
 test("the runner list is listRunners and shows the registered machine", async ({ page }) => {
   await signIn(page);
-  await page.getByRole("link", { name: "Runners", exact: true }).click();
+  await go(page, "#/factories/default/runners");
+  await expect(page.getByRole("heading", { name: "Runners", exact: true })).toBeVisible();
   const { body } = await api<{ machines: { machine: string; names: string[]; provider: string }[]; endpoints: { name: string }[] }>(
     "/runners",
   );
@@ -107,8 +124,9 @@ test("saving a worker prompt writes worker.md, and a stale save keeps the editor
   const oldEtag = before.body.workers.find((w) => w.id === "implementer")!.etag;
 
   await signIn(page);
-  await page.getByRole("link", { name: "Factory", exact: true }).click();
+  await go(page, "#/factories/default/files");
   await page.getByRole("link", { name: "workers/implementer", exact: true }).click();
+  await page.getByRole("tab", { name: "YAML" }).click();
   const source = page.getByLabel("Source");
   await expect(source).toHaveValue(readFileSync(file, "utf8"));
   await source.fill((await source.inputValue()) + "\nRun the whole test suite before you finish.\n");
@@ -137,7 +155,7 @@ test("an invalid blueprint edit shows the diagnostics and leaves factory.yaml", 
   const file = join(factory, "factory.yaml");
   const before = readFileSync(file, "utf8");
   await signIn(page);
-  await page.getByRole("link", { name: "Blueprint", exact: true }).click();
+  await go(page, "#/factories/default/blueprint");
   await page.getByLabel("Worker", { exact: true }).first().waitFor();
   await page.getByRole("button", { name: "YAML", exact: true }).click();
   const yaml = page.getByLabel("The blueprint: mapping of factory.yaml");
@@ -220,7 +238,7 @@ test("the color scheme follows the system until one is picked, and the pick surv
   }
 });
 
-test("a second factory opens from its URL, and the switcher moves to default", async ({ page }) => {
+test("a second factory opens from its old URL, and the breadcrumbs move to default", async ({ page }) => {
   const { factory, root } = e2eState();
   const payments = join(root, "payments");
   cpSync(factory, payments, { recursive: true });
@@ -236,30 +254,129 @@ test("a second factory opens from its URL, and the switcher moves to default", a
   expect(run.status).toBe(201);
   expect(run.body.factory).toBe("payments");
 
-  await page.goto("/console/f/payments/runs");
-  await page.getByLabel("Operator token").fill(e2eState().token);
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("heading", { name: "Runs", exact: true })).toBeVisible();
-  await expect(page).toHaveURL(/#\/f\/payments\/runs$/);
-  const switcher = page.getByRole("combobox", { name: "Factory" });
-  await expect(switcher).toHaveValue("payments");
+  // The phase 4b address moves to #/factories/payments/runs.
+  await signIn(page, "/console/f/payments/runs", "Runs");
+  await expect(page).toHaveURL(/#\/factories\/payments\/runs$/);
+  const crumbs = page.getByRole("navigation", { name: "Breadcrumbs" });
+  await expect(crumbs).toContainText("Factories/payments/Runs");
+  // No factory switcher: the factory crumb's menu jumps to the same page in another factory.
+  await expect(page.getByRole("combobox", { name: "Factory" })).toHaveCount(0);
   const runs = page.getByRole("table", { name: "Runs" });
   await expect(runs.getByRole("row").filter({ hasText: run.body.id })).toBeVisible();
 
-  await switcher.selectOption("default");
-  await expect(page).toHaveURL(/#\/f\/default\/runs$/);
-  await expect(page.getByRole("heading", { name: "Runs", exact: true })).toBeVisible();
+  await crumbs.getByRole("button", { name: "Other factories" }).click();
+  await page.getByRole("menuitem", { name: "default" }).click();
+  await expect(page).toHaveURL(/#\/factories\/default\/runs$/);
+  await expect(crumbs).toContainText("Factories/default/Runs");
   await expect(runs.getByRole("row").filter({ hasText: run.body.id })).toHaveCount(0);
   await expect(runs.getByRole("row").nth(1)).toBeVisible();
 
-  // With two factories, signing in without a factory in the URL lists them.
-  await page.goto("/console/");
-  await page.getByLabel("Operator token").fill(e2eState().token);
-  await page.getByRole("button", { name: "Sign in" }).click();
-  const list = page.getByRole("table", { name: "Factories" });
+  // An old hash address redirects too.
+  await go(page, "#/f/payments/factory");
+  await expect(page).toHaveURL(/#\/factories\/payments\/files$/);
+
+  // With two factories, signing in still lands on the fleet, which lists both.
+  await signIn(page);
+  const list = page.getByRole("table", { name: "Factories of This forge" });
   await expect(list.getByRole("link", { name: "payments" })).toBeVisible();
   await expect(list.getByRole("link", { name: "default" })).toBeVisible();
   await cancel(run.body.id);
+});
+
+test("Gates lists gated runs from two factories and Needs a person links to them", async ({ page }) => {
+  test.setTimeout(240_000);
+  const start = async (factory: string) => {
+    const r = await api<{ id: string }>(`/factories/${factory}/runs`, { method: "POST", body: JSON.stringify({ intent: `Gate me in ${factory}` }) });
+    expect(r.status).toBe(201);
+    return r.body.id;
+  };
+  // payments needs a machine of its own: its host endpoint gets a token, and a second agent serves it.
+  const { api: forgeApi, root } = e2eState();
+  const issued = await api<{ token: string }>("/factories/payments/runner-endpoints/host", {
+    method: "PUT",
+    body: JSON.stringify({ provider: "host", shared: false, rotateToken: true }),
+  });
+  expect(issued.status).toBe(200);
+  const agent = spawn(
+    process.env.FORGE_BIN ?? join(repoRoot, "target/debug/forge"),
+    ["agent", "--machine", "e2e-payments", "--workdir", join(root, "agent-payments"), "--poll-seconds", "1"],
+    {
+      env: {
+        ...process.env,
+        FORGE_API: forgeApi,
+        FORGE_RUNNER_TOKEN: issued.body.token,
+        FORGE_RUNNER_ALLOWED_EXECUTABLES: "/bin/sh",
+        FORGE_AGENT_REPO_URL: `file://${root}/srv/{owner}/{name}.git`,
+      },
+      stdio: "ignore",
+    },
+  );
+  const ids = { default: await start("default"), payments: await start("payments") };
+  try {
+    // Each run reaches the freeze gate once its intake and spec sessions finish.
+    for (const [factory, id] of Object.entries(ids)) {
+      await expect
+        .poll(async () => (await api<{ status: string }>(`/factories/${factory}/runs/${id}`)).body.status, { timeout: 180_000 })
+        .toBe("gated");
+    }
+    await signIn(page);
+    const needs = page.getByRole("table", { name: "Needs a person" });
+    await expect(needs.getByRole("row").filter({ hasText: ids.payments })).toContainText("Gate freeze on stage spec");
+
+    await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Gates" }).click();
+    const gates = page.getByRole("table", { name: "Open gates" });
+    await expect(gates.getByRole("row").filter({ hasText: ids.default })).toBeVisible();
+    await expect(gates.getByRole("row").filter({ hasText: ids.payments })).toBeVisible();
+    await gates.getByRole("link", { name: ids.payments }).click();
+    await expect(page.getByRole("navigation", { name: "Breadcrumbs" })).toContainText(`Factories/payments/Runs/${ids.payments}`);
+    await expect(page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Gates" })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("region", { name: "Gate spec/freeze" })).toBeVisible();
+  } finally {
+    await api(`/factories/default/runs/${ids.default}/cancel`, { method: "POST" });
+    await api(`/factories/payments/runs/${ids.payments}/cancel`, { method: "POST" });
+    agent.kill();
+  }
+});
+
+test("a worker created from the Workers form writes worker.md, and a worker a stage names cannot be deleted", async ({ page }) => {
+  const { factory } = e2eState();
+  await signIn(page);
+  await go(page, "#/factories/default/workers");
+  await expect(page.getByRole("heading", { name: "Workers", exact: true })).toBeVisible();
+  await page.getByLabel("New worker name").fill("reviewer");
+  await page.getByRole("button", { name: "Create worker" }).click();
+  await expect(page.getByRole("tab", { name: "Form" })).toHaveAttribute("aria-selected", "true");
+  await page.getByLabel("description").fill("Reviews the change.");
+  await page.getByLabel("Prompt").fill("You review the change and say what to fix.\n");
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.getByRole("main").getByRole("status")).toContainText("Saved workers/reviewer/worker.md");
+  const text = readFileSync(join(factory, "workers/reviewer/worker.md"), "utf8");
+  expect(text).toContain("description: Reviews the change.");
+  expect(text).toContain("You review the change");
+
+  // The new worker deletes; a worker the blueprint names is refused with the diagnostic.
+  page.once("dialog", (d) => void d.accept());
+  await page.getByRole("button", { name: "Delete" }).click();
+  await page.waitForURL(/#\/factories\/default\/workers$/);
+  expect(existsSync(join(factory, "workers/reviewer/worker.md"))).toBe(false);
+  await page.getByRole("table", { name: "Workers" }).getByRole("link", { name: "planner", exact: true }).click();
+  page.once("dialog", (d) => void d.accept());
+  await page.getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByRole("main").getByRole("alert")).toContainText("planner");
+  expect(existsSync(join(factory, "workers/planner/worker.md"))).toBe(true);
+});
+
+test("an admin creates an operator token for one factory on Access, and History shows the write", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Access" }).click();
+  const ops = page.getByRole("region", { name: "Operator tokens" });
+  await ops.getByRole("checkbox", { name: "payments" }).check();
+  await ops.getByRole("button", { name: "Create operator token" }).click();
+  await expect(ops.getByLabel("New token")).toContainText("forge_op_");
+  const { body } = await api<{ tokens: { id: string; factories: string[] }[] }>("/operator-tokens");
+  expect(body.tokens.some((t) => t.factories.join() === "payments")).toBe(true);
+  await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "History" }).click();
+  await expect(page.getByRole("table", { name: "Audit log" }).getByRole("row").filter({ hasText: "createOperatorToken" }).first()).toBeVisible();
 });
 
 test("a signed Sentry delivery shows its matched automation and its run", async ({ page }) => {
@@ -281,10 +398,7 @@ test("a signed Sentry delivery shows its matched automation and its run", async 
   expect(out.status).toBe("dispatched");
   const runId = out.runs[0];
 
-  await page.goto("/console/f/default/deliveries");
-  await page.getByLabel("Operator token").fill(e2eState().token);
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("heading", { name: "Deliveries", exact: true })).toBeVisible();
+  await signIn(page, "/console/f/default/deliveries", "Deliveries");
   const row = page.getByRole("table", { name: "Deliveries" }).getByRole("row").filter({ hasText: out.id });
   await expect(row).toContainText("webhook sentry");
   await expect(row).toContainText("dispatched");
@@ -302,8 +416,7 @@ test("a signed Sentry delivery shows its matched automation and its run", async 
 test("benchmark trials compare per configuration and mark a different executor argv", async ({ page }) => {
   // Three trials, each a stage session and a judge on the one agent.
   test.setTimeout(360_000);
-  await signIn(page, "/console/f/default/runs");
-  await page.getByRole("link", { name: "Benchmarks" }).click();
+  await signIn(page, "/console/#/factories/default/benchmarks", "Benchmarks");
   await page.getByRole("table", { name: "Suites" }).getByRole("link", { name: "Implementation bench" }).click();
   await expect(page.getByRole("heading", { name: "Implementation bench" })).toBeVisible();
 
@@ -365,12 +478,12 @@ async function cancel(id: string) {
 }
 
 test("the guides open from the nav and from a page's help button", async ({ page }) => {
-  await signIn(page, "/console/f/default/runs");
+  await signIn(page, "/console/#/factories/default/runs", "Runs");
   await page.getByRole("button", { name: /^Help: Choosing repositories/ }).click();
   const help = page.getByRole("dialog");
   await expect(help.getByRole("heading", { name: "Deferred repositories: choose per run" })).toBeVisible();
   await help.getByRole("link", { name: "Open the full guide" }).click();
-  await expect(page).toHaveURL(/#\/f\/default\/docs\/repositories\/deferred-repositories-choose-per-run$/);
+  await expect(page).toHaveURL(/#\/docs\/repositories\/deferred-repositories-choose-per-run$/);
   await expect(page.getByRole("heading", { name: "Point a run at any repository", level: 1 })).toBeVisible();
 
   await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Docs" }).click();

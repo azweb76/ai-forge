@@ -39,6 +39,16 @@ export default function RunView({ session, runId }: { session: Session; runId: s
   const moving = !run || !FINISHED.has(run.status) || run.sessions.some((s) => !SESSION_FINISHED.has(s.status));
   usePoll(load, 2000, moving, [runId]);
 
+  /** `rescoreRun`: judges a visit (or, with none, the task) again; the earlier decision stays. */
+  async function rescore(visit: number | undefined) {
+    const { error } = await api.POST("/factories/{factory}/runs/{runId}/rescore", {
+      params: { path: { factory: session.factory, runId } },
+      body: visit === undefined ? {} : { visit },
+    });
+    if (error) setError(describe(error));
+    await load();
+  }
+
   if (error && !run) return <Notice tone="bad">{error}</Notice>;
   if (!run) return <Hint>Loading…</Hint>;
 
@@ -148,7 +158,7 @@ export default function RunView({ session, runId }: { session: Session; runId: s
                 <TableCell>{v.attempts}</TableCell>
                 <TableCell>{v.next ?? ""}</TableCell>
                 <TableCell>
-                  <Scores scores={v.scores} decisions={run.scoring.filter((d) => d.visit === v.seq)} />
+                  <Scores scores={v.scores} decisions={run.scoring.filter((d) => d.visit === v.seq)} onRescore={() => rescore(v.seq)} />
                 </TableCell>
               </TableRow>
             ))}
@@ -164,6 +174,7 @@ export default function RunView({ session, runId }: { session: Session; runId: s
           <Scores
             scores={run.scores.filter((s) => s.visit === undefined)}
             decisions={run.scoring.filter((d) => d.target === "task")}
+            onRescore={() => rescore(undefined)}
           />
         </Panel>
       ) : null}
@@ -226,15 +237,32 @@ export default function RunView({ session, runId }: { session: Session; runId: s
 
 /** A visit's (or the task's) scores: the label, its score, and whether it met `passingScore`.
  * Judges still at work, judges that failed, and scorers not sampled show as such. */
-function Scores({ scores, decisions }: { scores: Schemas["ScoreView"][]; decisions: Schemas["ScoreDecision"][] }) {
-  const open = decisions.filter((d) => d.status !== "scored");
+function Scores({
+  scores,
+  decisions,
+  onRescore,
+}: {
+  scores: Schemas["ScoreView"][];
+  decisions: Schemas["ScoreDecision"][];
+  onRescore?: () => void;
+}) {
+  const open = decisions.filter((d) => d.status !== "scored" && !d.supersededAt);
   if (scores.length === 0 && open.length === 0) return null;
+  const current = scores.filter((s) => !s.supersededAt);
+  const earlier = scores.filter((s) => s.supersededAt);
   return (
     <Box component="ul" sx={{ listStyle: "none", m: 0, p: 0 }}>
-      {scores.map((s) => (
+      {current.map((s) => (
         <li key={`${s.scorer}/${s.sessionId ?? s.createdAt}`} data-testid="visit-score" title={`${s.scorer}: passing score ${s.passingScore}`}>
           <Muted>{s.scorer}:</Muted> <strong>{s.label}</strong> {s.score}{" "}
           <Tone tone={s.passed ? "good" : "bad"}>{s.passed ? "passed" : "below passing"}</Tone>
+        </li>
+      ))}
+      {earlier.map((s) => (
+        <li key={`${s.scorer}/${s.sessionId ?? s.createdAt}/old`} title={`superseded ${s.supersededAt}`}>
+          <Muted>
+            {s.scorer}: {s.label} {s.score} (superseded)
+          </Muted>
         </li>
       ))}
       {open.map((d) => (
@@ -244,6 +272,13 @@ function Scores({ scores, decisions }: { scores: Schemas["ScoreView"][]; decisio
           </Muted>
         </li>
       ))}
+      {onRescore && current.length > 0 && open.length === 0 ? (
+        <li>
+          <Button size="small" onClick={onRescore}>
+            Rescore
+          </Button>
+        </li>
+      ) : null}
     </Box>
   );
 }
@@ -403,7 +438,7 @@ function Trigger({ session, trigger }: { session: Session; trigger: Schemas["Run
   return (
     <>
       automation{" "}
-      <A href={at(session.factory, `/factory/automations/${encodeURIComponent(trigger.automation)}`)}>
+      <A href={at(session.factory, `/automations/${encodeURIComponent(trigger.automation)}`)}>
         {trigger.automation}
       </A>
       , {what.trim()}

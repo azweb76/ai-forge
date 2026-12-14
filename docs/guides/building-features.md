@@ -38,7 +38,7 @@ Forge runs phases 1 to 8 today. Phase 10, contributions to any repository, is de
 
 ## The moving parts
 
-- **Factory.** A directory with `factory.yaml`, workers, stages, runners and automations. `factory.yaml` lists the repositories a run may use. The console's Factory page edits these files.
+- **Factory.** A directory with `factory.yaml`, workers, stages, runners and automations. `factory.yaml` lists the repositories a run may use. The console edits these files: each kind has its own page under the factory, and Files lists them all.
 - **Run.** One request, with an intent, walked through the blueprint. Start one from the Runs page, with `forge run start`, or from an automation.
 - **Stage and session.** Each stage visit is a session. A runner claims it, clones the run's repositories into a fresh workspace at `repos/<owner>/<name>`, writes the secrets the worker declares, and starts the agent.
 - **Runner.** `forge agent` on a machine, with `--provider host` (on the machine itself) or `--provider docker` (in a fresh container per session).
@@ -51,7 +51,7 @@ This walks the example factory in `examples/spec-driven`, which turns a request 
 
 ### 1. Point the factory at your repository
 
-In `factory.yaml` (on the console's Factory page, or in your editor):
+In `factory.yaml` (under the factory's Files in the console, or in your editor):
 
 ```yaml
 codeForges: [github]

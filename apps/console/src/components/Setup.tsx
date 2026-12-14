@@ -11,7 +11,7 @@ import Grid from "@mui/material/Grid";
 import Typography from "@mui/material/Typography";
 import { A, Diagnostics, Field, Hint, Notice, Panel, at } from "./ui";
 import { HelpHeading } from "./Docs";
-import { AddFactory } from "./App";
+import { AddFactory } from "./Settings";
 
 type Step = { label: string; state: "waiting" | "done" | "skipped" | "failed"; detail?: string; problem?: Schemas["Problem"] };
 
@@ -64,7 +64,7 @@ export default function Setup({
       </Typography>
       {view.factory ? <EditFactory session={session} view={view} onDone={load} /> : <NewFactory session={session} view={view} onDone={load} />}
       <Executor session={session} />
-      {session.admin ? <AddFactory api={session.api} onAdded={onFactoriesChanged} /> : null}
+      {session.admin ? <Panel><AddFactory api={session.api} forge={session.forge} onAdded={onFactoriesChanged} /></Panel> : null}
     </>
   );
 }
@@ -244,7 +244,7 @@ function EditFactory({ session, view, onDone }: { session: Session; view: Schema
       </form>
       {result ? <StepList steps={[result]} /> : null}
       <Hint sx={{ mt: 2, mb: 0 }}>
-        Workers, prompts and runners are on the <A href={at(session.factory, "/factory")}>Factory</A> page; stages on the{" "}
+        Workers, prompts and runners are on the <A href={at(session.factory, "/files")}>Files</A> page; stages on the{" "}
         <A href={at(session.factory, "/blueprint")}>Blueprint</A> page.
       </Hint>
     </Panel>

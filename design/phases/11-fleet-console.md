@@ -1,5 +1,7 @@
 # Phase 11 — Fleet console
 
+> **Status (2026-12-14): built**, except the parts that need phase 10 (publishing factory changes as a pull request, Changes, Repositories, Contributions, code hosts) and phase 9 (pool settings), which stay hidden until those phases land. Rename is not offered yet: create the new file and delete the old one.
+
 Show every factory's state on one page, and let the console manage everything about a factory: its lifecycle, its definition, where it runs, its intake, its secrets and identity, and who can reach it. The console stays a client of the same HTTP API as the CLI. Nothing here opens SQLite from the browser or keeps a second copy of a factory.
 
 This phase depends on [phase 4](04-console.md) and [phase 4b](04b-factories.md). It shows phase 9 and phase 10 surfaces when those phases are built, and hides them until then (see [Later phases](#later-phases)).

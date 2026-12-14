@@ -51,7 +51,7 @@ See [Point a run at any repository](repositories.md#private-repositories) and [P
 
 ## 3. Add it to the factory
 
-In `factory.yaml`, on the console's Factory page or in your editor:
+In `factory.yaml`, under the factory's Files in the console, or in your editor:
 
 ```yaml
 repositories:

@@ -309,7 +309,7 @@ function StageForm({
               onChange={(e) => onChange({ ...stage, prompt: { ...(stage.prompt ?? {}), file: e.target.value } })}
             />
             {promptFile ? (
-              <Button href={at(factory, `/factory/prompts/${promptFile}`)} sx={{ whiteSpace: "nowrap", flexShrink: 0 }}>
+              <Button href={at(factory, `/files/prompts/${promptFile}`)} sx={{ whiteSpace: "nowrap", flexShrink: 0 }}>
                 Edit prompt
               </Button>
             ) : null}

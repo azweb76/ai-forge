@@ -15,7 +15,9 @@ import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
-import { DataTable, Field, Hint, Notice, Panel, Pre, SelectField, Tone, When, usePoll } from "./ui";
+import { A, DataTable, Field, Hint, Notice, Panel, Pre, SelectField, Tone, When, at, usePoll } from "./ui";
+import { QueueTable } from "./Lists";
+import { useForges } from "./forges";
 import { HelpHeading } from "./Docs";
 
 /** `listRunners`: the machines that registered and the endpoints with tokens. `putRunnerEndpoint`
@@ -34,6 +36,36 @@ export default function Runners({ session }: { session: Session }) {
     } else setError(describe(error));
   };
   usePoll(load, 5000, true, [session.factory]);
+  const [queue, setQueue] = useState<Schemas["QueuedSession"][] | null>(null);
+  usePoll(
+    async () => {
+      const { data } = await api.GET("/factories/{factory}/sessions", { params: { path: { factory: session.factory } } });
+      if (data) setQueue(data.sessions);
+    },
+    5000,
+    true,
+    [session.factory],
+  );
+  const { forges } = useForges();
+  const forge = forges.find((f) => f.id === session.forge)!;
+
+  /** `putRunnerEndpoint` without `rotateToken`: changes the endpoint and keeps its token. */
+  async function keep(e: Schemas["EndpointView"], shared: boolean) {
+    setError(null);
+    const { error } = await api.PUT("/factories/{factory}/runner-endpoints/{name}", {
+      params: { path: { factory: session.factory, name: e.name } },
+      body: { provider: e.provider as "host" | "docker", tokenEnv: e.tokenEnv, shared, rotateToken: false },
+    });
+    if (error) setError(describe(error));
+    await load();
+  }
+  async function remove(name: string) {
+    if (!window.confirm(`Delete endpoint ${name}? Its token stops working at once.`)) return;
+    setError(null);
+    const { error } = await api.DELETE("/factories/{factory}/runner-endpoints/{name}", { params: { path: { factory: session.factory, name } } });
+    if (error) setError(describe(error));
+    await load();
+  }
   const shared = new Set((list?.endpoints ?? []).filter((e) => e.shared).map((e) => `${e.factory}/${e.name}`));
   useEffect(() => {
     void api.GET("/factories/{factory}/tree", { params: { path: { factory: session.factory } } }).then(({ data }) => setFiles((data?.runners ?? []).map((r) => r.id)));
@@ -100,6 +132,29 @@ export default function Runners({ session }: { session: Session }) {
           </DataTable>
         )}
       </Panel>
+      <Panel label="Queue">
+        <Typography variant="h2" gutterBottom>
+          Queue
+        </Typography>
+        {queue === null ? <Hint>Loading…</Hint> : <QueueTable rows={queue.map((q) => ({ ...q, forge }))} />}
+      </Panel>
+      <Panel label="Runner files">
+        <Typography variant="h2" gutterBottom>
+          Runner files
+        </Typography>
+        {files.length === 0 ? (
+          <Hint>No runner file: stages run on the host runner.</Hint>
+        ) : (
+          <Stack direction="row" spacing={2} useFlexGap sx={{ flexWrap: "wrap", mb: 1 }}>
+            {files.map((f) => (
+              <A key={f} href={at(session.factory, `/runners/${encodeURIComponent(f)}`)}>
+                {f}
+              </A>
+            ))}
+          </Stack>
+        )}
+        <A href={at(session.factory, "/runners/new-runner")}>New runner file</A>
+      </Panel>
       <Panel>
         <HelpHeading variant="h2" topic="runners.endpoints">
           Endpoints
@@ -113,6 +168,7 @@ export default function Runners({ session }: { session: Session }) {
                 <TableCell>Shared</TableCell>
                 <TableCell>Token variable</TableCell>
                 <TableCell>Token issued</TableCell>
+                <TableCell>Actions</TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
@@ -126,6 +182,16 @@ export default function Runners({ session }: { session: Session }) {
                   </TableCell>
                   <TableCell>
                     <When at={e.createdAt} />
+                  </TableCell>
+                  <TableCell>
+                    <Stack direction="row" spacing={1}>
+                      <Button size="small" onClick={() => keep(e, !e.shared)}>
+                        {e.shared ? "Stop sharing" : "Share"}
+                      </Button>
+                      <Button size="small" color="error" onClick={() => remove(e.name)}>
+                        Delete
+                      </Button>
+                    </Stack>
                   </TableCell>
                 </TableRow>
               ))}

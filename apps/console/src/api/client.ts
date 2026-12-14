@@ -7,9 +7,10 @@ export type Schemas = components["schemas"];
 export type Client = ReturnType<typeof createClient<paths>>;
 export type Problem = Schemas["Problem"];
 
-/** A client that sends `token` as the bearer credential. The token lives only in memory. */
-export function client(token: string): Client {
-  const c = createClient<paths>({ baseUrl: window.location.origin });
+/** A client that sends `token` as the bearer credential to `baseUrl`, this page's own forge by
+ * default or a linked forge. The token lives only in memory and goes only to that forge. */
+export function client(token: string, baseUrl?: string): Client {
+  const c = createClient<paths>({ baseUrl: baseUrl ?? window.location.origin });
   const auth: Middleware = {
     onRequest({ request }) {
       request.headers.set("Authorization", `Bearer ${token}`);
