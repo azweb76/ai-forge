@@ -803,6 +803,24 @@ pub async fn claim_session(state: Arc<AppState>, req: Request) -> Response {
         }
         runs::ClaimOutcome::Claimed(c) => *c,
     };
+    // Phase 10: git credentials, minted now and never stored. A failure fails the attempt.
+    let git = match crate::contrib::session_credentials(&state, &c.run_id, &c.factory, &c.packet).await {
+        Ok(g) => g,
+        Err(why) => {
+            let (sid, lease) = (c.session_id.clone(), c.lease_id.clone());
+            let reason = format!("git credentials: {why}");
+            tracing::warn!("session {sid}: {reason}");
+            let _ = tx(&state, move |tx, env| {
+                runs::fail_claimed(tx, env, &sid, &lease, &reason)
+            })
+            .await;
+            return json_ok(json!({ "claimed": false }));
+        }
+    };
+    let mut c = c;
+    for (k, v) in git.secrets {
+        c.secrets.entry(k).or_insert(v);
+    }
     let prompt = packet::render_prompt(&c.packet, &packet::nonce());
     let mut session = json!({
         "sessionId": c.session_id,
@@ -821,6 +839,9 @@ pub async fn claim_session(state: Arc<AppState>, req: Request) -> Response {
         "missingSecrets": c.missing_secrets,
         "runner": runner_view(&c.runner, c.runner_spec.as_ref()),
     });
+    if !git.credentials.is_empty() {
+        session["gitCredentials"] = Value::Array(git.credentials);
+    }
     let (platform, capabilities) = session_platform(c.runner_spec.as_ref());
     session["platform"] = platform;
     session["capabilities"] = capabilities;
@@ -1072,6 +1093,10 @@ pub async fn submit_session_result(state: Arc<AppState>, req: Request) -> Respon
     .await;
     match res {
         Ok((a, run, kind)) => {
+            // Phase 10: a stage with `x-forge.openPullRequest` opens its pull request now.
+            if kind == "stage" {
+                crate::contrib::open_pending(&state, Some(run.clone())).await;
+            }
             // A stored visit, or a run that reached `done`, is scored before the runner hears back.
             if kind != "scorer" {
                 score_client(&state, &run).await;

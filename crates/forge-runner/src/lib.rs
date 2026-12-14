@@ -16,6 +16,7 @@ pub mod diff;
 pub mod docker;
 pub mod host;
 pub mod proxy;
+pub mod push;
 pub mod runner;
 
 pub use runner::{Provider, RunnerArgs, run};

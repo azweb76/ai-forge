@@ -200,6 +200,144 @@ impl<'a> Ctx<'a> {
         self.skills();
         self.budget();
         self.status_thresholds();
+        self.contributions();
+    }
+
+    // ---- contributions (phase 10) -------------------------------------------------------
+
+    /// `x-forge.repositoryPolicy` and `x-forge.branchPrefix` in `factory.yaml`, each worker's
+    /// `x-forge.contribute`, each stage's `x-forge.openPullRequest`, and each automation's
+    /// `x-forge.repository` and `x-forge.repositoryLabels`.
+    fn contributions(&mut self) {
+        let f = self.f;
+        for (ptr, msg) in crate::hosts::check_policy(&f.value) {
+            self.err("x-forge-repository-policy", FACTORY, Some(f), &ptr, msg);
+        }
+        if let Some(p) = f.value.pointer("/x-forge/branchPrefix")
+            && !p.as_str().is_some_and(crate::hosts::branch_prefix_ok)
+        {
+            self.err(
+                "x-forge-branch-prefix",
+                FACTORY,
+                Some(f),
+                "/x-forge/branchPrefix",
+                "x-forge.branchPrefix must be a plain branch prefix, such as `forge/`",
+            );
+        }
+        let t = self.tree;
+        let mut contributing = false;
+        for w in &t.workers {
+            let Some(m) = &w.data else { continue };
+            let v = m.front.value.pointer("/x-forge/contribute");
+            match v {
+                None | Some(Value::Bool(_)) => {}
+                Some(Value::String(s)) if s == "agent" || s == "managed" => {}
+                Some(_) => self.err(
+                    "x-forge-contribute",
+                    &w.file,
+                    Some(&m.front),
+                    "/x-forge/contribute",
+                    "x-forge.contribute must be true, false or `agent`",
+                ),
+            }
+            if crate::hosts::Contribute::of(&m.front.value) != crate::hosts::Contribute::None {
+                contributing = true;
+            }
+        }
+        let stages: Vec<(String, Value)> = self
+            .blueprint
+            .as_ref()
+            .map(|bp| {
+                bp.stages
+                    .iter()
+                    .filter_map(|st| f.value.pointer(&st.pointer).map(|n| (st.pointer.clone(), n.clone())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (ptr, node) in stages {
+            let Some(o) = node.pointer("/x-forge/openPullRequest") else {
+                continue;
+            };
+            let base = format!("{ptr}/x-forge/openPullRequest");
+            let Some(map) = o.as_object() else {
+                self.err(
+                    "x-forge-open-pull-request",
+                    FACTORY,
+                    Some(f),
+                    &base,
+                    "x-forge.openPullRequest must be a mapping",
+                );
+                continue;
+            };
+            for (k, v) in map {
+                let ok = match k.as_str() {
+                    "title" => v.is_string(),
+                    "draft" => v.is_boolean(),
+                    "labels" | "reviewers" => v.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
+                    _ => {
+                        self.warn(
+                            "x-forge-open-pull-request",
+                            FACTORY,
+                            Some(f),
+                            &format!("{base}/{k}"),
+                            format!("x-forge.openPullRequest.{k} is not a setting the server knows; it is ignored"),
+                        );
+                        true
+                    }
+                };
+                if !ok {
+                    self.err(
+                        "x-forge-open-pull-request",
+                        FACTORY,
+                        Some(f),
+                        &format!("{base}/{k}"),
+                        format!("x-forge.openPullRequest.{k} has the wrong type"),
+                    );
+                }
+            }
+            if !contributing {
+                self.warn(
+                    "x-forge-open-pull-request",
+                    FACTORY,
+                    Some(f),
+                    &base,
+                    "a stage opens a pull request, but no worker sets x-forge.contribute, so no branch is ever pushed",
+                );
+            }
+        }
+        for a in &t.automations {
+            let Some(m) = &a.data else { continue };
+            let v = &m.front.value;
+            if let Some(r) = v.pointer("/x-forge/repository")
+                && r.as_str() != Some("delivery")
+            {
+                self.err(
+                    "x-forge-repository",
+                    &a.file,
+                    Some(&m.front),
+                    "/x-forge/repository",
+                    "x-forge.repository must be `delivery`",
+                );
+            }
+            if let Some(l) = v.pointer("/x-forge/repositoryLabels") {
+                let prefix_ok = l.get("prefix").is_none_or(Value::is_string);
+                let map_ok = l.get("map").is_none_or(|m| {
+                    m.as_object().is_some_and(|m| {
+                        m.values()
+                            .all(|t| t.as_str().is_some_and(|t| crate::hosts::parse_path(t).is_ok()))
+                    })
+                });
+                if !l.is_object() || !prefix_ok || !map_ok {
+                    self.err(
+                        "x-forge-repository-labels",
+                        &a.file,
+                        Some(&m.front),
+                        "/x-forge/repositoryLabels",
+                        "x-forge.repositoryLabels takes `prefix` (a string) and `map` (label to host/owner/name)",
+                    );
+                }
+            }
+        }
     }
 
     // ---- x-forge.status (phase 11) ----------------------------------------------------------

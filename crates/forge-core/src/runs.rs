@@ -16,6 +16,7 @@
 
 use crate::blueprint::{Blueprint, Edge, Stage};
 use crate::diagnostics::{Diagnostic, Severity};
+use crate::hosts;
 use crate::packet;
 use crate::resolve::{self, Resolved};
 use crate::snapshot::Snapshot;
@@ -63,20 +64,13 @@ pub(crate) type R<T> = Result<T, EngineError>;
 // ---- requests and results ------------------------------------------------------------------
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct RepositoryRef {
-    pub owner: String,
-    pub name: String,
-    #[serde(default)]
-    pub code_forge: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateRun {
     pub intent: String,
+    /// Repositories to prepare besides the factory's: a listed one by owner and name, any
+    /// other by `{host, owner, name}` or `url` (phase 10).
     #[serde(default)]
-    pub repositories: Vec<RepositoryRef>,
+    pub repositories: Vec<hosts::Target>,
     /// `automations/<name>/automation.md` to start the run from.
     #[serde(default)]
     pub automation: Option<String>,
@@ -219,8 +213,32 @@ pub struct SessionResult {
     pub open_gates: Vec<String>,
     #[serde(default)]
     pub next: Option<String>,
+    /// A URL the agent opened (phase 2), or `{title, body}` for the pull request Forge opens
+    /// when the stage declares `x-forge.openPullRequest` (phase 10).
     #[serde(default)]
-    pub pull_request: Option<String>,
+    pub pull_request: Option<Value>,
+}
+
+impl SessionResult {
+    /// The pull request URL the agent reported, when it reported one.
+    pub fn pull_request_url(&self) -> Option<&str> {
+        let u = match self.pull_request.as_ref()? {
+            Value::String(s) => s.as_str(),
+            v => v.get("url")?.as_str()?,
+        };
+        (u.starts_with("https://") || u.starts_with("http://")).then_some(u)
+    }
+}
+
+/// A branch the runner pushed for a session (phase 10).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Pushed {
+    pub host: String,
+    pub owner: String,
+    pub name: String,
+    pub branch: String,
+    pub head_commit: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -238,6 +256,9 @@ pub struct SubmitResult {
     /// [`DIFF_CAP`] bytes.
     #[serde(default)]
     pub diff: Option<String>,
+    /// Branches the runner pushed after the agent exited (phase 10).
+    #[serde(default)]
+    pub pushed: Vec<Pushed>,
 }
 
 /// The most of a visit's repository diff that is kept, and that a judge reads.
@@ -570,11 +591,15 @@ fn budget(factory: &Value) -> Result<(i64, i64, i64), Vec<Diagnostic>> {
 }
 
 /// The repositories a run prepares: those not `deferred`, each worker's `requiredRepos`, and the
-/// deferred ones the request names. Unique by forge, owner and name.
+/// ones the request names. A named repository the factory lists is prepared as listed; any other
+/// passes `x-forge.repositoryPolicy` (phase 10). Unique by host, owner and name. Each entry
+/// records its host, clone URL, write mode (`direct`, `fork` or `auto`) and why it was allowed.
 fn repositories(
+    tx: &Transaction,
+    factory_id: &str,
     factory: &Value,
     required: &[Value],
-    requested: &[RepositoryRef],
+    requested: &[hosts::Target],
 ) -> Result<Vec<Value>, Vec<Diagnostic>> {
     let default_forge = factory
         .get("codeForges")
@@ -600,43 +625,57 @@ fn repositories(
             ))
         })
         .collect();
-    let mut out: Vec<(String, String, String)> = Vec::new();
-    let mut add = |k: (String, String, String)| {
-        if !out.contains(&k) {
+    let known = hosts::all(tx, Some(factory)).unwrap_or_default();
+    let policy = hosts::Policy::of(factory);
+    // (codeForge, host, owner, name, why, base)
+    type Entry = (String, String, String, String, String, Option<String>);
+    let mut out: Vec<Entry> = Vec::new();
+    let mut add = |k: Entry| {
+        if !out.iter().any(|e| e.1 == k.1 && e.2 == k.2 && e.3 == k.3) {
             out.push(k);
+        } else if k.5.is_some()
+            && let Some(e) = out.iter_mut().find(|e| e.1 == k.1 && e.2 == k.2 && e.3 == k.3)
+        {
+            e.5 = k.5;
         }
+    };
+    let listed_entry = |f: &str, o: &str, n: &str| -> Entry {
+        (
+            f.into(),
+            hosts::host_for_forge(f),
+            o.into(),
+            n.into(),
+            "listed".into(),
+            None,
+        )
     };
     for (f, o, n, deferred) in &listed {
         if !deferred {
-            add((f.clone(), o.clone(), n.clone()));
+            add(listed_entry(f, o, n));
         }
     }
     let mut bad = Vec::new();
-    let mut find = |owner: &str, name: &str, forge: Option<&str>, what: &str| {
+    let find = |owner: &str, name: &str, forge: Option<&str>, what: &str| -> Result<Entry, Box<Diagnostic>> {
         let hits: Vec<_> = listed
             .iter()
             .filter(|(f, o, n, _)| o == owner && n == name && forge.is_none_or(|x| x == f))
             .collect();
         match hits.as_slice() {
-            [one] => Some((one.0.clone(), one.1.clone(), one.2.clone())),
-            [] => {
-                bad.push(diagnostic(
-                    "run-repository",
-                    "factory.yaml",
-                    "/repositories",
-                    format!("{what} {owner}/{name} is not in factory.yaml repositories"),
-                ));
-                None
-            }
-            _ => {
-                bad.push(diagnostic(
-                    "run-repository",
-                    "factory.yaml",
-                    "/repositories",
-                    format!("{what} {owner}/{name} is on more than one forge; name its codeForge"),
-                ));
-                None
-            }
+            [one] => Ok(listed_entry(&one.0, &one.1, &one.2)),
+            [] => Err(Box::new(diagnostic(
+                "run-repository",
+                "factory.yaml",
+                "/repositories",
+                format!(
+                    "{what} {owner}/{name} is not in factory.yaml repositories; name it by URL or host to target a repository the factory does not list"
+                ),
+            ))),
+            _ => Err(Box::new(diagnostic(
+                "run-repository",
+                "factory.yaml",
+                "/repositories",
+                format!("{what} {owner}/{name} is on more than one forge; name its codeForge"),
+            ))),
         }
     };
     let mut wanted = Vec::new();
@@ -647,24 +686,162 @@ fn repositories(
         ) else {
             continue;
         };
-        if let Some(k) = find(o, n, r.get("codeForge").and_then(Value::as_str), "required repository") {
-            wanted.push(k);
+        match find(o, n, r.get("codeForge").and_then(Value::as_str), "required repository") {
+            Ok(k) => wanted.push(k),
+            Err(d) => bad.push(*d),
         }
     }
+    let mut by_id = Vec::new();
     for r in requested {
-        if let Some(k) = find(&r.owner, &r.name, r.code_forge.as_deref(), "requested repository") {
+        let base = r.base.clone().filter(|b| !b.trim().is_empty());
+        if let Some(b) = &base
+            && !hosts::branch_prefix_ok(b)
+        {
+            bad.push(diagnostic(
+                "run-repository",
+                "",
+                "/repositories",
+                format!("base `{b}` is not a plain branch name"),
+            ));
+            continue;
+        }
+        let id = if let Some(u) = &r.url {
+            match hosts::parse_url(u) {
+                Ok(id) => id,
+                Err(e) => {
+                    bad.push(diagnostic("run-repository", "", "/repositories", e));
+                    continue;
+                }
+            }
+        } else if let Some(h) = &r.host {
+            match (&r.owner, &r.name) {
+                (Some(o), Some(n)) => match hosts::parse_path(&format!("{h}/{o}/{n}")) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        bad.push(diagnostic("run-repository", "", "/repositories", e));
+                        continue;
+                    }
+                },
+                _ => {
+                    bad.push(diagnostic(
+                        "run-repository",
+                        "",
+                        "/repositories",
+                        "a repository named by host needs owner and name".into(),
+                    ));
+                    continue;
+                }
+            }
+        } else {
+            match (&r.owner, &r.name) {
+                (Some(o), Some(n)) => match find(o, n, r.code_forge.as_deref(), "requested repository") {
+                    Ok(mut k) => {
+                        k.5 = base;
+                        wanted.push(k);
+                    }
+                    Err(d) => bad.push(*d),
+                },
+                _ => bad.push(diagnostic(
+                    "run-repository",
+                    "",
+                    "/repositories",
+                    "a repository needs owner and name, host, owner and name, or url".into(),
+                )),
+            }
+            continue;
+        };
+        by_id.push((id, base));
+    }
+    for (id, base) in by_id {
+        // A listed repository named by URL is the listed one.
+        if let Some((f, o, n, _)) = listed
+            .iter()
+            .find(|(f, o, n, _)| hosts::host_for_forge(f) == id.host && *o == id.owner && *n == id.name)
+        {
+            let mut k = listed_entry(f, o, n);
+            k.5 = base;
             wanted.push(k);
+            continue;
+        }
+        let Some(host) = known.iter().find(|h| h.host == id.host) else {
+            bad.push(diagnostic(
+                "run-repository",
+                "",
+                "/repositories",
+                format!(
+                    "{} is on `{}`, which is not a known code host; add it with putCodeHost or x-forge.forgeHosts",
+                    id.path(),
+                    id.host
+                ),
+            ));
+            continue;
+        };
+        match policy.decide(&id) {
+            Ok(why) => {
+                let forge = if hosts::host_for_forge(host.kind()) == id.host {
+                    host.kind().to_string()
+                } else {
+                    id.host.clone()
+                };
+                wanted.push((forge, id.host.clone(), id.owner.clone(), id.name.clone(), why, base));
+            }
+            Err(why) => bad.push(diagnostic(
+                "run-repository",
+                "factory.yaml",
+                "/x-forge/repositoryPolicy",
+                why,
+            )),
+        }
+    }
+    for k in wanted {
+        add(k);
+    }
+    // maxOpenContributions: open pull requests of this factory against one target.
+    if let Some(max) = policy.max_open {
+        for (_, h, o, n, _, _) in &out {
+            let open: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM contributions WHERE factory_id = ?1 AND host = ?2 AND owner = ?3 AND name = ?4
+                     AND state IN ('open', 'changes_requested')",
+                    params![factory_id, h, o, n],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if open >= max {
+                bad.push(diagnostic(
+                    "run-repository",
+                    "factory.yaml",
+                    "/x-forge/repositoryPolicy/maxOpenContributions",
+                    format!(
+                        "{h}/{o}/{n} already has {open} open pull request(s) from this factory (maxOpenContributions is {max})"
+                    ),
+                ));
+            }
         }
     }
     if !bad.is_empty() {
         return Err(bad);
     }
-    for k in wanted {
-        add(k);
-    }
     Ok(out
         .into_iter()
-        .map(|(f, o, n)| json!({ "codeForge": f, "owner": o, "name": n, "path": format!("repos/{o}/{n}") }))
+        .map(|(f, h, o, n, why, base)| {
+            let mut v = json!({
+                "codeForge": f,
+                "host": h,
+                "owner": o,
+                "name": n,
+                "path": format!("repos/{o}/{n}"),
+                "write": policy.write.as_str(),
+                "policy": why,
+            });
+            if let Some(host) = known.iter().find(|x| x.host == h) {
+                v["cloneUrl"] = json!(host.clone_url(&o, &n));
+            }
+            if let Some(b) = base {
+                v["base"] = json!(b);
+            }
+            v
+        })
         .collect())
 }
 
@@ -679,6 +856,7 @@ fn pin(repos: &mut Vec<Value>, refs: &[Value]) {
                 let (o, n) = (p["owner"].as_str().unwrap_or(""), p["name"].as_str().unwrap_or(""));
                 repos.push(json!({
                     "codeForge": p["codeForge"],
+                    "host": hosts::host_for_forge(p["codeForge"].as_str().unwrap_or("github")),
                     "owner": o,
                     "name": n,
                     "path": format!("repos/{o}/{n}"),
@@ -816,7 +994,7 @@ pub fn create_run(
             (0, 0, 0)
         }
     };
-    let repos = match repositories(&snap.factory, &required, &req.repositories) {
+    let repos = match repositories(tx, factory, &snap.factory, &required, &req.repositories) {
         Ok(mut r) => {
             if let Some(t) = origin.as_ref().and_then(|o| o.benchmark.as_ref()) {
                 pin(&mut r, &t.refs);
@@ -1531,6 +1709,23 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
         p.insert("cloud".into(), Value::Object(cloud.clone()));
     }
     p.insert("repositories".into(), ctx.run.repositories.clone());
+    // Phase 10: how this session contributes. `claimSession` mints its git credentials from it.
+    // A routing session, and a session sealed by untrusted intake, only read.
+    let contribute = ctx
+        .snap
+        .workers
+        .get(&worker)
+        .map(|w| hosts::Contribute::of(&w.front))
+        .unwrap_or(hosts::Contribute::None);
+    if !routing && !sealed && contribute != hosts::Contribute::None {
+        p.insert(
+            "contribute".into(),
+            json!({
+                "mode": contribute.as_str(),
+                "branch": hosts::branch_for(&ctx.snap.factory, &ctx.run.id),
+            }),
+        );
+    }
     p.insert("instructions".into(), Value::Object(instructions));
     p.insert("materials".into(), Value::Object(materials));
     p.insert("edges".into(), Value::Array(edges));
@@ -1678,6 +1873,13 @@ fn fail_attempt(tx: &Transaction, env: &Env, session: &SessionRow, reason: &str)
         detail: Some(reason),
         run_status: ctx.run.status,
     })
+}
+
+/// Fails a session the server just handed out, when its git credentials could not be minted
+/// (phase 10). The attempt counts, as any other failure does.
+pub fn fail_claimed(tx: &Transaction, env: &Env, session: &str, lease: &str, reason: &str) -> R<Accepted> {
+    let s = live_session(tx, session, lease)?;
+    fail_attempt(tx, env, &s, reason)
 }
 
 pub fn truncate(s: &str, max: usize) -> String {
@@ -2135,6 +2337,9 @@ fn valid_next(next: &str, edges: &[Edge]) -> bool {
 /// Stores a session's result and moves the run.
 pub fn submit_result(tx: &Transaction, env: &Env, session: &str, req: &SubmitResult) -> R<Accepted> {
     let s = live_session(tx, session, &req.lease_id)?;
+    if !req.pushed.is_empty() {
+        crate::contrib::record_pushed(tx, env, &s.run_id, &req.pushed)?;
+    }
     let redact = Redactor::new(&s.secrets, env.secret);
     let mut raw = req.result.clone();
     if let Some(r) = raw.as_mut() {
@@ -2254,11 +2459,7 @@ pub fn submit_result(tx: &Transaction, env: &Env, session: &str, req: &SubmitRes
                 diff
             ],
         )?;
-        if let Some(pr) = result
-            .pull_request
-            .as_deref()
-            .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-        {
+        if let Some(pr) = result.pull_request_url() {
             tx.execute(
                 "UPDATE runs SET pull_request = ?2 WHERE id = ?1",
                 params![ctx.run.id, pr],
@@ -2291,15 +2492,16 @@ pub fn submit_result(tx: &Transaction, env: &Env, session: &str, req: &SubmitRes
             diff
         ],
     )?;
-    if let Some(pr) = result
-        .pull_request
-        .as_deref()
-        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-    {
+    if let Some(pr) = result.pull_request_url() {
         tx.execute(
             "UPDATE runs SET pull_request = ?2 WHERE id = ?1",
             params![ctx.run.id, pr],
         )?;
+    }
+    // Phase 10: a stage that declares `x-forge.openPullRequest` ends the contribution. The
+    // server opens the request after this transaction commits.
+    if let Some(opr) = ctx.stage_node(&stage).pointer("/x-forge/openPullRequest").cloned() {
+        crate::contrib::want_pull_request(tx, env, &ctx.run.id, &ctx.run.intent, &opr, &result)?;
     }
     let visit = load_visit(tx, visit.id)?;
     if inline {
@@ -2706,6 +2908,10 @@ pub fn run_view(conn: &rusqlite::Connection, run: &str, now: i64) -> R<Value> {
     m.insert("openGates".into(), Value::Array(open_gates));
     m.insert("scores".into(), Value::Array(all_scores));
     m.insert("scoring".into(), Value::Array(scoring));
+    m.insert(
+        "contributions".into(),
+        Value::Array(crate::contrib::for_run(conn, run)?),
+    );
     put(&mut m, "packet", packet);
     Ok(Value::Object(m))
 }

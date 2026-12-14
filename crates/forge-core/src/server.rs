@@ -679,6 +679,30 @@ pub fn handlers() -> BTreeMap<&'static str, Handler> {
     m.insert("listAuditEvents", |s, r| {
         Box::pin(crate::audit::list_audit_events(s, r))
     });
+    // Phase 10: contributions.
+    m.insert("listCodeHosts", |s, r| {
+        Box::pin(crate::api_contrib::list_code_hosts(s, r))
+    });
+    m.insert("putCodeHost", |s, r| Box::pin(crate::api_contrib::put_code_host(s, r)));
+    m.insert("deleteCodeHost", |s, r| {
+        Box::pin(crate::api_contrib::delete_code_host(s, r))
+    });
+    m.insert("listContributions", |s, r| {
+        Box::pin(crate::api_contrib::list_contributions(s, r))
+    });
+    m.insert("getContribution", |s, r| {
+        Box::pin(crate::api_contrib::get_contribution(s, r))
+    });
+    m.insert("getFactoryChanges", |s, r| {
+        Box::pin(crate::changes::get_factory_changes(s, r))
+    });
+    m.insert("publishFactoryChanges", |s, r| {
+        Box::pin(crate::changes::publish_factory_changes(s, r))
+    });
+    m.insert("discardFactoryChange", |s, r| {
+        Box::pin(crate::changes::discard_factory_change(s, r))
+    });
+    m.insert("syncFactory", |s, r| Box::pin(crate::changes::sync_factory(s, r)));
     m
 }
 
@@ -1376,6 +1400,17 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
             scheduler::tick(&s).await;
             // Scoring a restart or a failed call left unfinished.
             api_runs::score_sweep(&s).await;
+        }
+    });
+    // Phase 10: pull requests that failed to open are retried, and open ones on hosts that send
+    // no events are polled. Its own task, so a slow code host never holds up the scheduler.
+    let contrib = Arc::downgrade(&state);
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            every.tick().await;
+            let Some(s) = contrib.upgrade() else { break };
+            crate::contrib::sweep(&s).await;
         }
     });
     let app = app(state);

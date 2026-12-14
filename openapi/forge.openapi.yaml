@@ -49,6 +49,8 @@ tags:
     description: Webhooks and provider events.
   - name: scoring
     description: Scores and benchmark trials.
+  - name: contributions
+    description: Code hosts, contributions, and factory changes published as pull requests (phase 10).
   - name: fleet
     description: Every factory's health, lists across factories, the audit log, and links to other forges.
 security:
@@ -1908,6 +1910,264 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "500": { $ref: "#/components/responses/InternalError" }
+  /code-hosts:
+    get:
+      operationId: listCodeHosts
+      x-forge-phase: 10
+      tags: [contributions]
+      summary: Every code host Forge knows.
+      description: |
+        The registry's rows, then `github.com`, `gitlab.com` and `bitbucket.org` when no row
+        replaces them. Secret names only, never values. Phase 10.
+      security:
+        - operatorToken: []
+        - adminToken: []
+      responses:
+        "200":
+          description: The hosts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodeHostList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /code-hosts/{host}:
+    put:
+      operationId: putCodeHost
+      x-forge-phase: 10
+      tags: [contributions]
+      summary: Add or replace a code host.
+      description: |
+        Stores the host and checks its credential once: the GitHub App's JWT and the owners it is
+        installed for, or the user a token belongs to. The check is reported in `check` and never
+        refuses the write. `forkNamespace` on a GitHub host needs `auth.pullRequestUser`, because an
+        app installation token cannot open a pull request into a repository where the app is not
+        installed. Phase 10.
+      security:
+        - adminToken: []
+      parameters:
+        - $ref: "#/components/parameters/CodeHostName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CodeHostRequest"
+      responses:
+        "200":
+          description: The host, replaced.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodeHost"
+        "201":
+          description: The host, added.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodeHost"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    delete:
+      operationId: deleteCodeHost
+      x-forge-phase: 10
+      tags: [contributions]
+      summary: Remove a code host from the registry.
+      description: Refused (409) while a running or gated run contributes through it. A built-in host cannot be deleted. Phase 10.
+      security:
+        - adminToken: []
+      parameters:
+        - $ref: "#/components/parameters/CodeHostName"
+      responses:
+        "200":
+          description: Removed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [host, deleted]
+                properties:
+                  host:
+                    type: string
+                  deleted:
+                    type: boolean
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /factories/{factory}/contributions:
+    get:
+      operationId: listContributions
+      x-forge-phase: 10
+      tags: [contributions]
+      summary: The factory's contributions, newest first.
+      description: One contribution per run and target repository. Phase 10.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+        - name: state
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/ContributionState"
+        - name: repository
+          in: query
+          required: false
+          description: Only this target, as `host/owner/name`.
+          schema:
+            type: string
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Contributions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContributionList"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /factories/{factory}/contributions/{contributionId}:
+    get:
+      operationId: getContribution
+      x-forge-phase: 10
+      tags: [contributions]
+      summary: One contribution with its run.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+        - name: contributionId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The contribution.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Contribution"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /factories/{factory}/changes:
+    get:
+      operationId: getFactoryChanges
+      x-forge-phase: 10
+      tags: [contributions]
+      summary: The factory's pending change and earlier ones.
+      description: |
+        The files under the factory's directory that differ from `baseBranch`, the diff, the open
+        change and its pull request, and earlier changes. Needs the factory's `git` block
+        (`putFactory`). Phase 10.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+      responses:
+        "200":
+          description: The changes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FactoryChanges"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    post:
+      operationId: publishFactoryChanges
+      x-forge-phase: 10
+      tags: [contributions]
+      summary: Publish the console's edits as a pull request.
+      description: |
+        Commits the changed files under the factory's directory, and only those, on
+        `forge/factory/<factory>/<change>`, pushes the branch with a credential minted for the
+        factory's repository, and opens the pull request to `baseBranch`, or updates the open one.
+        The work tree moves to the change branch. Fork mode is refused: the factory's repository
+        must be writable by Forge. Needs `git.publish: pull-request`. Phase 10.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PublishFactoryChangesRequest"
+      responses:
+        "200":
+          description: The change, with its pull request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FactoryChange"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /factories/{factory}/changes/{changeId}:
+    delete:
+      operationId: discardFactoryChange
+      x-forge-phase: 10
+      tags: [contributions]
+      summary: Discard a change.
+      description: |
+        Resets the factory's tree to `baseBranch` and closes the change's pull request when it is
+        open. Runs already started keep their snapshots. Phase 10.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+        - name: changeId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The change, discarded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FactoryChange"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /factories/{factory}/sync:
+    post:
+      operationId: syncFactory
+      x-forge-phase: 10
+      tags: [contributions]
+      summary: Fast-forward the factory's tree to its base branch.
+      description: |
+        Fetches `baseBranch` and fast-forwards the tree, for commits merged from outside Forge.
+        Refused (409) while the factory has a pending change or uncommitted edits. Phase 10.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+      responses:
+        "200":
+          description: The tree's git status after the sync.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GitStatus"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
 components:
   securitySchemes:
     operatorToken:
@@ -1990,6 +2250,13 @@ components:
       in: path
       required: true
       description: The runner name, which is the runner file's name without `.yaml`.
+      schema:
+        type: string
+    CodeHostName:
+      name: host
+      in: path
+      required: true
+      description: The host name, such as `github.com` or `git.example.com:8443`.
       schema:
         type: string
     LinkId:
@@ -2622,20 +2889,6 @@ components:
     RunStatus:
       type: string
       enum: [running, gated, done, failed, cancelled]
-    RepositoryRef:
-      type: object
-      required: [owner, name]
-      additionalProperties: false
-      properties:
-        owner:
-          type: string
-          minLength: 1
-        name:
-          type: string
-          minLength: 1
-        codeForge:
-          type: string
-          description: Needed when the factory lists the same owner and name on two forges.
     CreateRunRequest:
       type: object
       required: [intent]
@@ -2648,9 +2901,12 @@ components:
           description: What the run should do. It reaches packets as material, never as instructions.
         repositories:
           type: array
-          description: Deferred repositories in `factory.yaml` to prepare for this run.
+          description: |
+            Repositories to prepare besides the factory's own: a deferred one the factory lists,
+            or, with phase 10, any repository `x-forge.repositoryPolicy` allows, named by host or
+            URL.
           items:
-            $ref: "#/components/schemas/RepositoryRef"
+            $ref: "#/components/schemas/RepositoryTarget"
         automation:
           type: string
           description: |
@@ -2681,6 +2937,22 @@ components:
           description: |
             The commit to check out. Absent means the default branch. A benchmark trial sets it
             from the task's `startingRepoRefs`.
+        host:
+          type: string
+          description: The code host (phase 10), such as `github.com`.
+        cloneUrl:
+          type: string
+          description: The clone URL from the code host. `FORGE_AGENT_REPO_URL` on the runner wins over it.
+        write:
+          type: string
+          enum: [direct, fork, auto]
+          description: How a contribution to this repository is pushed, from `x-forge.repositoryPolicy.write`.
+        policy:
+          type: string
+          description: "`listed`, or the `repositoryPolicy.allow` pattern that let the run target it."
+        base:
+          type: string
+          description: The branch the pull request targets, when the run named one.
     Budget:
       type: object
       required: [maxStageVisits, maxAttemptsPerVisit, maxWallClockMinutes, stageVisits, elapsedMinutes]
@@ -3032,12 +3304,15 @@ components:
           type: string
     DeliveryStatus:
       type: string
-      enum: [dispatched, no-match, duplicate, disabled, unsupported, failed, ping]
+      enum: [dispatched, no-match, no-repository, duplicate, disabled, unsupported, tracked, failed, ping]
       description: |
         `dispatched` opened at least one run. `no-match` found no enabled automation whose
         trigger and filter match. `duplicate` repeats an earlier delivery id. `disabled` came to a
         disabled factory or webhook. `unsupported` is an event Forge does not dispatch yet.
         `failed` matched, but no run could start (see `detail`). `ping` is GitHub's test delivery.
+        `no-repository` matched an automation with `x-forge.repository: delivery` whose delivery
+        named no repository and had no fallback (phase 10). `tracked` is a pull request event
+        that moved one of Forge's contributions (phase 10).
     DeliverySummary:
       type: object
       required: [id, factory, sourceKind, source, event, duplicate, status, runs, receivedAt]
@@ -3466,6 +3741,11 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PreparedRepository"
+        contributions:
+          type: array
+          description: The run's contributions (phase 10).
+          items:
+            $ref: "#/components/schemas/Contribution"
         visits:
           type: array
           items:
@@ -3785,6 +4065,8 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PreparedRepository"
+        contribute:
+          $ref: "#/components/schemas/PacketContribute"
         instructions:
           $ref: "#/components/schemas/Instructions"
         materials:
@@ -4144,6 +4426,11 @@ components:
           $ref: "#/components/schemas/SessionCapabilities"
         cloudIdentity:
           $ref: "#/components/schemas/CloudIdentity"
+        gitCredentials:
+          type: array
+          description: Per-repository git credentials (phase 10). Absent when no repository's host has a credential.
+          items:
+            $ref: "#/components/schemas/GitCredential"
     ClaimResponse:
       type: object
       required: [claimed]
@@ -4337,8 +4624,13 @@ components:
           type: string
           description: The chosen edge, for inline and routing sessions. It must be an outgoing edge of the stage; `end` only where the stage declares an edge to it.
         pullRequest:
-          type: string
-          description: The pull request URL, recorded on the run.
+          description: |
+            The URL of a pull request the agent opened, recorded on the run; or, for a stage with
+            `x-forge.openPullRequest` (phase 10), the `title` and `body` of the pull request Forge
+            opens.
+          oneOf:
+            - type: string
+            - $ref: "#/components/schemas/PullRequestText"
         label:
           type: string
           description: For a scorer session, the one label the judge chose from the scorer's labels.
@@ -4367,6 +4659,11 @@ components:
             For a stage session, what the session committed in its repositories, as `git diff`
             text from the commit each repository started on to its `HEAD`. The runner sends at most
             64 KiB; the server keeps at most 64 KiB and redacts the session's secrets.
+        pushed:
+          type: array
+          description: Branches the runner pushed after the agent exited (phase 10).
+          items:
+            $ref: "#/components/schemas/PushedBranch"
     ResultAccepted:
       type: object
       required: [sessionId, outcome, runStatus]
@@ -4453,6 +4750,8 @@ components:
         enabled:
           type: boolean
           default: true
+        git:
+          $ref: "#/components/schemas/FactoryGit"
     FactoryRecord:
       type: object
       required: [id, displayName, sourceKind, source, enabled, createdAt, updatedAt]
@@ -4479,6 +4778,8 @@ components:
         removedAt:
           type: string
           format: date-time
+        git:
+          $ref: "#/components/schemas/FactoryGit"
         status:
           $ref: "#/components/schemas/FactoryHealth"
     FactoryList:
@@ -5338,3 +5639,427 @@ components:
         from:
           type: string
           description: The file the value comes from, and the key inside it when it is inherited, such as `factory.yaml workerDefaults`.
+    RepositoryTarget:
+      type: object
+      additionalProperties: false
+      description: |
+        A repository to prepare for a run (phase 10). One the factory lists, by `owner` and `name`
+        (and `codeForge` when two forges list the same name); any other by `host`, `owner` and
+        `name`, or by `url`. A repository the factory does not list must pass
+        `x-forge.repositoryPolicy`. `owner` may contain `/` for GitLab subgroups.
+      properties:
+        owner:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          minLength: 1
+        codeForge:
+          type: string
+          description: Needed when the factory lists the same owner and name on two forges.
+        host:
+          type: string
+          description: A code host, such as `github.com`.
+        url:
+          type: string
+          description: The repository's https or ssh URL, such as `https://github.com/someone/tool`.
+        base:
+          type: string
+          description: The branch the pull request targets. Defaults to the repository's default branch.
+    CodeHostAuth:
+      type: object
+      additionalProperties: false
+      description: How Forge authenticates to the host. Secret names, read from `forge serve`'s environment.
+      properties:
+        githubApp:
+          type: object
+          additionalProperties: false
+          required: [appId, privateKeySecretName]
+          properties:
+            appId:
+              type: integer
+              format: int64
+            privateKeySecretName:
+              type: string
+              description: The environment variable that holds the app's private key, as PEM.
+        token:
+          $ref: "#/components/schemas/CodeHostToken"
+        pullRequestUser:
+          $ref: "#/components/schemas/CodeHostToken"
+    CodeHostToken:
+      type: object
+      additionalProperties: false
+      required: [secretName]
+      properties:
+        secretName:
+          type: string
+        username:
+          type: string
+          description: The user name git sends with the token. Defaults by kind.
+    CodeHostRequest:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [github, gitlab, bitbucket, gitea, git]
+        apiUrl:
+          type: string
+          description: The API's base URL. Defaults by kind and host. `https`, or `http` on a loopback host.
+        cloneUrl:
+          type: string
+          description: A clone URL template with `{owner}` and `{name}`. Defaults to `https://<host>/{owner}/{name}.git`.
+        auth:
+          $ref: "#/components/schemas/CodeHostAuth"
+        forkNamespace:
+          type: string
+          description: The organization, group or user forks go to.
+        author:
+          type: object
+          additionalProperties: false
+          required: [name, email]
+          properties:
+            name:
+              type: string
+            email:
+              type: string
+    CodeHost:
+      type: object
+      required: [host, kind, apiUrl, cloneUrl, auth, authMethod, source, pullRequests]
+      properties:
+        host:
+          type: string
+        kind:
+          type: string
+          enum: [github, gitlab, bitbucket, gitea, git]
+        apiUrl:
+          type: string
+        cloneUrl:
+          type: string
+        auth:
+          $ref: "#/components/schemas/CodeHostAuth"
+        authMethod:
+          type: string
+          enum: [githubApp, token, none]
+        source:
+          type: string
+          enum: [registry, builtin, forgeHosts]
+        pullRequests:
+          type: boolean
+          description: Whether the host has a pull request API. A `git` host ends at a pushed branch.
+        forkNamespace:
+          type: string
+        author:
+          type: object
+          properties:
+            name:
+              type: string
+            email:
+              type: string
+        check:
+          type: object
+          description: What `putCodeHost` found when it checked the credential.
+          properties:
+            ok:
+              type: boolean
+            installations:
+              type: array
+              items:
+                type: string
+            user:
+              type: string
+            pullRequestUserLogin:
+              type: string
+            notes:
+              type: array
+              items:
+                type: string
+    CodeHostList:
+      type: object
+      required: [hosts]
+      properties:
+        hosts:
+          type: array
+          items:
+            $ref: "#/components/schemas/CodeHost"
+    RepositoryId:
+      type: object
+      required: [host, owner, name]
+      properties:
+        host:
+          type: string
+        owner:
+          type: string
+        name:
+          type: string
+    ContributionState:
+      type: string
+      enum: [preparing, pushed, open, changes_requested, merged, closed]
+      description: |
+        `preparing` until the first push, `pushed` once the branch is pushed, `open` once Forge
+        opened the pull request, `changes_requested` after a review asks for changes, and
+        `merged` or `closed` when a person ends it.
+    Contribution:
+      type: object
+      required: [id, factory, runId, repository, mode, head, branch, state, pullRequestPending, branchDeleted, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        factory:
+          type: string
+        runId:
+          type: string
+        repository:
+          $ref: "#/components/schemas/RepositoryId"
+        mode:
+          type: string
+          enum: [direct, fork]
+        modeReason:
+          type: string
+        head:
+          $ref: "#/components/schemas/RepositoryId"
+        branch:
+          type: string
+        base:
+          type: string
+        headCommit:
+          type: string
+        pullRequest:
+          type: object
+          properties:
+            number:
+              type: integer
+              format: int64
+            url:
+              type: string
+            title:
+              type: string
+        state:
+          $ref: "#/components/schemas/ContributionState"
+        detail:
+          type: string
+          description: Why the last step did not do what it meant to, such as a pull request that failed to open.
+        pullRequestPending:
+          type: boolean
+          description: A stage asked for the pull request and it is not open yet.
+        branchDeleted:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        checkedAt:
+          type: string
+          format: date-time
+        run:
+          type: object
+          properties:
+            id:
+              type: string
+            status:
+              $ref: "#/components/schemas/RunStatus"
+            intent:
+              type: string
+    ContributionList:
+      type: object
+      required: [contributions]
+      properties:
+        contributions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Contribution"
+    GitCredential:
+      type: object
+      required: [host, owner, name, path, cloneUrl]
+      description: |
+        A repository's git credentials for one session (phase 10), minted at claim time and never
+        stored. The runner clones with `read`, and pushes `push.branch` with `push`; neither
+        reaches the agent unless the worker says `contribute: agent`.
+      properties:
+        host:
+          type: string
+        owner:
+          type: string
+        name:
+          type: string
+        path:
+          type: string
+        cloneUrl:
+          type: string
+        read:
+          $ref: "#/components/schemas/GitToken"
+        push:
+          $ref: "#/components/schemas/GitPush"
+    GitToken:
+      type: object
+      required: [username, token]
+      properties:
+        username:
+          type: string
+        token:
+          type: string
+        method:
+          type: string
+        expiresAt:
+          type: string
+    GitPush:
+      type: object
+      required: [owner, name, url, branch, username, token, base, mode]
+      properties:
+        owner:
+          type: string
+          description: The repository pushed to, the target's owner or the fork namespace.
+        name:
+          type: string
+        url:
+          type: string
+        branch:
+          type: string
+        base:
+          type: string
+        mode:
+          type: string
+          enum: [direct, fork]
+        username:
+          type: string
+        token:
+          type: string
+        method:
+          type: string
+        expiresAt:
+          type: string
+    PushedBranch:
+      type: object
+      additionalProperties: false
+      required: [host, owner, name, branch, headCommit]
+      properties:
+        host:
+          type: string
+        owner:
+          type: string
+          description: The target repository's owner (not the fork's).
+        name:
+          type: string
+        branch:
+          type: string
+        headCommit:
+          type: string
+    PacketContribute:
+      type: object
+      required: [mode, branch]
+      description: How the session contributes (phase 10), from the worker's `x-forge.contribute`.
+      properties:
+        mode:
+          type: string
+          enum: [managed, agent]
+        branch:
+          type: string
+    PullRequestText:
+      type: object
+      description: The title and body of the pull request Forge opens for a stage with `x-forge.openPullRequest`.
+      properties:
+        title:
+          type: string
+        body:
+          type: string
+        url:
+          type: string
+    FactoryGit:
+      type: object
+      additionalProperties: false
+      required: [repository]
+      description: The factory's own repository, for publishing console edits as pull requests (phase 10).
+      properties:
+        repository:
+          $ref: "#/components/schemas/RepositoryTarget"
+        baseBranch:
+          type: string
+          description: The branch the factory is served from and pull requests target. Defaults to the remote's default branch.
+        path:
+          type: string
+          description: The factory's directory inside the repository, when it is not the root.
+        publish:
+          type: string
+          enum: [pull-request, none]
+          default: none
+    FactoryChange:
+      type: object
+      required: [id, branch, base, state, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        branch:
+          type: string
+        base:
+          type: string
+        headCommit:
+          type: string
+        title:
+          type: string
+        pullRequest:
+          type: object
+          properties:
+            number:
+              type: integer
+              format: int64
+            url:
+              type: string
+        state:
+          type: string
+          enum: [open, changes_requested, merged, closed, discarded]
+        detail:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    FactoryChanges:
+      type: object
+      required: [git, files, earlier]
+      properties:
+        git:
+          $ref: "#/components/schemas/FactoryGit"
+        status:
+          $ref: "#/components/schemas/GitStatus"
+        files:
+          type: array
+          description: Files under the factory's directory that differ from `baseBranch`, with who last saved each through the API.
+          items:
+            type: object
+            required: [path, status]
+            properties:
+              path:
+                type: string
+              status:
+                type: string
+              savedBy:
+                type: string
+              savedAt:
+                type: string
+                format: date-time
+        diff:
+          type: string
+          description: The diff against `baseBranch`, at most 256 KiB.
+        current:
+          $ref: "#/components/schemas/FactoryChange"
+        earlier:
+          type: array
+          items:
+            $ref: "#/components/schemas/FactoryChange"
+    PublishFactoryChangesRequest:
+      type: object
+      additionalProperties: false
+      required: [title]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 256
+        description:
+          type: string
+          maxLength: 60000

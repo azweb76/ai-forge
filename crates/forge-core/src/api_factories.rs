@@ -28,6 +28,9 @@ pub fn factory_json(f: &FactoryRow) -> Value {
     if let Some(at) = f.removed_at {
         v["removedAt"] = json!(runs::time(at));
     }
+    if let Some(g) = f.git.as_deref().and_then(|g| serde_json::from_str::<Value>(g).ok()) {
+        v["git"] = g;
+    }
     v
 }
 
@@ -69,6 +72,9 @@ struct PutFactory {
     source: String,
     #[serde(default)]
     enabled: Option<bool>,
+    /// Phase 10: the factory's own repository, for publishing console edits.
+    #[serde(default)]
+    git: Option<crate::changes::FactoryGit>,
 }
 
 /// `putFactory`: adds a factory or changes its directory or `enabled` flag.
@@ -98,6 +104,15 @@ pub async fn put_factory(state: Arc<AppState>, req: Request) -> Response {
     }
     let name = factories::display_name(&dir).unwrap_or_else(|| id.clone());
     let source = dir.to_string_lossy().into_owned();
+    // Phase 10: a `git` block names the factory's repository; turning publishing on needs a clean
+    // checkout of the base branch whose origin is that repository.
+    let git = match &b.git {
+        None => None,
+        Some(g) => match crate::changes::check_git(&state, &dir, g).await {
+            Ok(g) => Some(serde_json::to_string(&g).expect("git serialises")),
+            Err(r) => return r,
+        },
+    };
     let res = tx(&state, move |tx, env| {
         let all: Vec<FactoryRow> = {
             let mut st = tx.prepare(&format!("SELECT {FACTORY_COLS} FROM factories ORDER BY id"))?;
@@ -125,12 +140,14 @@ pub async fn put_factory(state: Arc<AppState>, req: Request) -> Response {
             }
         }
         let enabled = b.enabled.unwrap_or(existing.as_ref().is_none_or(|f| f.enabled));
+        // A request without `git` keeps the block the factory has.
+        let git = git.or_else(|| existing.as_ref().and_then(|f| f.git.clone()));
         tx.execute(
-            "INSERT INTO factories (id, display_name, source, enabled, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+            "INSERT INTO factories (id, display_name, source, enabled, created_at, updated_at, git)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)
              ON CONFLICT (id) DO UPDATE SET display_name = excluded.display_name, source = excluded.source,
-                 enabled = excluded.enabled, updated_at = excluded.updated_at",
-            params![id, name, source, enabled, env.now],
+                 enabled = excluded.enabled, updated_at = excluded.updated_at, git = excluded.git",
+            params![id, name, source, enabled, env.now, git],
         )?;
         let row = tx.query_row(
             &format!("SELECT {FACTORY_COLS} FROM factories WHERE id = ?1"),

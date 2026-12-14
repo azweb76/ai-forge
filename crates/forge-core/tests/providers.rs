@@ -45,7 +45,7 @@ const AUTOMATIONS: &[(&str, &str)] = &[
     ),
     (
         "automations/jira-issue/automation.md",
-        "---\ntriggers:\n  - provider: jira\n    event: issue_created\n    filter:\n      project_keys: [WID]\n---\nA Jira issue asks for a change.\n",
+        "---\ntriggers:\n  - provider: jira\n    event: issue_created\n    filter:\n      project_keys: [WID]\nx-forge:\n  repository: delivery\n  repositoryLabels:\n    map:\n      docs: github.com/acme/widgets-docs\n---\nA Jira issue asks for a change.\n",
     ),
 ];
 
@@ -334,6 +334,59 @@ async fn a_jira_issue_opens_a_run() {
     let d = &s["packet"]["materials"]["delivery"];
     assert_eq!(d["url"], "https://acme.atlassian.net/browse/WID-3");
     assert!(d["body"].as_str().unwrap().contains("Sync writes nothing."));
+}
+
+fn jira_issue(key: &str, labels: &[&str]) -> Value {
+    json!({
+        "webhookEvent": "jira:issue_created",
+        "issue": {
+            "key": key,
+            "self": "https://acme.atlassian.net/rest/api/2/issue/1",
+            "fields": {
+                "summary": "Fix the docs",
+                "project": { "key": "WID" },
+                "labels": labels,
+                "status": { "id": "1" }
+            }
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_jira_label_names_the_repository_the_run_works_on() {
+    let f = Forge::new(&["jira"], None).await;
+    // A mapped label adds the deferred widgets-docs; widgets, listed and not deferred, is always there.
+    let (status, out) = f.jira("jira-2", &jira_issue("WID-4", &["docs"]), JIRA).await;
+    assert_eq!(status, 202, "{out:#}");
+    assert_eq!(out["status"], "dispatched", "{out:#}");
+    let run = f
+        .get(&format!("/factories/default/runs/{}", out["runs"][0].as_str().unwrap()))
+        .await;
+    let names: Vec<&str> = run["repositories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["widgets", "widgets-docs"], "{run:#}");
+
+    // A `repo:` label works the same way.
+    let (_, out) = f
+        .jira("jira-3", &jira_issue("WID-5", &["repo:github.com/acme/widgets"]), JIRA)
+        .await;
+    assert_eq!(out["status"], "dispatched", "{out:#}");
+
+    // A label naming a repository the policy does not allow opens no run.
+    let (status, out) = f
+        .jira("jira-4", &jira_issue("WID-6", &["repo:github.com/someone/else"]), JIRA)
+        .await;
+    assert_eq!(status, 202, "{out:#}");
+    assert_eq!(out["status"], "failed", "{out:#}");
+
+    // No label: the factory's own repositories are the fallback.
+    let (_, out) = f.jira("jira-5", &jira_issue("WID-7", &[]), JIRA).await;
+    assert_eq!(out["status"], "dispatched", "{out:#}");
+    assert_eq!(f.runs().await.len(), 3);
 }
 
 #[tokio::test]

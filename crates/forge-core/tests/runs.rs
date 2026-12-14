@@ -230,7 +230,9 @@ async fn a_run_opens_at_intake_with_the_resolved_worker() {
     assert_eq!(run["budget"]["maxStageVisits"], 25);
     assert_eq!(
         run["repositories"],
-        json!([{ "codeForge": "github", "owner": "acme", "name": "widgets", "path": "repos/acme/widgets" }])
+        json!([{ "codeForge": "github", "host": "github.com", "owner": "acme", "name": "widgets",
+                 "path": "repos/acme/widgets", "write": "auto", "policy": "listed",
+                 "cloneUrl": "https://github.com/acme/widgets.git" }])
     );
     assert!(run["snapshot"]["hash"].as_str().unwrap().len() == 64);
 

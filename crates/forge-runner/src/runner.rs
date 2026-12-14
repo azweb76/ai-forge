@@ -257,6 +257,8 @@ pub struct Ctx {
     pub api: String,
     pub allowed: Vec<String>,
     pub repo_template: String,
+    /// Whether `FORGE_AGENT_REPO_URL` was set. It then wins over the code host's clone URL.
+    pub repo_template_set: bool,
     pub workdir: PathBuf,
     pub keep: bool,
     pub machine: String,
@@ -314,6 +316,7 @@ pub async fn run(mut args: RunnerArgs, program: &str) -> anyhow::Result<std::pro
             .ok()
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_REPO_URL.to_string()),
+        repo_template_set: std::env::var(REPO_URL_ENV).is_ok_and(|v| !v.trim().is_empty()),
         workdir: std::fs::canonicalize(&args.workdir)?,
         keep: args.keep_workspaces,
         machine: machine.clone(),
@@ -874,6 +877,16 @@ impl Ctx {
             }
         }
         let had_cloud = !redact.is_empty();
+        // Phase 10: every git token the claim carries is redacted from the log and the result.
+        for g in &s.git_credentials {
+            let label = format!("git:{}/{}/{}", g.host, g.owner, g.name);
+            if let Some(r) = &g.read {
+                redact.push((label.clone(), r.token.clone()));
+            }
+            if let Some(p) = &g.push {
+                redact.push((format!("{label}:push"), p.token.clone()));
+            }
+        }
         let redact: Redact = Arc::new(std::sync::Mutex::new(redact));
         let log = Log::start(&self.client, &s, lease.lost.clone(), redact.clone());
         // Renew the cloud credentials while the session runs.
@@ -897,6 +910,7 @@ impl Ctx {
             Aborting(tokio::spawn(renew.run(log.sender())))
         });
         let mut starts = Vec::new();
+        let mut plans: Vec<crate::push::Plan> = Vec::new();
         let outcome = match early {
             Some(why) => {
                 eprintln!("{program}: {why}");
@@ -906,14 +920,62 @@ impl Ctx {
             None => match self.prepare(&s, &ws, &lease).await {
                 Err(e) => Outcome::failed(127, format!("{e:#}")),
                 Ok(_) if lease.is_lost() => Outcome::lost(),
-                Ok(st) => {
+                Ok((st, pl)) => {
                     starts = st;
+                    plans = pl;
                     match &self.docker {
                         None => crate::host::execute(self, &s, &ws, &lease, &log).await,
                         Some(d) => d.execute(self, &s, &ws, &lease, &log).await,
                     }
                 }
             },
+        };
+        // Phase 10: after a clean exit, the runner pushes the run's branch with the write token.
+        let mut pushed = Vec::new();
+        let outcome = if outcome.exit_code == 0 && !outcome.lost && !lease.is_lost() && !plans.is_empty() {
+            let r = redact.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let scratch = self
+                .workdir
+                .join("push")
+                .join(format!("{}-{}", s.session_id, s.attempt));
+            let mut failed = None;
+            for (i, plan) in plans.iter().enumerate() {
+                match crate::push::push(plan, &scratch.join(i.to_string())).await {
+                    Ok(Some(head)) => {
+                        log.line(format!(
+                            "forge runner: pushed {} to {} at {head}",
+                            plan.branch,
+                            redacted(plan.url.clone(), &r)
+                        ))
+                        .await;
+                        pushed.push(json!({
+                            "host": plan.host,
+                            "owner": plan.owner,
+                            "name": plan.name,
+                            "branch": plan.branch,
+                            "headCommit": head,
+                        }));
+                    }
+                    Ok(None) => {
+                        log.line(format!(
+                            "forge runner: {} has no new commits; nothing pushed",
+                            plan.branch
+                        ))
+                        .await;
+                    }
+                    Err(e) => {
+                        failed = Some(redacted(format!("{e:#}"), &r));
+                        break;
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir_all(&scratch);
+            match failed {
+                Some(e) => Outcome::failed(1, format!("the runner could not push the branch: {e}")),
+                None => outcome,
+            }
+        } else {
+            outcome
         };
         drop(_refresh);
         log.finish().await;
@@ -928,7 +990,7 @@ impl Ctx {
             } else {
                 None
             };
-            Some(self.submit(&s, &ws, outcome, diff, &r).await)
+            Some(self.submit(&s, &ws, outcome, diff, &pushed, &r).await)
         };
         drop(lease);
         if !self.keep {
@@ -959,7 +1021,7 @@ impl Ctx {
         s: &types::ClaimedSession,
         ws: &Path,
         lease: &Lease,
-    ) -> anyhow::Result<Vec<crate::diff::Start>> {
+    ) -> anyhow::Result<(Vec<crate::diff::Start>, Vec<crate::push::Plan>)> {
         let program = s.argv.first().context("the session has an empty argv")?;
         if !self.allowed.iter().any(|a| a == program) {
             bail!("`{program}` is not in {ALLOWED_ENV}; the runner did not start it");
@@ -973,28 +1035,30 @@ impl Ctx {
         let forge = ws.join(".forge");
         std::fs::create_dir_all(&forge)?;
         let mut starts = Vec::new();
+        let mut plans = Vec::new();
         for r in &s.repositories {
             let dest = inside(ws, &r.path)?;
             std::fs::create_dir_all(dest.parent().unwrap())?;
-            let url = repo_url(&self.repo_template, &r.code_forge, &r.owner, &r.name);
-            let clone = tokio::process::Command::new("git")
-                .args(["clone", "--quiet", "--", &url])
-                .arg(&dest)
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .stdin(Stdio::null())
-                .kill_on_drop(true)
-                .output();
-            let out = tokio::select! {
-                o = clone => o.context("run git")?,
-                _ = until_lost(lease.lost.clone()) => return Ok(starts),
+            // Phase 10: the code host's clone URL and the session's git credentials.
+            let cred = s.git_credentials.iter().find(|g| g.path == r.path);
+            let url = match (&r.clone_url, cred) {
+                _ if self.repo_template_set => repo_url(&self.repo_template, &r.code_forge, &r.owner, &r.name),
+                (Some(u), _) => u.clone(),
+                (None, Some(g)) => g.clone_url.clone(),
+                (None, None) => repo_url(&self.repo_template, &r.code_forge, &r.owner, &r.name),
             };
-            if !out.status.success() {
-                bail!(
-                    "git clone {}/{} failed: {}",
-                    r.owner,
-                    r.name,
-                    String::from_utf8_lossy(&out.stderr).trim()
-                );
+            let read = cred.and_then(|g| g.read.as_ref()).map(|t| crate::push::Basic {
+                username: t.username.clone(),
+                token: t.token.clone(),
+            });
+            let clone = crate::push::clone(&url, &dest, read.as_ref());
+            let out = tokio::select! {
+                o = clone => o,
+                _ = until_lost(lease.lost.clone()) => return Ok((starts, plans)),
+            };
+            if let Err(e) = out {
+                let r2: Vec<(String, String)> = read.iter().map(|b| ("git".to_string(), b.token.clone())).collect();
+                bail!("{}/{}: {}", r.owner, r.name, redacted(format!("{e:#}"), &r2));
             }
             // A benchmark trial pins the commit to start from, in place of the default branch.
             if let Some(rev) = r.revision.as_deref().filter(|v| !v.is_empty()) {
@@ -1015,7 +1079,7 @@ impl Ctx {
                     .output();
                 let out = tokio::select! {
                     o = checkout => o.context("run git")?,
-                    _ = until_lost(lease.lost.clone()) => return Ok(starts),
+                    _ = until_lost(lease.lost.clone()) => return Ok((starts, plans)),
                 };
                 if !out.status.success() {
                     bail!(
@@ -1026,6 +1090,38 @@ impl Ctx {
                     );
                 }
             }
+            // A contributing session works on the run's branch: the pushed one from an earlier
+            // visit, or a new one.
+            let mut remote_head = None;
+            if let Some(p) = cred.and_then(|g| g.push.as_ref()) {
+                let auth = crate::push::Basic {
+                    username: p.username.clone(),
+                    token: p.token.clone(),
+                };
+                // With FORGE_AGENT_REPO_URL set, the branch lives where the clone came from.
+                let push_url = if self.repo_template_set {
+                    url.clone()
+                } else {
+                    p.url.clone()
+                };
+                remote_head = crate::push::checkout(&dest, &push_url, &p.branch, &auth)
+                    .await
+                    .map_err(|e| anyhow::anyhow!(redacted(format!("{e:#}"), &[("git".into(), p.token.clone())])))?;
+                let start = crate::diff::head(&dest).await.unwrap_or_default();
+                plans.push(crate::push::Plan {
+                    dir: dest.clone(),
+                    host: cred.map(|g| g.host.clone()).unwrap_or_default(),
+                    owner: r.owner.clone(),
+                    name: r.name.clone(),
+                    url: push_url,
+                    branch: p.branch.clone(),
+                    base: p.base.clone(),
+                    auth,
+                    remote_head: remote_head.clone(),
+                    start,
+                });
+            }
+            let _ = remote_head;
             if let Some(commit) = crate::diff::head(&dest).await {
                 starts.push(crate::diff::Start {
                     dir: dest,
@@ -1037,7 +1133,7 @@ impl Ctx {
         std::fs::write(forge.join("packet.json"), serde_json::to_vec_pretty(&s.packet)?)?;
         std::fs::write(forge.join("prompt.md"), &s.prompt)?;
         let _ = std::fs::remove_file(forge.join("result.json"));
-        Ok(starts)
+        Ok((starts, plans))
     }
 
     async fn submit(
@@ -1046,9 +1142,13 @@ impl Ctx {
         ws: &Path,
         o: Outcome,
         diff: Option<String>,
+        pushed: &[Value],
         redact: &[(String, String)],
     ) -> anyhow::Result<types::ResultAccepted> {
         let mut req = json!({ "leaseId": s.lease_id, "exitCode": o.exit_code });
+        if !pushed.is_empty() {
+            req["pushed"] = Value::Array(pushed.to_vec());
+        }
         if let Some(d) = diff {
             req["diff"] = Value::String(redacted(d, redact));
         }

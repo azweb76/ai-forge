@@ -169,6 +169,71 @@ struct Delivery {
     delivery_id: Option<String>,
     payload: Value,
     checked: Checked,
+    /// Set when the delivery moved one of Forge's contributions (phase 10).
+    tracked: Option<String>,
+}
+
+/// The repositories a delivery names for an automation with `x-forge.repository: delivery`
+/// (phase 10): a GitHub issue's own repository, or a Jira or Linear issue's `repo:` and mapped
+/// labels. `Ok(None)` when the delivery names none.
+fn delivery_repos(provider: &str, payload: &Value, front: &Value) -> Result<Option<Vec<crate::hosts::Target>>, String> {
+    let ids: Vec<Result<crate::hosts::RepoId, String>> = match provider {
+        "github" => match payload.pointer("/repository/html_url").and_then(Value::as_str) {
+            Some(u) => vec![crate::hosts::parse_url(u)],
+            None => Vec::new(),
+        },
+        "jira" | "linear" => {
+            let labels: Vec<String> = match provider {
+                "jira" => payload
+                    .pointer("/issue/fields/labels")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect(),
+                _ => payload
+                    .pointer("/data/labels")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|l| l.get("name").and_then(Value::as_str).or(l.as_str()))
+                    .map(str::to_string)
+                    .collect(),
+            };
+            crate::hosts::repos_from_labels(front, &labels)
+        }
+        _ => Vec::new(),
+    };
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let mut out = Vec::new();
+    for id in ids {
+        let id = id?;
+        out.push(crate::hosts::Target {
+            host: Some(id.host),
+            owner: Some(id.owner),
+            name: Some(id.name),
+            ..Default::default()
+        });
+    }
+    Ok(Some(out))
+}
+
+/// Whether a run has somewhere to work when its delivery names no repository: the automation's
+/// `requiredRepos`, or a repository the factory lists that is not deferred.
+fn has_fallback(front: &Value, factory: Option<&Value>) -> bool {
+    front
+        .get("requiredRepos")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty())
+        || factory
+            .and_then(|f| f.get("repositories"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|r| !r.get("deferred").and_then(Value::as_bool).unwrap_or(false))
 }
 
 /// Records a delivery and opens a run for each enabled automation whose filter matches.
@@ -238,6 +303,9 @@ fn dispatch(tx: &rusqlite::Transaction, env: &runs::Env, d: &Delivery) -> Result
             );
         }
     }
+    if let Some(t) = &d.tracked {
+        return record("tracked", false, Some(t.clone()), &[], &[]);
+    }
     if !d.supported {
         return record(
             "unsupported",
@@ -264,6 +332,7 @@ fn dispatch(tx: &rusqlite::Transaction, env: &runs::Env, d: &Delivery) -> Result
     }
     let mut run_ids = Vec::new();
     let mut failures = Vec::new();
+    let mut no_repo = Vec::new();
     for (i, v) in verdicts.iter().enumerate() {
         if !(v.matched && v.enabled) {
             continue;
@@ -284,9 +353,28 @@ fn dispatch(tx: &rusqlite::Transaction, env: &runs::Env, d: &Delivery) -> Result
             d.event,
             title.as_deref().map(|t| format!(": {t}")).unwrap_or_default()
         );
+        // Phase 10: `x-forge.repository: delivery` targets the repository the delivery names.
+        let mut repositories = Vec::new();
+        if origin.front.pointer("/x-forge/repository").and_then(Value::as_str) == Some("delivery") {
+            match delivery_repos(&d.provider, &d.payload, &origin.front) {
+                Ok(Some(r)) => repositories = r,
+                Ok(None) if has_fallback(&origin.front, d.checked.tree.factory_value()) => {}
+                Ok(None) => {
+                    let why = "the delivery names no repository, and neither the automation's requiredRepos nor the factory's repositories give one";
+                    matches[i]["error"] = json!(why);
+                    no_repo.push(format!("{}: {why}", v.automation));
+                    continue;
+                }
+                Err(e) => {
+                    matches[i]["error"] = json!(e);
+                    failures.push(format!("{}: {e}", v.automation));
+                    continue;
+                }
+            }
+        }
         let req = runs::CreateRun {
             intent: runs::truncate(&intent, 4000),
-            repositories: Vec::new(),
+            repositories,
             automation: Some(v.automation.clone()),
             schedule: None,
         };
@@ -313,6 +401,8 @@ fn dispatch(tx: &rusqlite::Transaction, env: &runs::Env, d: &Delivery) -> Result
         ("dispatched", (!failures.is_empty()).then(|| failures.join("; ")))
     } else if !failures.is_empty() {
         ("failed", Some(failures.join("; ")))
+    } else if !no_repo.is_empty() {
+        ("no-repository", Some(no_repo.join("; ")))
     } else if verdicts.iter().any(|v| v.matched && !v.enabled) {
         (
             "disabled",
@@ -417,6 +507,7 @@ pub async fn ingest_webhook(state: Arc<AppState>, req: Request) -> Response {
         delivery_id,
         payload,
         checked,
+        tracked: None,
     };
     accept(&state, d).await
 }
@@ -520,6 +611,12 @@ pub async fn ingest_provider_event(state: Arc<AppState>, req: Request) -> Respon
         }) => (event, supported, delivery_id),
         Err(e) => return problem(StatusCode::BAD_REQUEST, e, json!({})),
     };
+    // Phase 10: a pull request event for one of Forge's own contributions moves it.
+    let tracked = if provider == "github" {
+        crate::contrib::on_github_event(&state, &event, &payload).await
+    } else {
+        None
+    };
     let d = Delivery {
         factory,
         factory_enabled: enabled,
@@ -532,6 +629,7 @@ pub async fn ingest_provider_event(state: Arc<AppState>, req: Request) -> Respon
         delivery_id,
         payload,
         checked,
+        tracked,
     };
     accept(&state, d).await
 }

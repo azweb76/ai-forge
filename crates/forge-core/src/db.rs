@@ -433,6 +433,64 @@ const MIGRATION_11: &str = "
         WHERE superseded_at IS NULL;
 ";
 
+/// Migration 12 (phase 10, contributions): the code host registry, one contribution per run and
+/// target repository, factory changes published as pull requests, and each factory's `git` block.
+const MIGRATION_12: &str = "
+    CREATE TABLE code_hosts (
+        host        TEXT PRIMARY KEY,
+        spec        TEXT NOT NULL,
+        created_at  INTEGER NOT NULL,
+        updated_at  INTEGER NOT NULL
+    );
+    CREATE TABLE contributions (
+        id              TEXT PRIMARY KEY,
+        factory_id      TEXT NOT NULL REFERENCES factories(id),
+        run_id          TEXT NOT NULL REFERENCES runs(id),
+        host            TEXT NOT NULL,
+        owner           TEXT NOT NULL,
+        name            TEXT NOT NULL,
+        mode            TEXT NOT NULL,
+        mode_reason     TEXT,
+        head_owner      TEXT,
+        branch          TEXT NOT NULL,
+        base            TEXT,
+        head_commit     TEXT,
+        pr_number       INTEGER,
+        pr_url          TEXT,
+        pr_title        TEXT,
+        pr_body         TEXT,
+        pr_wanted       INTEGER NOT NULL DEFAULT 0,
+        pr_options      TEXT,
+        state           TEXT NOT NULL,
+        detail          TEXT,
+        branch_deleted  INTEGER NOT NULL DEFAULT 0,
+        checked_at      INTEGER,
+        created_at      INTEGER NOT NULL,
+        updated_at      INTEGER NOT NULL,
+        UNIQUE (run_id, host, owner, name)
+    );
+    CREATE INDEX contributions_by_factory ON contributions (factory_id, created_at);
+    CREATE INDEX contributions_by_target ON contributions (host, owner, name, state);
+    CREATE TABLE factory_changes (
+        id              TEXT PRIMARY KEY,
+        factory_id      TEXT NOT NULL REFERENCES factories(id),
+        branch          TEXT NOT NULL,
+        base            TEXT NOT NULL,
+        head_commit     TEXT,
+        published_commit TEXT,
+        pr_number       INTEGER,
+        pr_url          TEXT,
+        title           TEXT,
+        state           TEXT NOT NULL,
+        detail          TEXT,
+        checked_at      INTEGER,
+        created_at      INTEGER NOT NULL,
+        updated_at      INTEGER NOT NULL
+    );
+    CREATE INDEX factory_changes_by_factory ON factory_changes (factory_id, created_at);
+    ALTER TABLE factories ADD COLUMN git TEXT;
+";
+
 /// The factory id an existing install's rows move under.
 pub const DEFAULT_FACTORY: &str = "default";
 
@@ -585,9 +643,11 @@ pub struct FactoryRow {
     pub created_at: i64,
     pub updated_at: i64,
     pub removed_at: Option<i64>,
+    /// The `git` block `putFactory` set (phase 10), as JSON.
+    pub git: Option<String>,
 }
 
-pub const FACTORY_COLS: &str = "id, display_name, source, enabled, created_at, updated_at, removed_at";
+pub const FACTORY_COLS: &str = "id, display_name, source, enabled, created_at, updated_at, removed_at, git";
 
 pub fn factory_row(r: &rusqlite::Row) -> rusqlite::Result<FactoryRow> {
     Ok(FactoryRow {
@@ -598,6 +658,7 @@ pub fn factory_row(r: &rusqlite::Row) -> rusqlite::Result<FactoryRow> {
         created_at: r.get(4)?,
         updated_at: r.get(5)?,
         removed_at: r.get(6)?,
+        git: r.get(7)?,
     })
 }
 
@@ -692,6 +753,10 @@ impl Db {
             tx.execute_batch(MIGRATION_11)?;
             tx.execute("INSERT INTO schema_migrations (version) VALUES (11)", [])?;
         }
+        if current < 12 {
+            tx.execute_batch(MIGRATION_12)?;
+            tx.execute("INSERT INTO schema_migrations (version) VALUES (12)", [])?;
+        }
         let broken: Option<String> = tx
             .query_row("SELECT \"table\" FROM pragma_foreign_key_check LIMIT 1", [], |r| {
                 r.get(0)
@@ -784,6 +849,11 @@ impl Db {
     /// The connection, for the run engine. Callers keep `forge serve` the only writer.
     pub fn conn(&mut self) -> &mut Connection {
         &mut self.conn
+    }
+
+    /// The connection, for reads outside a transaction.
+    pub fn conn_ref(&self) -> &Connection {
+        &self.conn
     }
 
     // ---- factories -----------------------------------------------------------------------

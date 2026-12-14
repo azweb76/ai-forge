@@ -10,8 +10,8 @@ pub const JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/forge.openapi.jso
 pub const SERVER_PHASE: i64 = 11;
 
 /// The phases this server implements. Phases are not built in order: phase 11 (the fleet
-/// console) landed before phase 9 (Kubernetes) and phase 10 (contributions).
-pub const BUILT_PHASES: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 11];
+/// console) and phase 10 (contributions) landed before phase 9 (Kubernetes).
+pub const BUILT_PHASES: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 10, 11];
 
 /// Whether `phase` is built.
 pub fn built(phase: i64) -> bool {

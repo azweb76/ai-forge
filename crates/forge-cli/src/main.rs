@@ -103,6 +103,63 @@ enum Command {
         #[command(subcommand)]
         command: TokenCommand,
     },
+    /// List, add and remove code hosts: where Forge pushes and opens pull requests (phase 10).
+    CodeHost {
+        #[command(subcommand)]
+        command: CodeHostCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum CodeHostCommand {
+    /// Every code host Forge knows (listCodeHosts).
+    List {
+        #[command(flatten)]
+        api: Api,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add or replace a code host and check its credential (putCodeHost, admin token).
+    ///
+    /// Secrets are named, never given: `--app-key-secret FORGE_GITHUB_APP_KEY` names the
+    /// environment variable of `forge serve` that holds the GitHub App's private key.
+    Put {
+        #[command(flatten)]
+        api: Api,
+        /// The host name, such as github.com or git.example.com.
+        host: String,
+        /// github, gitlab, bitbucket, gitea or git.
+        #[arg(long)]
+        kind: String,
+        #[arg(long)]
+        api_url: Option<String>,
+        /// A clone URL template with {owner} and {name}.
+        #[arg(long)]
+        clone_url: Option<String>,
+        /// The GitHub App's id.
+        #[arg(long, requires = "app_key_secret")]
+        app_id: Option<u64>,
+        /// The environment variable that holds the GitHub App's private key (PEM).
+        #[arg(long, requires = "app_id")]
+        app_key_secret: Option<String>,
+        /// The environment variable that holds the host token.
+        #[arg(long)]
+        token_secret: Option<String>,
+        /// The environment variable that holds the bot user's token that opens pull requests from forks.
+        #[arg(long)]
+        pull_request_user_secret: Option<String>,
+        /// The organization, group or user forks go to.
+        #[arg(long)]
+        fork_namespace: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a code host from the registry (deleteCodeHost, admin token).
+    Delete {
+        #[command(flatten)]
+        api: Api,
+        host: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -255,9 +312,15 @@ enum RunCommand {
         api: FactoryApi,
         /// What the run should do.
         intent: String,
-        /// A deferred repository to prepare, as owner/name. Repeatable.
+        /// A repository to prepare. Repeatable. A deferred one the factory lists, as
+        /// owner/name; or any repository x-forge.repositoryPolicy allows, by URL
+        /// (https://github.com/someone/tool) or as host/owner/name.
         #[arg(long = "repo")]
         repos: Vec<String>,
+        /// The branch the pull request targets, for every --repo. Defaults to each repository's
+        /// default branch.
+        #[arg(long)]
+        base: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -469,6 +532,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Command::Factory { command } => factory_command(command).await,
         Command::Token { command } => token_command(command).await,
+        Command::CodeHost { command } => code_host_command(command).await,
         Command::Run { command } => run_command(command).await,
         Command::Inspect { api, json } => {
             let (api, f) = factory(api).await?;
@@ -490,12 +554,16 @@ async fn run_command(cmd: RunCommand) -> anyhow::Result<ExitCode> {
             api,
             intent,
             repos,
+            base,
             json,
         } => {
             let mut repositories = Vec::new();
             for r in &repos {
-                let (owner, name) = r.split_once('/').context("--repo takes owner/name")?;
-                repositories.push(serde_json::json!({ "owner": owner, "name": name }));
+                let mut t = repo_target(r)?;
+                if let Some(b) = &base {
+                    t["base"] = serde_json::json!(b);
+                }
+                repositories.push(t);
             }
             let mut req = serde_json::json!({ "intent": intent });
             if !repositories.is_empty() {
@@ -754,6 +822,110 @@ fn first_line(s: &str) -> &str {
     s.lines().next().unwrap_or("")
 }
 
+/// A `--repo` value as a `RepositoryTarget`: a URL, `host/owner/name` (the first part has a
+/// dot), or `owner/name` for a repository the factory lists.
+fn repo_target(r: &str) -> anyhow::Result<serde_json::Value> {
+    let r = r.trim();
+    if r.contains("://") || r.starts_with("git@") {
+        return Ok(serde_json::json!({ "url": r }));
+    }
+    let parts: Vec<&str> = r.split('/').collect();
+    match parts.as_slice() {
+        [owner, name] => Ok(serde_json::json!({ "owner": owner, "name": name })),
+        [host, .., name] if host.contains('.') && parts.len() >= 3 => Ok(serde_json::json!({
+            "host": host,
+            "owner": parts[1..parts.len() - 1].join("/"),
+            "name": name,
+        })),
+        _ => anyhow::bail!("--repo takes owner/name, host/owner/name or a URL, not `{r}`"),
+    }
+}
+
+async fn code_host_command(cmd: CodeHostCommand) -> anyhow::Result<ExitCode> {
+    match cmd {
+        CodeHostCommand::List { api, json } => {
+            let list = call(&api, |c| async move { c.list_code_hosts().await }).await?;
+            let v = serde_json::to_value(&list)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                for h in v["hosts"].as_array().into_iter().flatten() {
+                    let s = |k: &str| h[k].as_str().unwrap_or("").to_string();
+                    let fork = h["forkNamespace"]
+                        .as_str()
+                        .map(|f| format!(", forks to {f}"))
+                        .unwrap_or_default();
+                    println!(
+                        "{:<24} {:<9} {:<9} {}{}",
+                        s("host"),
+                        s("kind"),
+                        s("authMethod"),
+                        s("source"),
+                        fork
+                    );
+                }
+            }
+        }
+        CodeHostCommand::Put {
+            api,
+            host,
+            kind,
+            api_url,
+            clone_url,
+            app_id,
+            app_key_secret,
+            token_secret,
+            pull_request_user_secret,
+            fork_namespace,
+            json,
+        } => {
+            let mut auth = serde_json::json!({});
+            if let (Some(id), Some(k)) = (app_id, app_key_secret) {
+                auth["githubApp"] = serde_json::json!({ "appId": id, "privateKeySecretName": k });
+            }
+            if let Some(t) = token_secret {
+                auth["token"] = serde_json::json!({ "secretName": t });
+            }
+            if let Some(t) = pull_request_user_secret {
+                auth["pullRequestUser"] = serde_json::json!({ "secretName": t });
+            }
+            let mut req = serde_json::json!({ "kind": kind, "auth": auth });
+            if let Some(u) = api_url {
+                req["apiUrl"] = serde_json::json!(u);
+            }
+            if let Some(u) = clone_url {
+                req["cloneUrl"] = serde_json::json!(u);
+            }
+            if let Some(f) = fork_namespace {
+                req["forkNamespace"] = serde_json::json!(f);
+            }
+            let req: types::CodeHostRequest = serde_json::from_value(req).context("build the request")?;
+            let h = call(&api, |c| async move { c.put_code_host(&host, &req).await }).await?;
+            let v = serde_json::to_value(&h)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                println!(
+                    "{} ({}, {})",
+                    v["host"].as_str().unwrap_or(""),
+                    v["kind"].as_str().unwrap_or(""),
+                    v["authMethod"].as_str().unwrap_or("")
+                );
+                let ok = v["check"]["ok"].as_bool().unwrap_or(false);
+                println!("  credential check: {}", if ok { "ok" } else { "FAILED" });
+                for n in v["check"]["notes"].as_array().into_iter().flatten() {
+                    println!("  {}", n.as_str().unwrap_or(""));
+                }
+            }
+        }
+        CodeHostCommand::Delete { api, host } => {
+            call(&api, |c| async move { c.delete_code_host(&host).await }).await?;
+            println!("removed");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn print_run(r: &serde_json::Value, json: bool) {
     if json {
         println!("{}", serde_json::to_string_pretty(r).unwrap_or_default());
@@ -774,6 +946,25 @@ fn print_run(r: &serde_json::Value, json: bool) {
     );
     if let Some(pr) = r["pullRequest"].as_str() {
         println!("  pull request: {pr}");
+    }
+    for c in r["contributions"].as_array().into_iter().flatten() {
+        let repo = &c["repository"];
+        println!(
+            "  contribution {}/{}/{}: {} on {} ({}){}",
+            repo["host"].as_str().unwrap_or(""),
+            repo["owner"].as_str().unwrap_or(""),
+            repo["name"].as_str().unwrap_or(""),
+            c["state"].as_str().unwrap_or(""),
+            c["branch"].as_str().unwrap_or(""),
+            c["mode"].as_str().unwrap_or(""),
+            c["pullRequest"]["url"]
+                .as_str()
+                .map(|u| format!(" {u}"))
+                .unwrap_or_default()
+        );
+        if let Some(d) = c["detail"].as_str() {
+            println!("    {d}");
+        }
     }
     for v in r["visits"].as_array().into_iter().flatten() {
         let next = v["next"].as_str().map(|n| format!(" -> {n}")).unwrap_or_default();
@@ -857,10 +1048,25 @@ where
                 })
                 .await
                 .unwrap_or_default();
-            let detail = serde_json::from_slice::<serde_json::Value>(&body)
-                .ok()
+            let v = serde_json::from_slice::<serde_json::Value>(&body).ok();
+            let mut detail = v
+                .as_ref()
                 .and_then(|v| v.get("detail").and_then(|d| d.as_str()).map(str::to_string))
                 .unwrap_or_default();
+            // A 422 names what to fix in its diagnostics.
+            for d in v
+                .as_ref()
+                .and_then(|v| v.get("diagnostics"))
+                .and_then(|d| d.as_array())
+                .into_iter()
+                .flatten()
+            {
+                detail.push_str(&format!(
+                    "\n  {}: {}",
+                    d["rule"].as_str().unwrap_or("error"),
+                    d["message"].as_str().unwrap_or("")
+                ));
+            }
             let hint = match status.as_u16() {
                 401 if api.token.is_none() => "; set FORGE_TOKEN to the operator token `forge serve` printed",
                 401 if api.token.as_deref().is_some_and(|t| t.starts_with("forge_rn_")) => {

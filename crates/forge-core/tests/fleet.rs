@@ -193,7 +193,7 @@ async fn the_fleet_lists_every_factory_with_health_and_an_operator_sees_only_its
     assert_eq!(fleet["factories"].as_array().unwrap().len(), 2);
     assert_eq!(fleet["forge"]["serverPhase"], 11);
     assert!(fleet["forge"]["builtPhases"].as_array().unwrap().contains(&json!(11)));
-    assert!(!fleet["forge"]["builtPhases"].as_array().unwrap().contains(&json!(10)));
+    assert!(fleet["forge"]["builtPhases"].as_array().unwrap().contains(&json!(10)));
     let row = Forge::row(&fleet, "payments");
     // No machine serves `host` yet, but nothing waits for one, so the factory is healthy.
     assert_eq!(row["health"], "healthy", "{row:#}");
