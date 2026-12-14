@@ -51,6 +51,7 @@ import { FleetDeliveries, FleetRunners, FleetRuns, History } from "./Lists";
 import Access from "./Access";
 import { DefinitionList, KINDS } from "./Definitions";
 import Settings, { Executors } from "./Settings";
+import Contributions, { ContributionView, hasContributions } from "./Contributions";
 
 /** A signed-in token on one forge, with the factory a page works on. */
 export type Session = {
@@ -63,6 +64,8 @@ export type Session = {
   admin: boolean;
   /** `null` for the home forge, else the link id. */
   forge: string | null;
+  /** The phases the forge's server implements. */
+  phases: number[];
 };
 
 /** The sidebar: forge-wide sections, the same on every page. */
@@ -82,6 +85,7 @@ export const FACTORY_PAGES: Record<string, string> = {
   runs: "Runs",
   gates: "Gates",
   deliveries: "Deliveries",
+  contributions: "Contributions",
   blueprint: "Blueprint",
   workers: "Workers",
   skills: "Skills",
@@ -367,6 +371,7 @@ function FactoryPage({ route, factory, rest }: { route: Route; factory: string; 
     factories: forge.factories,
     admin: forge.admin,
     forge: forge.id,
+    phases: forge.phases,
   };
   const onChanged = () => refresh(forge.id);
   let view: ReactNode;
@@ -382,6 +387,15 @@ function FactoryPage({ route, factory, rest }: { route: Route; factory: string; 
       break;
     case "deliveries":
       view = id ? <DeliveryView session={session} deliveryId={id} /> : <Deliveries session={session} />;
+      break;
+    case "contributions":
+      view = !hasContributions(session.phases) ? (
+        <Notice tone="warn">This forge has no contributions: its server does not have phase 10.</Notice>
+      ) : id ? (
+        <ContributionView session={session} id={id} />
+      ) : (
+        <Contributions session={session} />
+      );
       break;
     case "runners":
       view = id ? <Factory session={session} resource={`runners/${id}`} /> : <Runners session={session} />;

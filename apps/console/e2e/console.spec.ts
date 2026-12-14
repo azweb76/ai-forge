@@ -379,6 +379,32 @@ test("an admin creates an operator token for one factory on Access, and History 
   await expect(page.getByRole("table", { name: "Audit log" }).getByRole("row").filter({ hasText: "createOperatorToken" }).first()).toBeVisible();
 });
 
+test("an admin registers a code host on Access, and a factory shows Contributions and Changes", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Access" }).click();
+  const hosts = page.getByRole("region", { name: "Code hosts" });
+  await expect(hosts.getByRole("table", { name: "Code hosts" })).toContainText("github.com");
+  await hosts.getByRole("button", { name: "Add code host" }).click();
+  await hosts.getByLabel("Host", { exact: true }).fill("git.e2e.test");
+  await hosts.getByLabel("Kind").selectOption("git");
+  await hosts.getByLabel("Credential").selectOption("token");
+  await hosts.getByLabel("Token secret name").fill("E2E_HOST_TOKEN");
+  await hosts.getByRole("button", { name: "Save and check" }).click();
+  await expect(hosts.getByText("Saved git.e2e.test")).toBeVisible();
+  await expect(hosts.getByRole("table", { name: "Code hosts" })).toContainText("token E2E_HOST_TOKEN");
+  const { body } = await api<{ hosts: { host: string; kind: string }[] }>("/code-hosts");
+  expect(body.hosts.find((h) => h.host === "git.e2e.test")?.kind).toBe("git");
+  await hosts.getByRole("row").filter({ hasText: "git.e2e.test" }).getByRole("button", { name: "Delete" }).click();
+  await expect(hosts.getByRole("table", { name: "Code hosts" })).not.toContainText("git.e2e.test");
+
+  await go(page, "#/factories/default");
+  await page.getByRole("region", { name: "Pages" }).getByRole("link", { name: "Contributions" }).click();
+  await expect(page.getByRole("heading", { name: "Contributions", exact: true })).toBeVisible();
+  await go(page, "#/factories/default/settings/changes");
+  await expect(page.getByRole("tab", { name: "Changes" })).toBeVisible();
+  await expect(page.getByText("Set the factory's repository")).toBeVisible();
+});
+
 test("a signed Sentry delivery shows its matched automation and its run", async ({ page }) => {
   const body = JSON.stringify({ action: "created", data: { issue: { title: "TypeError in sync" } } });
   const sig = createHmac("sha256", "sentry-e2e").update(body).digest("hex");

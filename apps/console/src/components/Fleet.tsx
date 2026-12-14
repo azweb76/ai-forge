@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { describe, type Schemas } from "@/api/client";
 import type { Session } from "./App";
-import { AddFactory } from "./Settings";
+import { AddFactory, settingsTabs } from "./Settings";
+import { hasContributions } from "./Contributions";
 import { ForgeSignIn } from "./App";
 import Box from "@mui/material/Box";
 import Grid from "@mui/material/Grid";
@@ -338,35 +339,27 @@ export function FactoriesPage() {
   );
 }
 
-/** The pages of a factory, grouped. */
-const GROUPS: [string, [string, string][]][] = [
-  ["Work", [["/runs", "Runs"], ["/gates", "Gates"], ["/deliveries", "Deliveries"]]],
-  [
-    "Definition",
+/** The pages of a factory, grouped, with phase 10's pages when the forge has it. */
+function groups(phases: number[]): [string, [string, string][]][] {
+  return [
+    ["Work", [["/runs", "Runs"], ["/gates", "Gates"], ["/deliveries", "Deliveries"], ...(hasContributions(phases) ? ([["/contributions", "Contributions"]] as [string, string][]) : [])]],
     [
-      ["/blueprint", "Blueprint"],
-      ["/workers", "Workers"],
-      ["/skills", "Skills"],
-      ["/automations", "Automations"],
-      ["/webhooks", "Webhooks"],
-      ["/scorers", "Scorers"],
-      ["/benchmarks", "Benchmarks"],
-      ["/files", "Files"],
+      "Definition",
+      [
+        ["/blueprint", "Blueprint"],
+        ["/workers", "Workers"],
+        ["/skills", "Skills"],
+        ["/automations", "Automations"],
+        ["/webhooks", "Webhooks"],
+        ["/scorers", "Scorers"],
+        ["/benchmarks", "Benchmarks"],
+        ["/files", "Files"],
+      ],
     ],
-  ],
-  ["Placement", [["/runners", "Runners"], ["/executors", "Executors"]]],
-  [
-    "Settings",
-    [
-      ["/settings/general", "General"],
-      ["/settings/secrets", "Secrets"],
-      ["/settings/identity", "Identity"],
-      ["/settings/intake", "Intake"],
-      ["/settings/history", "History"],
-      ["/settings/danger", "Danger zone"],
-    ],
-  ],
-];
+    ["Placement", [["/runners", "Runners"], ["/executors", "Executors"]]],
+    ["Settings", settingsTabs(phases).map(([k, label]) => [`/settings/${k}`, label] as [string, string])],
+  ];
+}
 
 /** `#/factories/{factory}`: the factory's status, its last seven days, what needs a person, and
  * its pages. */
@@ -469,7 +462,7 @@ export function FactoryOverview({ session }: { session: Session }) {
       )}
       <Panel label="Pages">
         <Grid container spacing={2}>
-          {GROUPS.map(([group, links]) => (
+          {groups(session.phases).map(([group, links]) => (
             <Grid key={group} size={{ xs: 12, sm: 6, md: 3 }}>
               <Typography variant="h3" gutterBottom>
                 {group}

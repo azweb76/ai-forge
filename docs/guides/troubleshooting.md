@@ -13,10 +13,16 @@ Most problems show up in one of three places: the error when the run starts, the
 The Runs page shows each diagnostic under the error. The CLI prints only `the run cannot start`; the API's 422 answer lists the diagnostics.
 
 **`run-repository`: requested repository acme/tools is not in factory.yaml repositories.**
-The run asked for a repository the factory does not list. Add it to `factory.yaml` `repositories`, usually with `deferred: true`, then start the run again. See [Point a run at any repository](repositories.md#add-a-repository-to-an-existing-factory). Naming a repository by URL comes with phase 10.
+The run named a repository by owner and name that the factory does not list. Add it to `factory.yaml` `repositories`, usually with `deferred: true`, or name it by URL or `host/owner/name` and allow it in `x-forge.repositoryPolicy`. See [Point a run at any repository](repositories.md#any-repository-by-url).
+
+**`run-repository`: ... matches nothing in x-forge.repositoryPolicy.allow** (or matches `deny`).
+The repository is not one the factory's policy allows. Add a pattern to `allow`, or start the run against a listed repository.
+
+**`run-repository`: ... already has N open pull request(s) from this factory.**
+`maxOpenContributions` is reached for that repository. Merge or close some of the factory's open pull requests first; the Contributions page lists them.
 
 **`run-repository`: ... is on more than one forge; name its codeForge.**
-The same owner and name is listed on two hosts. The console and the API take a `codeForge` with each repository; the CLI's `--repo` does not, so start that run from the console or the API.
+The same owner and name is listed on two hosts. Name the host: `--repo git.example.com/acme/tools`.
 
 **`required-repos`: factory.yaml declares no repository ...**
 A worker's, stage's or automation's `requiredRepos` names a repository that `factory.yaml` does not list. List it, as `deferred` if it should not be in every run.
@@ -25,12 +31,18 @@ A worker's, stage's or automation's `requiredRepos` names a repository that `fac
 Set the executor on the console's Setup page, or in `FORGE_EXECUTORS` for `forge serve`. See [Build a feature with Forge](building-features.md#2-start-the-server-with-the-executor-and-the-secrets).
 
 **The answer is 501 and names an operation.**
-That operation belongs to a phase that is not built yet, such as phase 10's code hosts or contributions.
+That operation belongs to a phase that is not built yet, such as phase 9's Kubernetes runners, or the forge is older than the console.
 
 ## The session fails before the agent starts
 
+**`code host ... has no credential, so Forge cannot push` or `... has no credential that can write`.**
+A worker with `x-forge.contribute` started, and no repository in the run has a code host credential that can push. Register the host with a credential (see [Register a code host](repositories.md#register-a-code-host)), install the GitHub App on the repository's owner, or set `forkNamespace` so Forge can fork.
+
+**`... opts out of contributions`.**
+The repository's `.forge/contribute.yaml` says `contributions: none`. Respect it: contribute by hand, or not at all.
+
 **`git clone acme/tools failed: ... could not read Username` or `Repository not found`.**
-The runner machine has no credential for that repository, or its credential cannot see it. Clone it by hand on that machine, as the user that runs `forge agent`. When that works, the runner works. See [Private repositories](repositories.md#private-repositories).
+Neither a code host credential nor the runner machine's own git credentials can see that repository. Register the host with a credential, or clone it by hand on that machine, as the user that runs `forge agent`. See [Private repositories](repositories.md#private-repositories).
 
 **`git clone` reaches the wrong host or URL.**
 Check `FORGE_AGENT_REPO_URL` on the runner, and the repository's `codeForge`. `github`, `gitlab` and `bitbucket` stand for their public hosts; any other value is used as the host name.
@@ -43,6 +55,14 @@ The runner starts only the programs on its list. Add the executor's program on t
 
 **`setupCommands failed with exit code ...`.**
 A setup command in the runner file failed. The session log shows its output. With an `allowedHosts` network policy, a package install fails when the package host is not listed.
+
+## The push fails
+
+**`the runner could not push the branch: ...`** (with `contribute: true`).
+The runner's push was refused. The log line before it shows git's answer. A `403` means the minted token cannot write that repository: check the app's installation and its **Contents** permission. `stale info` means someone else pushed the run's branch; Forge does not overwrite it.
+
+**The contribution stays `pushed` with no pull request.**
+No stage with `x-forge.openPullRequest` has ended yet, the host is a `git` host, or opening failed: the contribution's detail says which, and Forge retries every five minutes.
 
 ## The agent cannot push
 
@@ -64,13 +84,13 @@ The agent tried to push to a protected branch. Its prompt should push only `forg
 ## The pull request is missing or wrong
 
 **Audit or handoff sees none of the implementer's changes.**
-Each session starts from a fresh clone of the default branch. The stage must fetch `forge/$FORGE_RUN_ID` first. See [Each session starts from a fresh clone](push-and-pull-requests.md#each-session-starts-from-a-fresh-clone).
+Each session starts from a fresh clone. With `contribute: true` on the reading worker the runner checks out the run's branch; otherwise the stage must fetch `forge/$FORGE_RUN_ID` first. See [Each session starts from a fresh clone](push-and-pull-requests.md#each-session-starts-from-a-fresh-clone).
 
 **The run finished but shows no pull request.**
 The handoff stage must return the URL in its result's `pullRequest` field. Check the handoff session's log for the `gh pr create` output.
 
 **A retried handoff opened a second pull request.**
-Tell the handoff stage to update the request for the branch when one exists. Phase 10 makes this automatic.
+Tell the handoff stage to update the request for the branch when one exists. With `contribute: true` and `openPullRequest`, Forge updates the existing request itself.
 
 **The pull request targets the wrong branch.**
 `gh pr create` targets the default branch unless the prompt passes `--base`. Name the base in the intent or the stage prompt.

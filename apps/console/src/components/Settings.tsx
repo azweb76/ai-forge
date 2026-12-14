@@ -17,21 +17,38 @@ import Typography from "@mui/material/Typography";
 import { A, DataTable, Field, Hint, Muted, Notice, Panel, Pre, Status, Tone, When, at, atForge } from "./ui";
 import { HelpHeading } from "./Docs";
 import { History } from "./Lists";
+import { FactoryChanges, FactoryRepository, hasContributions } from "./Contributions";
 
-const TABS: [string, string][] = [
-  ["general", "General"],
-  ["secrets", "Secrets"],
-  ["identity", "Identity"],
-  ["intake", "Intake"],
-  ["history", "History"],
-  ["danger", "Danger zone"],
-];
+/** The tabs, with phase 10's Changes and Repositories when the forge has it. */
+export function settingsTabs(phases: number[]): [string, string][] {
+  return [
+    ["general", "General"],
+    ["secrets", "Secrets"],
+    ["identity", "Identity"],
+    ["intake", "Intake"],
+    ...(hasContributions(phases)
+      ? ([
+          ["changes", "Changes"],
+          ["repositories", "Repositories"],
+        ] as [string, string][])
+      : []),
+    ["history", "History"],
+    ["danger", "Danger zone"],
+  ];
+}
 
 /** `#/factories/{factory}/settings/{tab}`. */
 export default function Settings({ session, tab, onFactoriesChanged }: { session: Session; tab: string; onFactoriesChanged: () => Promise<void> }) {
+  const TABS = settingsTabs(session.phases);
   const index = Math.max(0, TABS.findIndex(([k]) => k === tab));
   let body;
   switch (TABS[index][0]) {
+    case "changes":
+      body = <FactoryChanges session={session} />;
+      break;
+    case "repositories":
+      body = <FactoryRepository session={session} onChanged={onFactoriesChanged} />;
+      break;
     case "secrets":
       body = <Secrets session={session} />;
       break;

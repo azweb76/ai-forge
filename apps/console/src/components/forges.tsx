@@ -17,6 +17,8 @@ export type Forge = {
   token: string | null;
   admin: boolean;
   factories: Schemas["FactoryRecord"][];
+  /** The phases the forge's server implements, from `getFleet`. */
+  phases: number[];
   state: ForgeState;
   /** Text for `state`, when it is not `ok`. */
   detail?: string;
@@ -54,21 +56,20 @@ export async function connect(
   token: string,
 ): Promise<Forge> {
   const api = client(token, base.url);
-  const empty = { ...base, api: null, token: null, admin: false, factories: [] };
+  const empty = { ...base, api: null, token: null, admin: false, factories: [], phases: [] };
   try {
     const { data, error, response } = await api.GET("/factories");
     if (response.status === 401) {
       return { ...empty, state: "rejected", detail: "That is not an operator or admin token for this forge." };
     }
     if (!data) return { ...empty, state: "unreachable", detail: describe(error) };
-    if (base.id !== null) {
-      // A linked forge must be new enough to have the fleet view.
-      const fleet = await api.GET("/fleet");
-      if (fleet.response.status === 404 || fleet.response.status === 501) {
-        return { ...empty, state: "too-old", detail: "This forge has no fleet view (phase 11). Upgrade it to watch it here." };
-      }
+    const fleet = await api.GET("/fleet");
+    // A linked forge must be new enough to have the fleet view.
+    if (base.id !== null && (fleet.response.status === 404 || fleet.response.status === 501)) {
+      return { ...empty, state: "too-old", detail: "This forge has no fleet view (phase 11). Upgrade it to watch it here." };
     }
-    return { ...base, api, token, admin: data.admin, factories: data.factories, state: "ok" };
+    const phases = fleet.data?.forge.builtPhases ?? [];
+    return { ...base, api, token, admin: data.admin, factories: data.factories, phases, state: "ok" };
   } catch (err) {
     return {
       ...empty,
@@ -91,6 +92,7 @@ export function linked(link: Schemas["ForgeLink"]): Forge {
     token: null,
     admin: false,
     factories: [],
+    phases: [],
     state: "signed-out",
   };
 }

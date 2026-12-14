@@ -2511,7 +2511,7 @@ components:
       properties:
         builtPhases:
           type: array
-          description: The phases this server implements. Phases 9 and 10 are planned but not built.
+          description: The phases this server implements. Phase 9 is planned but not built.
           items:
             type: integer
         valid:

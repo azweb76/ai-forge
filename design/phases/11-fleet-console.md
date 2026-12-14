@@ -1,6 +1,6 @@
 # Phase 11 — Fleet console
 
-> **Status (2026-12-14): built**, except the parts that need phase 10 (publishing factory changes as a pull request, Changes, Repositories, Contributions, code hosts) and phase 9 (pool settings), which stay hidden until those phases land. Rename is not offered yet: create the new file and delete the old one.
+> **Status (2026-12-14): built**, with phase 10's parts (publishing factory changes as a pull request, Changes, Repositories, Contributions, code hosts) shown on forges whose server has phase 10. Phase 9's pool settings stay hidden until phase 9 lands. Not built yet: the open pull request count and the changes badge on the fleet row, the `Co-authored-by` trailer on factory change commits, and the repository policy as a form (edit it in factory.yaml). Rename is not offered yet: create the new file and delete the old one.
 
 Show every factory's state on one page, and let the console manage everything about a factory: its lifecycle, its definition, where it runs, its intake, its secrets and identity, and who can reach it. The console stays a client of the same HTTP API as the CLI. Nothing here opens SQLite from the browser or keeps a second copy of a factory.
 

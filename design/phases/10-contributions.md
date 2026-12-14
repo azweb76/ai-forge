@@ -1,5 +1,14 @@
 # Phase 10 — Contributions
 
+> **Status (2026-12-14): built.** Where the build differs from this page:
+> - The direct-or-fork decision, the `.forge/contribute.yaml` opt-out and the fork itself happen at the first contributing session's claim, not at `createRun`, so a run that never reaches a contributing worker never forks. `createRun` checks the policy and `maxOpenContributions`.
+> - The runner checks out the run's branch and pushes it itself; there is no in-container credential helper for the agent. A contributing session whose run has no repository Forge can push fails at claim with the reason.
+> - Fork mode on GitHub (open question 3) needs `auth.pullRequestUser`: a bot user's classic token with `public_repo`. App installation and user-to-server tokens cannot act where the app is not installed, and fine-grained tokens cannot open a request across owners.
+> - Hosts: GitHub (app or token), GitLab, Bitbucket Cloud, Gitea/Forgejo and `git`. Bitbucket Data Center pull requests are not built.
+> - Not built: answering reviews (open question 4, the `pull_request_review_submitted` and `pull_request_comment` events), per-factory host credentials (question 5), `Co-authored-by` and `x-forge.signOff` trailers, and `CONTRIBUTING.md` and the pull request template as materials.
+> - The example factory keeps the agent pushing with `GITHUB_TOKEN` (open question 1), so it runs with no code host set up.
+> - Publishing factory edits as a pull request ([phase 11](11-fleet-console.md#publishing-factory-changes)) is built on the same code hosts.
+
 Let a run contribute to any repository: one the factory lists, one an operator or an event names at run time, or one Forge has never seen before. A contribution is a branch pushed to a repository Forge can write, and a pull request (or merge request) opened against the repository the work is for. Forge, not the agent, holds the write credential, pushes the branch and opens the request.
 
 This phase depends on [phase 3](03-runners.md) and [phase 8](08-providers.md). It reuses phase 8's pattern for cloud identity: the server mints a short-lived credential at claim time, the runner uses it, and nothing is stored.

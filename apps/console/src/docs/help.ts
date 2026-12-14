@@ -24,6 +24,10 @@ export const HELP = {
   "settings.identity": { target: "operate-the-fleet#factory-settings", label: "Cloud identity" },
   "settings.intake": { target: "operate-the-fleet#factory-settings", label: "Intake URLs and schedules" },
   "access": { target: "operate-the-fleet#access-and-history", label: "Tokens and access" },
+  "access.codehosts": { target: "repositories#register-a-code-host", label: "Registering code hosts" },
+  "contributions": { target: "push-and-pull-requests#follow-a-contribution", label: "How Forge pushes and opens pull requests" },
+  "settings.changes": { target: "operate-the-fleet#publish-factory-edits-as-a-pull-request", label: "Publishing factory edits" },
+  "settings.repositories": { target: "operate-the-fleet#publish-factory-edits-as-a-pull-request", label: "The factory's own repository" },
   "access.links": { target: "operate-the-fleet#watch-several-forges", label: "Watching several forges" },
 } satisfies Record<string, { target: DocTarget; label: string }>;
 

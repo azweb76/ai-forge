@@ -14,6 +14,7 @@ import Typography from "@mui/material/Typography";
 import { DataTable, Field, Hint, Muted, Notice, Panel, Pre, SelectField, Tone, When } from "./ui";
 import { HelpHeading } from "./Docs";
 import { useForges, type Forge } from "./forges";
+import { CodeHosts, hasContributions } from "./Contributions";
 
 /** The id the server shows for a token: the first 12 hex digits of its SHA-256. */
 async function tokenId(token: string): Promise<string | null> {
@@ -57,6 +58,7 @@ export default function Access() {
       ) : null}
       <OperatorTokens key={`op-${forge.id}`} forge={forge} api={forge.api!} />
       <RunnerTokens key={`rt-${forge.id}`} api={forge.api!} />
+      {hasContributions(forge.phases) ? <CodeHosts key={`ch-${forge.id}`} api={forge.api!} /> : null}
       {forge.id === null ? <ForgeLinks api={forge.api!} /> : null}
     </>
   );

@@ -20,21 +20,21 @@ This guide set covers the whole path:
 
 ## What works today
 
-Forge runs phases 1 to 8 today. Phase 10, contributions to any repository, is designed but not built. Each guide marks what depends on it.
+Forge runs phases 1 to 8, 10 and 11 today. Phase 9, Kubernetes runners, is designed but not built.
 
-| You want to | Today | Later |
-| --- | --- | --- |
-| Work in a repository the factory lists | Yes | |
-| Work in a repository the factory lists as `deferred`, chosen per run | Yes, with `--repo owner/name` or the console's checkboxes | |
-| Work in a repository on GitHub, GitLab, Bitbucket or your own host | Yes, once it is in `factory.yaml` | |
-| Work in a repository the factory does not list, by URL | No. Add it to `factory.yaml` first. | Phase 10: `--repo https://...` checked against a repository policy |
-| Start a run from a labelled GitHub issue | Yes, for the repositories the automation names | Phase 10: the issue's own repository |
-| Start a run from a Jira or Linear issue | Yes, for the repositories the automation names | Phase 10: a `repo:` label picks the repository |
-| Push the branch and open the pull request | Yes, by the agent, with a token you give the worker | Phase 10: Forge pushes and opens it with short-lived tokens |
-| Contribute through a fork | By hand, in the agent's prompt | Phase 10: Forge forks for you |
-| Create a new repository | You create it, then add it to the factory | Not designed yet. See [Start a feature in a new repository](new-repository.md). |
+| You want to | Today |
+| --- | --- |
+| Work in a repository the factory lists | Yes |
+| Work in a repository the factory lists as `deferred`, chosen per run | Yes, with `--repo owner/name` or the console's checkboxes |
+| Work in a repository on GitHub, GitLab, Bitbucket, Gitea or your own git host | Yes, listed in `factory.yaml` or named by URL |
+| Work in a repository the factory does not list, by URL | Yes, with `--repo https://...` when `x-forge.repositoryPolicy` allows it |
+| Start a run from a labelled GitHub issue | Yes, in the issue's own repository with `x-forge.repository: delivery` |
+| Start a run from a Jira or Linear issue | Yes, a `repo:` label or a label map picks the repository |
+| Push the branch and open the pull request | Yes: Forge pushes and opens it with short-lived tokens (`contribute: true`), or the agent does with a token |
+| Contribute through a fork | Yes, Forge forks into the code host's `forkNamespace` |
+| Create a new repository | You create it, then add it to the factory. Not built yet. See [Start a feature in a new repository](new-repository.md). |
 
-> **Planned in phase 10.** Forge, not the agent, will hold the write credential, push the branch and open the pull request, and a run will be able to target a repository by URL. Until then, the agent pushes with a token you give it. The design is in `design/phases/10-contributions.md`.
+The example factory still lets the agent push with `GITHUB_TOKEN`, so it runs with no code host set up. To let Forge push instead, see [Let Forge push and open the pull request](push-and-pull-requests.md#let-forge-push-and-open-the-pull-request).
 
 ## The moving parts
 

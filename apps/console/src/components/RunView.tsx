@@ -16,6 +16,7 @@ import TableRow from "@mui/material/TableRow";
 import Typography from "@mui/material/Typography";
 import { A, DataTable, Field, Hint, Muted, Notice, Panel, Pre, Status, Tone, When, at, usePoll } from "./ui";
 import { HelpHeading } from "./Docs";
+import { RunContributions } from "./Contributions";
 
 const FINISHED = new Set(["done", "failed", "cancelled"]);
 const SESSION_FINISHED = new Set(["finished", "failed", "cancelled"]);
@@ -124,6 +125,8 @@ export default function RunView({ session, runId }: { session: Session; runId: s
       {run.openGates.map((g) => (
         <GateForm key={`${g.visit}/${g.name}`} session={session} runId={run.id} gate={g} onAnswered={load} />
       ))}
+
+      <RunContributions session={session} rows={run.contributions} />
 
       <Panel>
         <HelpHeading variant="h2" topic="run.visits">

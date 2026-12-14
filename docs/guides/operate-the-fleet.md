@@ -49,7 +49,7 @@ Each file opens in an editor with two tabs over the same text:
 
 Forge validates the whole tree before it writes, so a save that would break the factory is refused with the errors, shown on the fields they belong to. If the file changed on disk since you opened it, nothing is saved and the newer file is shown beside your edit. **Delete** validates the tree without the file first, so deleting a worker that a stage still names is refused.
 
-Forge writes the live directory. Commit the files yourself to keep the repository the record; each editor says when the directory has uncommitted changes.
+Forge writes the live directory. Commit the files yourself, or publish them from the console as a pull request (below), to keep the repository the record; each editor says when the directory has uncommitted changes.
 
 ## Factory settings
 
@@ -59,10 +59,22 @@ Each factory's **Settings** has:
 - **Secrets**: every secret name the files use, where each is named, and whether the server has it. A secret is an environment variable of `forge serve`; set it there and restart. Values are never shown.
 - **Identity**: the factory's OIDC issuer, the `sub` each worker's token carries (`factory:<factory>:worker:<worker>`), and trust-policy snippets for GCP workload identity and AWS IAM built from `cloudProviders`.
 - **Intake**: the URL for each webhook and provider, the scheme the sender must use, whether its secret is set and its last delivery; and each automation's triggers, next scheduled time, last run, an on/off switch and **Start now**.
+- **Changes** and **Repositories**: the factory's own repository, and its edits published as a pull request. See below.
 - **History**: the factory's audit log.
 - **Danger zone**: remove the factory from Forge. Its directory stays. Removing is refused while a run is unfinished.
 
 **Executors** shows the command line each harness runs with, whether it comes from the factory or the forge-wide default, and who set it. An admin also edits the defaults there. A row set by `FORGE_EXECUTORS` is labelled, because a restart can overwrite it.
+
+## Publish factory edits as a pull request
+
+A console edit writes the live tree at once, so the next run uses it. To keep the factory's repository the record, publish those edits as a pull request:
+
+1. The factory's directory must be a git clone whose `origin` is the factory's repository, on a code host with a credential that can write (see [Register a code host](repositories.md#register-a-code-host)).
+2. Under **Settings → Repositories**, an admin sets the repository (a URL or `host/owner/name`), the base branch, the directory inside the repository when the factory is not at its root, and **Publish console edits: as a pull request**. Turning it on needs a clean checkout of the base branch.
+3. Edit files as usual. **Settings → Changes** lists the files that differ from the base branch, who saved each, and the diff.
+4. **Publish** asks for a title and description, commits only the factory's files on `forge/factory/<factory>/<change>`, pushes that branch and opens the pull request. Publishing again adds a commit and updates the same request.
+
+Forge never pushes to the base branch and never merges. When a person merges the request, the server moves the tree to the base branch; if the tree has newer edits, the change shows `merged, local edits` and those edits become the next change. **Discard** (after you type the factory id) closes the request and resets the tree to the base branch. **Sync** fast-forwards the tree to the base branch, for commits merged outside Forge. Runs already started keep their snapshots.
 
 ## Scores
 
@@ -70,7 +82,7 @@ The **Scores** tab on Scorers shows each scorer's label counts and pass rate, an
 
 ## Access and history
 
-**Access** is for admin tokens. It creates and revokes operator tokens (an operator token reaches only the factories you pick), lists runner tokens of both kinds and revokes them, creates a shared runner token for several shared endpoints, and links other forges. A token is shown once when it is created.
+**Access** is for admin tokens. It creates and revokes operator tokens (an operator token reaches only the factories you pick), lists runner tokens of both kinds and revokes them, creates a shared runner token for several shared endpoints, registers code hosts, and links other forges. A token is shown once when it is created.
 
 **History** is the audit log: every write through the API, with the token id that made it, the operation, the factory and resource, and the answer. An operator token sees the events of its own factories.
 

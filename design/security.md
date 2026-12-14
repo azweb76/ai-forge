@@ -31,6 +31,17 @@ A scorer judge never receives secrets unless its scorer file declares them. Its 
 - On Kubernetes (phase 9), secrets go only to a memory-backed volume in the session's pod, never to a Kubernetes Secret, so they do not reach etcd. The kubelet keeps container output on the node's disk, so `forge-exec` replaces secret values with `[secret:NAME]` before anything reaches stdout.
 - MCP `headers` and `env` values that look like credentials (`Authorization`, `*_TOKEN`, `*_KEY`) are a validation warning. Forge reads `${secret:NAME}` in those values and substitutes it at claim time. See [spec-gaps.md](spec-gaps.md).
 
+## Contributions (phase 10)
+
+- A code host's credential (a GitHub App private key or a host token) is an environment variable of `forge serve`, named by the host's registry row. It is never in a factory's `secrets`, so no session can declare it.
+- The server mints one token per session and repository at claim time and never stores it. On a GitHub App host the token is limited to that repository and to `contents: read` (workers without `x-forge.contribute`) or `contents: write`, for an hour at most. GitLab, Bitbucket, Gitea and `git` tokens cannot be narrowed: scope them on the host.
+- With `contribute: true` no write token reaches the agent. The runner clones and pushes with the token in an `http.extraHeader` passed through git's environment, never in argv, a URL, a config file or the workspace. It pushes one branch, `forge/<run>` or `x-forge.branchPrefix` plus the run id, with `--force-with-lease`, never the base branch, and runs no repository hooks. Token values are redacted from logs and results.
+- With `contribute: agent` the agent gets the same minted token as a secret file, so a prompt-injected agent can write anywhere that token reaches, until it expires.
+- A session sealed by `x-forge.untrustedIntake` gets read access only.
+- A repository named by an operator, a URL or a delivery's label passes `x-forge.repositoryPolicy`. Without a policy only listed repositories are allowed. A repository can refuse Forge with `.forge/contribute.yaml`.
+- Fork mode on GitHub uses `auth.pullRequestUser`, a bot user's classic token, only to open, update and close pull requests.
+- Forge never merges, approves, or pushes to a base branch. Publishing factory edits pushes only `forge/factory/<factory>/*` in the factory's own repository, and a discard or sync is recorded in the audit log.
+
 ## Cloud identity
 
 - Each factory is its own OIDC issuer (phase 8). Its discovery document and JWKS are public, because the cloud provider fetches them without a credential. They reveal the factory's id and the public key only.

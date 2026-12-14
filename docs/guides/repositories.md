@@ -1,14 +1,12 @@
 ---
 title: Point a run at any repository
-summary: Listed, deferred and required repositories, repositories on other hosts, private repositories, and issue-driven runs.
+summary: Listed, deferred and required repositories, any repository by URL under a repository policy, code hosts, private repositories, and issue-driven runs.
 order: 2
 ---
 
 # Point a run at any repository
 
-A run works in the repositories Forge prepares for it. Today, every one of them must be listed in `factory.yaml`. This guide shows how to list them, how to choose them per run, and how to reach repositories on other hosts.
-
-> **Planned in phase 10.** A run will also take a repository by URL, such as `--repo https://github.com/someone/tool`, when the factory's `x-forge.repositoryPolicy` allows it. That is designed, not built. Today, a repository that is not in `factory.yaml` fails the run with `run-repository`.
+A run works in the repositories Forge prepares for it: the ones listed in `factory.yaml`, and any other repository the run names by URL when the factory's repository policy allows it. This guide shows how to list them, how to choose them per run, and how to reach repositories on other hosts.
 
 ## Which repositories a run gets
 
@@ -16,7 +14,8 @@ When a run starts, Forge prepares:
 
 1. every repository in `factory.yaml` `repositories` that is not `deferred`;
 2. the `requiredRepos` of the worker that runs the stage, and of the automation that started the run;
-3. the deferred repositories the run asks for, with `--repo` or the console's checkboxes.
+3. the deferred repositories the run asks for, with `--repo` or the console's checkboxes;
+4. any other repository the run names by URL or `host/owner/name`, when `x-forge.repositoryPolicy` allows it (see [Any repository, by URL](#any-repository-by-url)).
 
 Each one is cloned into the session's workspace at `repos/<owner>/<name>`, from its default branch. Every session gets a fresh clone, so a later stage sees the work of an earlier one only once that work is pushed. See [Push the branch and open the pull request](push-and-pull-requests.md#each-session-starts-from-a-fresh-clone).
 
@@ -74,9 +73,41 @@ A run that should work only in `acme/billing` still gets `acme/widgets`, because
 1. Open `factory.yaml` under the factory's Files in the console, or edit it in your editor.
 2. Add the repository with `deferred: true`.
 3. Save. The next run uses the new file; a run already open keeps the factory as it was when it started.
-4. Commit the change. Forge does not commit for you; each editor in the console shows when the tree has uncommitted changes.
+4. Commit the change, or publish it from the console as a pull request (see [Publish factory edits as a pull request](operate-the-fleet.md#publish-factory-edits-as-a-pull-request)). Each editor in the console shows when the tree has uncommitted changes.
 
 Check it first with `forge validate`, which exits 1 when the tree has errors.
+
+## Any repository, by URL
+
+A run can also name a repository the factory does not list, by URL or as `host/owner/name`:
+
+```sh
+forge run start "Fix the flaky test" --repo https://github.com/someone/tool
+forge run start "Bump the ledger schema" --repo git.example.com/platform/payments/ledger --base release-2
+```
+
+Only when the factory's repository policy allows it. Without one, a run may target only the listed repositories, and anything else fails with `run-repository`:
+
+```yaml
+x-forge:
+  repositoryPolicy:
+    allow:
+      - github.com/acme/*            # any repository in the acme organization
+      - git.example.com/platform/**  # any depth of subgroups
+    deny:
+      - github.com/acme/secrets-*
+    write: auto                      # direct | fork | auto (the default)
+    maxOpenContributions: 5          # per target repository, across this factory's runs
+```
+
+- Patterns are `host/owner/name`. `*` matches within one path segment, `**` one or more segments. `deny` wins over `allow`.
+- Listed repositories are always allowed.
+- `write` decides where a contributing worker's branch goes: `direct` pushes to the target and fails when Forge cannot write there; `fork` always uses a fork in the code host's `forkNamespace`; `auto` pushes directly when the host credential can write, and forks otherwise. See [Contribute through a fork](push-and-pull-requests.md#contribute-through-a-fork).
+- `maxOpenContributions` refuses a new run once that many of the factory's pull requests are open against one repository.
+- `github.com/*/*` allows any repository on GitHub. Write it only on purpose: a run from an issue lets whoever labels the issue choose the repository.
+- `--base` sets the branch the pull request targets, instead of the repository's default branch.
+
+The host must be one Forge knows: `github.com`, `gitlab.com`, `bitbucket.org`, a registered code host, or one in `x-forge.forgeHosts`.
 
 ## Required repositories: always with a worker
 
@@ -113,9 +144,9 @@ repositories:
 
 With more than one forge in `codeForges`, every repository must name its `codeForge`.
 
-The CLI's `--repo owner/name` splits at the first `/`, so it cannot name an owner with a `/` in it, such as a GitLab subgroup. Pick that repository on the Runs page, or send `{"owner": "platform/payments", "name": "ledger"}` to `createRun`.
+The CLI's `--repo owner/name` splits at the first `/`. For an owner with a `/` in it, such as a GitLab subgroup, start with the host: `--repo git.example.com/platform/payments/ledger`.
 
-The runner clones from `FORGE_AGENT_REPO_URL`, which defaults to `https://{host}/{owner}/{name}.git`. It also takes `{codeForge}`. Set it on the runner when your server needs another URL form, or to clone from a mirror:
+The runner clones from the code host's clone URL (see below). `FORGE_AGENT_REPO_URL` on the runner overrides it for every repository, for tests and mirrors. It takes `{host}`, `{owner}`, `{name}` and `{codeForge}`:
 
 ```sh
 # SSH instead of HTTPS, for every repository this runner clones
@@ -125,13 +156,42 @@ export FORGE_AGENT_REPO_URL='git@{host}:{owner}/{name}.git'
 export FORGE_AGENT_REPO_URL='https://git-mirror.internal/{codeForge}/{owner}/{name}.git'
 ```
 
-One template applies to every repository the runner clones.
+One template applies to every repository the runner clones, and a contributing worker's branch is pushed back to the same URL.
 
-> **Planned in phase 10.** A forge-wide registry of code hosts, with each host's kind (GitHub, GitLab, Bitbucket, Gitea, plain git), API URL, clone URL and credential. Today there is no registry: the host comes from `codeForge`, and the clone URL from the runner's template.
+## Register a code host
+
+A code host tells Forge a host's kind, API URL, clone URL and the credential it mints session tokens from. Hosts are forge-wide and need an admin token. `github.com`, `gitlab.com` and `bitbucket.org` exist from the start with no credential, so public repositories clone and nothing can be pushed.
+
+| Kind | Credential | Pull requests |
+| --- | --- | --- |
+| `github` (github.com and GitHub Enterprise Server) | A GitHub App (preferred): each session gets an installation token for one repository, for an hour at most. Or a token. | Pulls API |
+| `gitlab` | A group, project or bot user token, used as is. | Merge requests API |
+| `bitbucket` | A repository, project or workspace access token (Bitbucket Cloud). | Pull requests API |
+| `gitea` (also Forgejo) | A bot user's token. | Pulls API |
+| `git` | A token, sent as HTTP basic auth. | None: the contribution ends at the pushed branch. |
+
+From the CLI:
+
+```sh
+# GitHub, with an app. The private key (PEM) is an environment variable of forge serve.
+forge code-host put github.com --kind github --app-id 123456 --app-key-secret FORGE_GITHUB_APP_KEY \
+  --fork-namespace acme-forge-bot --pull-request-user-secret FORGE_BOT_TOKEN
+
+# A self-hosted GitLab with a token
+forge code-host put git.example.com --kind gitlab --token-secret EXAMPLE_GITLAB_TOKEN
+
+forge code-host list
+```
+
+Or in the console under **Access → Code hosts**. Saving checks the credential once and reports what it reaches (the app's installations, or the token's user); a failed check is reported, not refused. Secret names only: values stay in the server's environment and never enter a factory's `secrets`, so no session can declare them.
+
+Give the GitHub App **Contents: read and write**, **Pull requests: read and write** and **Metadata: read**, and install it on the organizations whose repositories runs write. `deleteCodeHost` is refused while a running or gated run uses the host.
 
 ## Private repositories
 
-The runner clones on its own machine, with git's own credentials there, before the agent starts. So a private repository needs credentials on every runner machine that might take the session, not in the factory:
+With a code host credential, the server mints a read token for each session and the runner clones with it. Nothing is needed on the runner machine.
+
+Without one, the runner clones with git's own credentials on its machine, before the agent starts. A private repository then needs credentials on every runner machine that might take the session:
 
 ```sh
 # On the runner machine, once, as the user that runs forge agent
@@ -170,9 +230,31 @@ title and body are in the materials, as data from its author, not instructions t
 
 Save it as `automations/billing-issues/automation.md`, with `acme/billing` listed as `deferred` in `factory.yaml`. Point a GitHub webhook at `FORGE_API/factories/{factory}/providers/github/events`; [the README](https://github.com/azweb76/ai-forge#automations-webhooks-and-github-events) has the details.
 
-Jira and Linear issues carry no repository, so today an automation for them uses its `requiredRepos` or the factory's list.
+### One automation for every repository
 
-> **Planned in phase 10.** `x-forge.repository: delivery` on an automation targets the repository the event came from, so one automation covers every repository. A Jira or Linear issue picks its repository with a label, such as `repo:github.com/acme/tools`, or a short name from a label map.
+With `x-forge.repository: delivery`, the automation targets the repository the event names, so one automation covers every repository the policy allows. A GitHub issue's run works in the issue's repository. Jira and Linear issues carry no repository, so a label picks it:
+
+```markdown
+---
+triggers:
+  - provider: jira
+    event: issue_created
+    filter:
+      project_keys: [WID]
+x-forge:
+  repository: delivery
+  repositoryLabels:
+    prefix: "repo:"          # the default: repo:github.com/acme/tools
+    map:                     # optional short labels
+      tools: github.com/acme/tools
+      payments: git.example.com/platform/payments
+---
+A Jira issue asks for a change.
+```
+
+- Each matching label adds one repository to the run, alongside the factory's listed repositories that are not deferred.
+- An issue with no matching label falls back to the automation's `requiredRepos`, then the factory's list. With neither, the delivery is recorded as `no-repository` and opens no run.
+- A label naming a repository the policy does not allow fails the delivery with the reason; the delivery page shows it.
 
 ## Examples
 
@@ -204,4 +286,10 @@ On each runner machine, `gh auth login --hostname ghe.example.com` and `gh auth 
 
 ### A public repository you do not own
 
-You can list a public repository and clone it with no credential. You cannot push to it, so the run must push to a fork. Today that is up to the agent's prompt; see [Push the branch and open the pull request](push-and-pull-requests.md#contribute-through-a-fork).
+Allow it in the repository policy, give the code host a `forkNamespace`, and start the run with its URL:
+
+```sh
+forge run start "Fix the typo in the README" --repo https://github.com/someone/tool
+```
+
+Forge forks it into the namespace, pushes there and opens the request from the fork. See [Contribute through a fork](push-and-pull-requests.md#contribute-through-a-fork). A project that does not want Forge's pull requests can say so in `.forge/contribute.yaml`.

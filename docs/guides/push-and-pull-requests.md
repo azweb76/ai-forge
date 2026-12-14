@@ -1,18 +1,77 @@
 ---
 title: Push the branch and open the pull request
-summary: How the agent's commits leave the runner today, on the host and in containers, on GitHub and other hosts, and what phase 10 changes.
+summary: Let Forge push the agent's commits and open the pull request with short-lived tokens, through a fork when needed, or let the agent do it with a token you give it.
 order: 3
 ---
 
 # Push the branch and open the pull request
 
-Today the agent pushes its own branch and opens its own pull request, with a token you give the worker as a secret. This guide shows how to set that up safely on the host runner and in containers.
+There are two ways a run's commits leave the runner:
 
-> **Planned in phase 10.** A worker with `x-forge.contribute: true` will only commit. The runner will push the branch with a short-lived token scoped to that one repository, and the server will open the pull request through the host's API when a stage with `x-forge.openPullRequest` ends. No long-lived write token will reach the agent. That is designed, not built.
+- **Forge pushes** (`x-forge.contribute: true`). The agent only commits. When its session ends, the runner pushes the run's branch with a token minted for that one repository, and the server opens the pull request when a stage with `x-forge.openPullRequest` ends. No write token reaches the agent. This is the recommended setup.
+- **The agent pushes** (`x-forge.contribute: agent`, or a token you declare as a secret). The agent runs `git push` and `gh pr create` itself. Use it for harnesses that must open the request on their own.
+
+## Let Forge push and open the pull request
+
+Three settings, plus a code host with a credential (see [Register a code host](repositories.md#register-a-code-host)):
+
+```markdown
+---
+description: Writes the change on a branch and proves it with tests.
+workerRole: implement
+x-forge:
+  contribute: true
+---
+You implement the plan in the repository under `repos/`. The run's branch is checked out for
+you. Keep commits small and run the tests. Do not push, and never merge.
+```
+
+```yaml
+# blueprint, the stage that ends the work
+handoff:
+  worker: foreman
+  prompt:
+    file: stages/handoff.md
+  x-forge:
+    openPullRequest:
+      title: from-outputs   # or a fixed title; from-outputs uses the result's pullRequest.title
+      draft: false
+      labels: [forge]
+      reviewers: []         # host user names
+```
+
+What happens:
+
+1. When a session of a contributing worker is claimed, the server mints a token for each repository in the run: on a GitHub App host, an installation token limited to that repository with `contents: write`; on other hosts, the host's token. Tokens are never stored.
+2. The runner clones, then checks out the run's branch, `forge/<run>` (or `x-forge.branchPrefix` plus the run id). A later visit, such as implement again after a failed audit, gets the branch with the earlier commits.
+3. The agent commits. When it exits cleanly, the runner pushes that one branch with `--force-with-lease`, from a scratch repository outside the workspace, with the token in an HTTP header that never touches argv, a URL or a config file. It never pushes the base branch. A failed push fails the session.
+4. When a stage with `openPullRequest` ends, the server opens the pull request from the branch to the repository's default branch, or to `--base` when the run names one. The title and body come from the stage result's `pullRequest` object (`{"title": ..., "body": ...}`), else the stage's outputs; the body ends with a link to the run. A request that already exists for the branch is updated, so a retried handoff opens no second one. A branch with no commits ahead of the base opens nothing, and the contribution says why.
+
+A worker without `contribute` gets a read-only token, so private repositories still clone. A session sealed by `x-forge.untrustedIntake` never gets write access.
+
+A `git` code host has no pull request API: the contribution ends at the pushed branch.
+
+## Follow a contribution
+
+Each run and target repository is one contribution. It moves through `preparing` (decided, nothing pushed yet), `pushed`, `open`, `changes_requested`, and `merged` or `closed`.
+
+- The console lists them under the factory's **Contributions**, and on the run's page. `forge run show RUN_ID` prints one line per contribution.
+- The server follows the pull request through GitHub `pull_request` and `pull_request_review` events when the factory receives them, and polls the host every 15 minutes otherwise.
+- When the request is merged or closed, Forge deletes the run's branch. Forks are never deleted.
+- `x-forge.repositoryPolicy.maxOpenContributions` refuses a new run once that many of the factory's requests are open against one repository.
+- A repository can opt out of Forge entirely with `.forge/contribute.yaml` holding `contributions: none` on its default branch. The first contributing session of a run then fails with that reason.
+
+Forge never merges, approves, or pushes to a base branch. A person merges.
+
+## Let the agent push
+
+The rest of this guide is the agent-push setup: phase 2's pattern, still supported.
+
+With `x-forge.contribute: agent`, the server mints the same short-lived token per repository and hands it to the agent as the secret file `FORGE_GIT_TOKEN`, and as `GITHUB_TOKEN` on a GitHub host, for `gh`. The agent then pushes and opens the request as below. Or keep a long-lived token in `secrets`, as before phase 10.
 
 ## The pattern
 
-The example factory splits the work:
+The example factory lets the agent push, and splits the work:
 
 | Stage | Worker | Does |
 | --- | --- | --- |
@@ -135,7 +194,7 @@ networkPolicy:
 
 ## Each session starts from a fresh clone
 
-Every session clones the run's repositories again, from the default branch. A stage that needs an earlier stage's commits must fetch the branch:
+Every session clones the run's repositories again. With `contribute: true` the runner checks out the run's branch for you. Otherwise the clone is on the default branch. A stage that needs an earlier stage's commits must fetch the branch:
 
 ```sh
 cd repos/acme/widgets
@@ -198,10 +257,18 @@ Follow the project's CONTRIBUTING.md. Do not merge.
 
 The token needs to create forks and write to the fork's namespace, and to open pull requests on the upstream repository. A fine-grained token is limited to its own owner's repositories, so a cross-owner request usually needs a classic token for a bot account.
 
-> **Planned in phase 10.** With `repositoryPolicy.write: fork` (or `auto`), Forge forks into the code host's `forkNamespace`, pushes there and opens the request from the fork.
+### Let Forge fork
+
+With `contribute: true`, Forge forks for you when `x-forge.repositoryPolicy.write` is `fork`, or `auto` (the default) and the host credential cannot write to the target:
+
+1. The code host names a `forkNamespace`: an organization where the GitHub App is installed, or the bot user a token belongs to.
+2. Before the first push, the server forks the target there, or reuses the fork and syncs its default branch.
+3. The runner pushes `forge/<run>` to the fork, and the server opens the request from `forkNamespace:forge/<run>` to the target.
+
+On GitHub, an app installation token can write the fork but cannot open a pull request in a repository where the app is not installed, and a fine-grained token cannot open one across owners. So a GitHub host with `forkNamespace` also needs `auth.pullRequestUser`: a bot user's classic token with `public_repo` (`repo` for private repositories). Forge uses it only to open and update the request.
 
 ## Check it worked
 
-- `forge run show RUN_ID` lists each visit; the handoff visit has the pull request URL.
+- `forge run show RUN_ID` lists each visit and each contribution; the handoff visit or the contribution has the pull request URL.
 - The implement session's log, on the run page or with `forge run log SESSION_ID`, shows the push. A token that leaked into the log appears as `[secret:GITHUB_TOKEN]`.
 - On the host, the branch `forge/<run>` exists and the request is open.
