@@ -9,9 +9,11 @@ import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Grid from "@mui/material/Grid";
 import Typography from "@mui/material/Typography";
-import { A, Diagnostics, Field, Hint, Notice, Panel, at } from "./ui";
+import { A, Diagnostics, Field, Hint, Notice, Panel, at, PageTitle } from "./ui";
 import { HelpHeading } from "./Docs";
 import { AddFactory } from "./Settings";
+import Add from "@mui/icons-material/Add";
+import SaveOutlined from "@mui/icons-material/SaveOutlined";
 
 type Step = { label: string; state: "waiting" | "done" | "skipped" | "failed"; detail?: string; problem?: Schemas["Problem"] };
 
@@ -59,9 +61,9 @@ export default function Setup({
   if (!view) return <Hint>Loading…</Hint>;
   return (
     <>
-      <Typography variant="h1" gutterBottom>
+      <PageTitle>
         Setup
-      </Typography>
+      </PageTitle>
       {view.factory ? <EditFactory session={session} view={view} onDone={load} /> : <NewFactory session={session} view={view} onDone={load} />}
       <Executor session={session} />
       {session.admin ? <Panel><AddFactory api={session.api} forge={session.forge} onAdded={onFactoriesChanged} /></Panel> : null}
@@ -179,7 +181,7 @@ function NewFactory({ session, view, onDone }: { session: Session; view: Schemas
             <Field id="setup-model" label="Model" value={model} onChange={(e) => setModel(e.target.value)} />
           </Grid>
         </Grid>
-        <Button
+        <Button startIcon={<Add />}
           variant="contained"
           type="submit"
           disabled={busy || !name.trim() || repos(repoText).length === 0}
@@ -238,7 +240,7 @@ function EditFactory({ session, view, onDone }: { session: Session; view: Schema
           value={repoText}
           onChange={(e) => setRepoText(e.target.value)}
         />
-        <Button variant="contained" type="submit" sx={{ mt: 1 }}>
+        <Button startIcon={<SaveOutlined />} variant="contained" type="submit" sx={{ mt: 1 }}>
           Save factory.yaml
         </Button>
       </form>
@@ -283,7 +285,7 @@ function Executor({ session }: { session: Session }) {
       <form onSubmit={submit}>
         <Field id="exec-harness" label="Harness type" value={harness} onChange={(e) => setHarness(e.target.value)} />
         <Field id="exec-argv" label="Arguments" mono rows={4} value={text} onChange={(e) => setText(e.target.value)} />
-        <Button
+        <Button startIcon={<SaveOutlined />}
           variant="contained"
           type="submit"
           disabled={!harness.trim() || argv(text).length === 0}

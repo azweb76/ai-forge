@@ -13,6 +13,7 @@ import { SCHEMAS } from "@/api/schemas.generated";
 import type { Schemas } from "@/api/client";
 import { SelectField } from "./ui";
 import { monospace } from "@/app/theme";
+import Add from "@mui/icons-material/Add";
 
 /** A JSON Schema node, as the Open Factory Spec writes them. */
 type Node = {
@@ -300,7 +301,7 @@ function FieldFor({
               ))}
             </Box>
           ))}
-          <Button size="small" onClick={() => set([...list, {}])}>
+          <Button startIcon={<Add />} size="small" onClick={() => set([...list, {}])}>
             Add {name}
           </Button>
         </Group>

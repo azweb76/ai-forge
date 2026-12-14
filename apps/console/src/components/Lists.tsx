@@ -10,9 +10,10 @@ import TableCell from "@mui/material/TableCell";
 import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import Typography from "@mui/material/Typography";
-import { A, DataTable, Hint, Muted, Notice, Panel, SelectField, Status, When, age, atForge, useVisiblePoll } from "./ui";
+import { A, DataTable, Hint, Muted, Notice, Panel, SelectField, Status, When, age, atForge, useVisiblePoll, PageTitle } from "./ui";
 import { HelpHeading } from "./Docs";
 import { signedIn, useForges, type Forge } from "./forges";
+import ExpandMore from "@mui/icons-material/ExpandMore";
 
 /** Where a list loads from: every signed-in forge, or one factory's forge. */
 type Source = { forge: Forge; api: Client; factory?: string };
@@ -236,7 +237,7 @@ export function FleetRuns({ gates, factory }: { gates?: boolean; factory?: Sessi
 function More({ shown, limit, perSource, onMore }: { shown: number; limit: number; perSource: number; onMore: () => void }) {
   if (limit >= 500 || shown < limit || perSource === 0) return null;
   return (
-    <Button sx={{ mt: 1 }} onClick={onMore}>
+    <Button startIcon={<ExpandMore />} sx={{ mt: 1 }} onClick={onMore}>
       Show more
     </Button>
   );
@@ -269,9 +270,9 @@ export function FleetDeliveries() {
   const list = (rows ?? []).sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
   return (
     <>
-      <Typography variant="h1" gutterBottom>
+      <PageTitle>
         Deliveries
-      </Typography>
+      </PageTitle>
       <Panel>
         <Stack direction="row" spacing={2} useFlexGap sx={{ mb: 2, flexWrap: "wrap" }}>
           <FactoryFilter sources={all} value={filter} onChange={setFilter} />
@@ -597,9 +598,9 @@ export function History({ factory }: { factory?: Session }) {
   if (factory) return body;
   return (
     <>
-      <Typography variant="h1" gutterBottom>
+      <PageTitle>
         History
-      </Typography>
+      </PageTitle>
       {body}
     </>
   );

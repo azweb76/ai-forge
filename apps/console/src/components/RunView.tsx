@@ -14,9 +14,12 @@ import TableCell from "@mui/material/TableCell";
 import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import Typography from "@mui/material/Typography";
-import { A, DataTable, Field, Hint, Muted, Notice, Panel, Pre, Status, Tone, When, at, usePoll } from "./ui";
+import { A, DataTable, Field, Hint, Muted, Notice, Panel, Pre, Status, Tone, When, at, usePoll, PageTitle } from "./ui";
 import { HelpHeading } from "./Docs";
 import { RunContributions } from "./Contributions";
+import Refresh from "@mui/icons-material/Refresh";
+import Send from "@mui/icons-material/Send";
+import CancelOutlined from "@mui/icons-material/CancelOutlined";
 
 const FINISHED = new Set(["done", "failed", "cancelled"]);
 const SESSION_FINISHED = new Set(["finished", "failed", "cancelled"]);
@@ -70,9 +73,9 @@ export default function RunView({ session, runId }: { session: Session; runId: s
       <Typography sx={{ mb: 1 }}>
         <A href={at(session.factory, "/runs")}>← Runs</A>
       </Typography>
-      <Typography variant="h1" gutterBottom>
+      <PageTitle>
         Run <code>{run.id}</code> <Status value={run.status} />
-      </Typography>
+      </PageTitle>
       {error ? <Notice tone="warn">{error}</Notice> : null}
       <Panel>
         <Grid container spacing={3}>
@@ -277,7 +280,7 @@ function Scores({
       ))}
       {onRescore && current.length > 0 && open.length === 0 ? (
         <li>
-          <Button size="small" onClick={onRescore}>
+          <Button startIcon={<Refresh />} size="small" onClick={onRescore}>
             Rescore
           </Button>
         </li>
@@ -328,7 +331,7 @@ function GateForm({
       <form onSubmit={submit}>
         <Field id={id} label="Answer" rows={2} value={answer} onChange={(e) => setAnswer(e.target.value)} />
         {error ? <Notice tone="bad">{error}</Notice> : null}
-        <Button variant="contained" type="submit" disabled={busy || !answer.trim()} sx={{ mt: 1 }}>
+        <Button startIcon={<Send />} variant="contained" type="submit" disabled={busy || !answer.trim()} sx={{ mt: 1 }}>
           Answer gate
         </Button>
       </form>
@@ -341,14 +344,14 @@ function CancelRun({ session, runId, onDone }: { session: Session; runId: string
   const [error, setError] = useState<string | null>(null);
   if (!confirming)
     return (
-      <Button variant="outlined" color="error" onClick={() => setConfirming(true)} sx={{ mt: 2 }}>
+      <Button startIcon={<CancelOutlined />} variant="outlined" color="error" onClick={() => setConfirming(true)} sx={{ mt: 2 }}>
         Cancel run…
       </Button>
     );
   return (
     <Stack direction="row" spacing={1} useFlexGap sx={{ mt: 2, alignItems: "center", flexWrap: "wrap" }}>
       <Typography variant="body2">Cancel this run? Its sessions stop and it cannot be resumed.</Typography>
-      <Button
+      <Button startIcon={<CancelOutlined />}
         variant="contained"
         color="error"
         onClick={async () => {

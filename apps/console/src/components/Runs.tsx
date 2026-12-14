@@ -13,8 +13,9 @@ import TableCell from "@mui/material/TableCell";
 import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import Typography from "@mui/material/Typography";
-import { A, DataTable, Diagnostics, Field, Hint, Muted, Notice, Panel, Status, When, at, usePoll } from "./ui";
+import { A, DataTable, Diagnostics, Field, Hint, Muted, Notice, Panel, Status, When, at, usePoll, PageTitle } from "./ui";
 import { HelpHeading } from "./Docs";
+import PlayArrow from "@mui/icons-material/PlayArrow";
 
 type Repo = { owner: string; name: string; codeForge?: string; deferred?: boolean };
 
@@ -34,9 +35,9 @@ export default function Runs({ session }: { session: Session }) {
 
   return (
     <>
-      <Typography variant="h1" gutterBottom>
+      <PageTitle>
         Runs
-      </Typography>
+      </PageTitle>
       <NewRun session={session} />
       <Panel>
         <Typography variant="h2" gutterBottom>
@@ -167,7 +168,7 @@ function NewRun({ session }: { session: Session }) {
             <Diagnostics items={problem.diagnostics} />
           </Notice>
         ) : null}
-        <Button variant="contained" type="submit" disabled={busy || !intent.trim()} sx={{ mt: 1 }}>
+        <Button startIcon={<PlayArrow />} variant="contained" type="submit" disabled={busy || !intent.trim()} sx={{ mt: 1 }}>
           Start run
         </Button>
       </form>

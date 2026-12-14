@@ -15,10 +15,15 @@ import Tab from "@mui/material/Tab";
 import Tabs from "@mui/material/Tabs";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
-import { A, DataTable, Diagnostics, Field, Hint, Muted, Notice, Panel, Pre, Tone, at } from "./ui";
+import { A, DataTable, Diagnostics, Field, Hint, Muted, Notice, Panel, Pre, Tone, at, PageTitle } from "./ui";
 import { HelpHeading } from "./Docs";
 import SchemaForm, { fieldErrors, rootSchema, type Path } from "./SchemaForm";
 import { KINDS, kindOf } from "./Definitions";
+import FactCheckOutlined from "@mui/icons-material/FactCheckOutlined";
+import Add from "@mui/icons-material/Add";
+import DeleteOutlined from "@mui/icons-material/DeleteOutlined";
+import Restore from "@mui/icons-material/Restore";
+import SaveOutlined from "@mui/icons-material/SaveOutlined";
 
 type View = Schemas["FactoryView"];
 type Item = { resource: string; file: string; etag: string; source?: string; kind: string; label: string };
@@ -85,16 +90,16 @@ function Overview({ session, view, reload }: { session: Session; view: View; rel
   const list = items(view);
   return (
     <>
-      <Typography variant="h1" gutterBottom>
+      <PageTitle>
         Files {view.factory ? <Muted>{view.factory.name}</Muted> : null}
-      </Typography>
+      </PageTitle>
       <Panel>
         <Stack direction="row" spacing={2} sx={{ justifyContent: "space-between", alignItems: "center" }}>
           <Typography>
             {view.valid ? <Tone tone="good">Valid.</Tone> : <Tone tone="bad">Not valid.</Tone>} {view.errors} error(s),{" "}
             {view.warnings} warning(s), {view.notes} note(s). Server phase {view.serverPhase}.
           </Typography>
-          <Button
+          <Button startIcon={<FactCheckOutlined />}
             variant="outlined"
             onClick={async () => {
               const { data } = await session.api.POST("/factories/{factory}/validate", {
@@ -234,7 +239,7 @@ function NewFile({ factory }: { factory: string }) {
           onChange={(e) => setResource(e.target.value)}
           sx={{ width: 360, maxWidth: "100%" }}
         />
-        <Button variant="outlined" type="submit" disabled={!resource.trim()}>
+        <Button startIcon={<Add />} variant="outlined" type="submit" disabled={!resource.trim()}>
           Create
         </Button>
       </Stack>
@@ -341,7 +346,7 @@ export function Editor({
 
   return (
     <>
-      <Typography variant="h1" gutterBottom>
+      <PageTitle>
         {name}{" "}
         {item ? (
           <Muted>
@@ -350,7 +355,7 @@ export function Editor({
         ) : (
           <Muted>(new file)</Muted>
         )}
-      </Typography>
+      </PageTitle>
       {view.git?.dirty ? (
         <Hint>
           <Tone tone="warn">The factory tree has {view.git.changes.length} uncommitted change(s).</Tone> Forge writes the live tree; commit
@@ -397,11 +402,11 @@ export function Editor({
           />
         )}
         <Stack direction="row" spacing={2} sx={{ alignItems: "center", mt: 1 }}>
-          <Button variant="contained" onClick={save} disabled={busy}>
+          <Button startIcon={isNew ? <Add /> : <SaveOutlined />} variant="contained" onClick={save} disabled={busy}>
             {isNew ? "Create" : "Save"}
           </Button>
           {!isNew && resource !== "factory" ? (
-            <Button color="error" onClick={remove} disabled={busy}>
+            <Button startIcon={<DeleteOutlined />} color="error" onClick={remove} disabled={busy}>
               Delete
             </Button>
           ) : null}
@@ -433,7 +438,7 @@ export function Editor({
               </Grid>
             </Grid>
             <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
-              <Button
+              <Button startIcon={<Restore />}
                 variant="outlined"
                 onClick={() => {
                   setText(problem.p.content ?? "");
@@ -444,7 +449,7 @@ export function Editor({
                 Load the version on disk
               </Button>
               {problem.p.etag ? (
-                <Button
+                <Button startIcon={<SaveOutlined />}
                   variant="outlined"
                   color="warning"
                   onClick={() => {

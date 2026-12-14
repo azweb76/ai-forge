@@ -15,10 +15,14 @@ import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
-import { A, DataTable, Field, Hint, Notice, Panel, Pre, SelectField, Tone, When, at, usePoll } from "./ui";
+import { A, DataTable, Field, Hint, Notice, Panel, Pre, SelectField, Tone, When, at, usePoll, PageTitle } from "./ui";
 import { QueueTable } from "./Lists";
 import { useForges } from "./forges";
 import { HelpHeading } from "./Docs";
+import DeleteOutlined from "@mui/icons-material/DeleteOutlined";
+import Check from "@mui/icons-material/Check";
+import ShareOutlined from "@mui/icons-material/ShareOutlined";
+import VpnKeyOutlined from "@mui/icons-material/VpnKeyOutlined";
 
 /** `listRunners`: the machines that registered and the endpoints with tokens. `putRunnerEndpoint`
  * issues an endpoint's token, shown once. */
@@ -73,9 +77,9 @@ export default function Runners({ session }: { session: Session }) {
 
   return (
     <>
-      <Typography variant="h1" gutterBottom>
+      <PageTitle>
         Runners
-      </Typography>
+      </PageTitle>
       {error ? <Notice tone="bad">{error}</Notice> : null}
       <Panel>
         <Typography variant="h2" gutterBottom>
@@ -185,10 +189,10 @@ export default function Runners({ session }: { session: Session }) {
                   </TableCell>
                   <TableCell>
                     <Stack direction="row" spacing={1}>
-                      <Button size="small" onClick={() => keep(e, !e.shared)}>
+                      <Button startIcon={<ShareOutlined />} size="small" onClick={() => keep(e, !e.shared)}>
                         {e.shared ? "Stop sharing" : "Share"}
                       </Button>
-                      <Button size="small" color="error" onClick={() => remove(e.name)}>
+                      <Button startIcon={<DeleteOutlined />} size="small" color="error" onClick={() => remove(e.name)}>
                         Delete
                       </Button>
                     </Stack>
@@ -266,7 +270,7 @@ function EndpointForm({ session, files, onDone }: { session: Session; files: str
       />
       {error ? <Notice tone="bad">{error}</Notice> : null}
       <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
-        <Button variant="contained" type="submit" disabled={!name.trim()} color={confirming ? "warning" : "primary"}>
+        <Button startIcon={<VpnKeyOutlined />} variant="contained" type="submit" disabled={!name.trim()} color={confirming ? "warning" : "primary"}>
           {confirming ? `Replace the token for ${name}` : "Issue token"}
         </Button>
         {confirming ? (
@@ -292,7 +296,7 @@ function EndpointForm({ session, files, onDone }: { session: Session; files: str
               <Tone tone="warn">{issued.warning}</Tone>
             </Typography>
           ) : null}
-          <Button variant="outlined" onClick={() => setIssued(null)}>
+          <Button startIcon={<Check />} variant="outlined" onClick={() => setIssued(null)}>
             I have saved it
           </Button>
         </Notice>

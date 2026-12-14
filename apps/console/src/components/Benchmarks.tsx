@@ -10,7 +10,8 @@ import TableCell from "@mui/material/TableCell";
 import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import Typography from "@mui/material/Typography";
-import { A, DataTable, Diagnostics, Hint, Muted, Notice, Panel, SelectField, Status, Tone, at, usePoll } from "./ui";
+import { A, DataTable, Diagnostics, Hint, Muted, Notice, Panel, SelectField, Status, Tone, at, usePoll, PageTitle } from "./ui";
+import PlayArrow from "@mui/icons-material/PlayArrow";
 
 type Suite = Schemas["SuiteView"];
 type Configuration = { name?: string };
@@ -35,9 +36,9 @@ export default function Benchmarks({ session, suite }: { session: Session; suite
         <Typography sx={{ mb: 1 }}>
           <A href={at(session.factory, "/benchmarks")}>All suites</A>
         </Typography>
-        <Typography variant="h1" gutterBottom>
+        <PageTitle>
           {current?.name ?? suite}
-        </Typography>
+        </PageTitle>
         {error ? <Notice tone="bad">{error}</Notice> : null}
         {current ? <StartTrial session={session} suite={current} /> : null}
         <Comparison session={session} suite={suite} />
@@ -46,9 +47,9 @@ export default function Benchmarks({ session, suite }: { session: Session; suite
   }
   return (
     <>
-      <Typography variant="h1" gutterBottom>
+      <PageTitle>
         Benchmarks
-      </Typography>
+      </PageTitle>
       <Panel>
         {error ? <Notice tone="bad">{error}</Notice> : null}
         {suites === null ? (
@@ -157,7 +158,7 @@ function StartTrial({ session, suite }: { session: Session; suite: Suite }) {
             </A>
           </Notice>
         ) : null}
-        <Button variant="contained" type="submit" disabled={busy || !task} sx={{ mt: 1 }}>
+        <Button startIcon={<PlayArrow />} variant="contained" type="submit" disabled={busy || !task} sx={{ mt: 1 }}>
           Start trial
         </Button>
       </form>

@@ -14,7 +14,7 @@ import TableCell from "@mui/material/TableCell";
 import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import Typography from "@mui/material/Typography";
-import { A, DataTable, HealthChip, Hint, Muted, Notice, Panel, Status, Tone, When, age, atForge, useVisiblePoll } from "./ui";
+import { A, DataTable, HealthChip, Hint, Muted, Notice, Panel, Status, Tone, When, age, atForge, useVisiblePoll, PageTitle } from "./ui";
 import { HelpHeading } from "./Docs";
 import { stateText, useForges, type Forge } from "./forges";
 
@@ -292,9 +292,9 @@ export function FactoriesPage() {
   const several = forges.length > 1;
   return (
     <>
-      <Typography variant="h1" gutterBottom>
+      <PageTitle>
         Factories
-      </Typography>
+      </PageTitle>
       {forges.map((f) => (
         <Panel key={f.id ?? ""} label={several ? `Factories of ${f.label}` : "Factories"}>
           {several ? (
@@ -382,10 +382,9 @@ export function FactoryOverview({ session }: { session: Session }) {
   const record = session.factories.find((f) => f.id === session.factory);
   return (
     <>
-      <Stack direction="row" spacing={1.5} sx={{ alignItems: "center", mb: 1.5 }}>
-        <Typography variant="h1">{record?.displayName ?? session.factory}</Typography>
-        {detail ? <HealthChip health={detail.enabled ? detail.health : "disabled"} reasons={detail.reasons} /> : null}
-      </Stack>
+      <PageTitle after={detail ? <HealthChip health={detail.enabled ? detail.health : "disabled"} reasons={detail.reasons} /> : null}>
+        {record?.displayName ?? session.factory}
+      </PageTitle>
       {error ? <Notice tone="bad">{error}</Notice> : null}
       {detail && !detail.definition.valid && detail.definition.firstError?.message.includes("no factory.yaml") ? (
         <Notice tone="warn">

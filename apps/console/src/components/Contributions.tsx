@@ -12,8 +12,16 @@ import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import Typography from "@mui/material/Typography";
 import type { Session } from "./App";
-import { A, DataTable, Field, Hint, Muted, Notice, Panel, Pre, SelectField, Status, Tone, When, at, useVisiblePoll } from "./ui";
+import { A, DataTable, Field, Hint, Muted, Notice, Panel, Pre, SelectField, Status, Tone, When, at, useVisiblePoll, PageTitle } from "./ui";
 import { HelpHeading } from "./Docs";
+import EditOutlined from "@mui/icons-material/EditOutlined";
+import DeleteOutlined from "@mui/icons-material/DeleteOutlined";
+import Add from "@mui/icons-material/Add";
+import Check from "@mui/icons-material/Check";
+import SaveOutlined from "@mui/icons-material/SaveOutlined";
+import Close from "@mui/icons-material/Close";
+import Publish from "@mui/icons-material/Publish";
+import Sync from "@mui/icons-material/Sync";
 
 type Contribution = Schemas["Contribution"];
 type RepoId = Schemas["RepositoryId"];
@@ -195,9 +203,9 @@ export function ContributionView({ session, id }: { session: Session; id: string
   );
   return (
     <>
-      <Typography variant="h1" gutterBottom>
+      <PageTitle>
         {repoText(c.repository)} <StateChip state={c.state} />
-      </Typography>
+      </PageTitle>
       {c.detail ? <Notice tone={c.state === "preparing" || c.pullRequestPending ? "warn" : "good"}>{c.detail}</Notice> : null}
       <Panel label="Contribution">
         <DataTable label="Contribution facts">
@@ -307,11 +315,11 @@ export function CodeHosts({ api }: { api: Client }) {
                 <TableCell>{h.source}</TableCell>
                 <TableCell align="right">
                   <Stack direction="row" spacing={1} sx={{ justifyContent: "flex-end" }}>
-                    <Button size="small" onClick={() => setEditing(h)}>
+                    <Button startIcon={<EditOutlined />} size="small" onClick={() => setEditing(h)}>
                       Edit
                     </Button>
                     {h.source === "registry" ? (
-                      <Button size="small" color="error" onClick={() => remove(h.host)}>
+                      <Button startIcon={<DeleteOutlined />} size="small" color="error" onClick={() => remove(h.host)}>
                         Delete
                       </Button>
                     ) : null}
@@ -333,7 +341,7 @@ export function CodeHosts({ api }: { api: Client }) {
           }}
         />
       ) : (
-        <Button variant="outlined" sx={{ mt: 2 }} onClick={() => setEditing("new")}>
+        <Button startIcon={<Add />} variant="outlined" sx={{ mt: 2 }} onClick={() => setEditing("new")}>
           Add code host
         </Button>
       )}
@@ -370,7 +378,7 @@ function CheckReport({ host, onClose }: { host: Host; onClose: () => void }) {
           ))}
         </Box>
       ) : null}
-      <Button size="small" onClick={onClose}>
+      <Button startIcon={<Check />} size="small" onClick={onClose}>
         Done
       </Button>
     </Notice>
@@ -458,10 +466,10 @@ function HostForm({ api, host, onDone }: { api: Client; host: Host | null; onDon
       ) : null}
       {error ? <Notice tone="bad">{error}</Notice> : null}
       <Stack direction="row" spacing={1}>
-        <Button variant="contained" type="submit" disabled={busy || !name.trim()}>
+        <Button startIcon={<SaveOutlined />} variant="contained" type="submit" disabled={busy || !name.trim()}>
           Save and check
         </Button>
-        <Button onClick={() => onDone(null)}>Cancel</Button>
+        <Button startIcon={<Close />} onClick={() => onDone(null)}>Cancel</Button>
       </Stack>
     </Box>
   );
@@ -531,7 +539,7 @@ export function FactoryRepository({ session, onChanged }: { session: Session; on
             <option value="none">No: show git status only</option>
             <option value="pull-request">As a pull request</option>
           </SelectField>
-          <Button variant="outlined" type="submit" disabled={!url.trim()}>
+          <Button startIcon={<SaveOutlined />} variant="outlined" type="submit" disabled={!url.trim()}>
             Save repository
           </Button>
         </form>
@@ -657,7 +665,7 @@ export function FactoryChanges({ session }: { session: Session }) {
           >
             <Field id="change-title" label="Title" value={title} onChange={(e) => setTitle(e.target.value)} />
             <Field id="change-description" label="Description" rows={3} value={description} onChange={(e) => setDescription(e.target.value)} />
-            <Button variant="contained" type="submit" disabled={busy || !title.trim()}>
+            <Button startIcon={<Publish />} variant="contained" type="submit" disabled={busy || !title.trim()}>
               Publish as a pull request
             </Button>
           </form>
@@ -674,7 +682,7 @@ export function FactoryChanges({ session }: { session: Session }) {
             Sync
           </Typography>
           <Hint>Fast-forwards the tree to the base branch, for commits merged outside Forge. Refused while there is a pending change.</Hint>
-          <Button variant="outlined" disabled={busy} onClick={() => act(() => session.api.POST("/factories/{factory}/sync", path), "Synced.")}>
+          <Button startIcon={<Sync />} variant="outlined" disabled={busy} onClick={() => act(() => session.api.POST("/factories/{factory}/sync", path), "Synced.")}>
             Sync with {changes.git.baseBranch ?? "the base branch"}
           </Button>
           {current && current.state !== "merged" && current.state !== "discarded" ? (
@@ -695,7 +703,7 @@ export function FactoryChanges({ session }: { session: Session }) {
                 }}
               >
                 <Field id="confirm-discard" label={`Type ${session.factory} to confirm`} value={typed} onChange={(e) => setTyped(e.target.value)} sx={{ maxWidth: 360 }} />
-                <Button variant="contained" color="error" type="submit" disabled={busy || typed !== session.factory}>
+                <Button startIcon={<DeleteOutlined />} variant="contained" color="error" type="submit" disabled={busy || typed !== session.factory}>
                   Discard change
                 </Button>
               </form>

@@ -16,6 +16,7 @@ import Typography from "@mui/material/Typography";
 import { A, DataTable, Hint, Muted, Notice, Panel, Tone, at } from "./ui";
 import { HelpHeading } from "./Docs";
 import type { HelpTopic } from "@/docs/help";
+import Add from "@mui/icons-material/Add";
 
 type View = Schemas["FactoryView"];
 
@@ -252,7 +253,7 @@ function NewResource({ session, kind }: { session: Session; kind: string }) {
           onChange={(e) => setName(e.target.value)}
           sx={{ width: 280 }}
         />
-        <Button variant="outlined" type="submit" disabled={!name.trim()}>
+        <Button startIcon={<Add />} variant="outlined" type="submit" disabled={!name.trim()}>
           Create {k.noun}
         </Button>
       </Stack>

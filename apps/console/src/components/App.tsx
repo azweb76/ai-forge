@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactElement, type ReactNode } from "react";
 import { describe, type Client, type Schemas } from "@/api/client";
 import AppBar from "@mui/material/AppBar";
+import Avatar from "@mui/material/Avatar";
 import Box from "@mui/material/Box";
 import Breadcrumbs from "@mui/material/Breadcrumbs";
 import Button from "@mui/material/Button";
@@ -35,7 +36,23 @@ import MemoryOutlined from "@mui/icons-material/MemoryOutlined";
 import OpenInNew from "@mui/icons-material/OpenInNew";
 import PlayArrowOutlined from "@mui/icons-material/PlayArrowOutlined";
 import PanToolOutlined from "@mui/icons-material/PanToolOutlined";
-import { ColorSchemeToggle, Field, Hint, Notice, Panel, atForge, forgePrefix, setCurrentForge, useHash } from "./ui";
+import PrecisionManufacturingOutlined from "@mui/icons-material/PrecisionManufacturingOutlined";
+import ApiOutlined from "@mui/icons-material/ApiOutlined";
+import SearchIcon from "@mui/icons-material/Search";
+import InputAdornment from "@mui/material/InputAdornment";
+import { ColorSchemeToggle, Field, Hint, Notice, PageIcon, Panel, atForge, forgePrefix, setCurrentForge, useHash } from "./ui";
+import AccountTreeOutlined from "@mui/icons-material/AccountTreeOutlined";
+import BoltOutlined from "@mui/icons-material/BoltOutlined";
+import BuildOutlined from "@mui/icons-material/BuildOutlined";
+import CallMergeOutlined from "@mui/icons-material/CallMergeOutlined";
+import FolderOpenOutlined from "@mui/icons-material/FolderOpenOutlined";
+import GradingOutlined from "@mui/icons-material/GradingOutlined";
+import PsychologyOutlined from "@mui/icons-material/PsychologyOutlined";
+import SettingsOutlined from "@mui/icons-material/SettingsOutlined";
+import SmartToyOutlined from "@mui/icons-material/SmartToyOutlined";
+import SpeedOutlined from "@mui/icons-material/SpeedOutlined";
+import TerminalOutlined from "@mui/icons-material/TerminalOutlined";
+import WebhookOutlined from "@mui/icons-material/WebhookOutlined";
 import { ForgesContext, connect, forgeById, linked, signedIn, useForges, type Forge, type Forges } from "./forges";
 import Runs from "./Runs";
 import RunView from "./RunView";
@@ -52,6 +69,8 @@ import Access from "./Access";
 import { DefinitionList, KINDS } from "./Definitions";
 import Settings, { Executors } from "./Settings";
 import Contributions, { ContributionView, hasContributions } from "./Contributions";
+import Logout from "@mui/icons-material/Logout";
+import Login from "@mui/icons-material/Login";
 
 /** A signed-in token on one forge, with the factory a page works on. */
 export type Session = {
@@ -79,6 +98,35 @@ const SECTIONS: { key: string; label: string; icon: ReactNode; admin?: boolean }
   { key: "access", label: "Access", icon: <KeyOutlined />, admin: true },
   { key: "history", label: "History", icon: <HistoryOutlined /> },
 ];
+
+/** The icon of each page under a factory, by its first path segment; the overview's is Factories'. */
+const FACTORY_ICONS: Record<string, ReactElement> = {
+  runs: <PlayArrowOutlined />,
+  gates: <PanToolOutlined />,
+  deliveries: <InboxOutlined />,
+  contributions: <CallMergeOutlined />,
+  blueprint: <AccountTreeOutlined />,
+  workers: <SmartToyOutlined />,
+  skills: <PsychologyOutlined />,
+  automations: <BoltOutlined />,
+  webhooks: <WebhookOutlined />,
+  scorers: <GradingOutlined />,
+  benchmarks: <SpeedOutlined />,
+  files: <FolderOpenOutlined />,
+  runners: <MemoryOutlined />,
+  executors: <TerminalOutlined />,
+  settings: <SettingsOutlined />,
+  setup: <BuildOutlined />,
+};
+
+/** The icon for the page at an address, shown beside its title. */
+function pageIcon(route: Route): ReactElement | null {
+  const [top = "fleet", factory, section] = route.segs;
+  if (top === "factories" && factory) return section ? (FACTORY_ICONS[section] ?? <FactoryOutlined />) : <FactoryOutlined />;
+  if (top === "docs") return <MenuBookOutlined />;
+  const s = SECTIONS.find((x) => x.key === top);
+  return s ? (s.icon as ReactElement) : null;
+}
 
 /** The pages under a factory, by their first path segment, as the breadcrumbs name them. */
 export const FACTORY_PAGES: Record<string, string> = {
@@ -251,28 +299,27 @@ function Shell({ route }: { route: Route }) {
   );
   return (
     <Box sx={{ display: "flex", minHeight: "100vh" }}>
-      <AppBar
-        position="fixed"
-        component="header"
-        sx={{ zIndex: (t) => t.zIndex.drawer + 1, borderBottom: 1, borderColor: "divider", bgcolor: "background.paper" }}
-      >
+      <AppBar position="fixed" component="header" sx={{ zIndex: (t) => t.zIndex.drawer + 1 }}>
         <Toolbar variant="dense" sx={{ gap: 2, py: 1 }}>
           {wide ? null : (
-            <IconButton aria-label="Open the menu" onClick={() => setOpen(true)} edge="start">
+            <IconButton aria-label="Open the menu" onClick={() => setOpen(true)} edge="start" color="inherit">
               <MenuIcon />
             </IconButton>
           )}
-          <Typography component="strong" variant="h2" sx={{ mr: 1 }}>
-            Forge
-          </Typography>
+          <Stack direction="row" spacing={1} sx={{ alignItems: "center", mr: 1 }}>
+            <PrecisionManufacturingOutlined aria-hidden />
+            <Typography component="strong" variant="h2" sx={{ fontWeight: 500, letterSpacing: "0.02em" }}>
+              Forge
+            </Typography>
+          </Stack>
           <Search />
           <Box sx={{ flex: 1 }} />
           <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
-            <Button href="/docs" target="_blank" rel="noreferrer" color="inherit" size="medium" endIcon={<OpenInNew fontSize="small" />} sx={{ display: { xs: "none", sm: "inline-flex" } }}>
+            <Button href="/docs" target="_blank" rel="noreferrer" color="inherit" size="medium" startIcon={<ApiOutlined />} endIcon={<OpenInNew fontSize="small" />} sx={{ display: { xs: "none", sm: "inline-flex" } }}>
               API docs
             </Button>
-            <ColorSchemeToggle />
-            <Button variant="outlined" color="inherit" size="medium" onClick={() => signOut(null)}>
+            <ColorSchemeToggle onBar />
+            <Button startIcon={<Logout />} variant="outlined" color="inherit" size="medium" onClick={() => signOut(null)} sx={{ borderColor: "rgba(255,255,255,0.5)" }}>
               Sign out
             </Button>
           </Stack>
@@ -289,7 +336,9 @@ function Shell({ route }: { route: Route }) {
       </Drawer>
       <Container component="main" maxWidth="lg" sx={{ py: 3, flex: 1, minWidth: 0 }}>
         <Toolbar variant="dense" sx={{ py: 1 }} />
-        <Page route={route} />
+        <PageIcon.Provider value={pageIcon(route)}>
+          <Page route={route} />
+        </PageIcon.Provider>
       </Container>
     </Box>
   );
@@ -540,7 +589,7 @@ function Search() {
     setMiss(true);
   }
   return (
-    <Box component="form" role="search" onSubmit={go} sx={{ display: { xs: "none", sm: "block" } }}>
+    <Box component="form" role="search" onSubmit={go} sx={{ display: { xs: "none", sm: "block" }, ml: { md: 6 } }}>
       <TextField
         size="small"
         margin="none"
@@ -552,8 +601,29 @@ function Search() {
           setQ(e.target.value);
           setMiss(false);
         }}
-        slotProps={{ htmlInput: { "aria-label": "Search", spellCheck: false } }}
-        sx={{ width: 280 }}
+        slotProps={{
+          htmlInput: { "aria-label": "Search", spellCheck: false },
+          input: {
+            startAdornment: (
+              <InputAdornment position="start" sx={{ color: "inherit" }}>
+                <SearchIcon fontSize="small" />
+              </InputAdornment>
+            ),
+          },
+        }}
+        sx={{
+          width: 340,
+          "& .MuiOutlinedInput-root": {
+            color: "inherit",
+            bgcolor: "rgba(255,255,255,0.15)",
+            "&:hover": { bgcolor: "rgba(255,255,255,0.25)" },
+            "& fieldset": { border: 0 },
+            "&.Mui-focused": { bgcolor: "rgba(255,255,255,0.25)" },
+            "&.Mui-error fieldset": { border: 2, borderColor: "#ffcdd2" },
+          },
+          "& .MuiInputAdornment-root": { color: "inherit" },
+          "& input::placeholder": { color: "inherit", opacity: 0.8 },
+        }}
       />
     </Box>
   );
@@ -594,7 +664,7 @@ export function ForgeSignIn({ forge, compact }: { forge: Forge; compact?: boolea
           slotProps={{ htmlInput: { "aria-label": `Token for ${forge.label}`, spellCheck: false } }}
           sx={{ width: 260 }}
         />
-        <Button variant="outlined" type="submit" disabled={busy || !token.trim()}>
+        <Button startIcon={<Login />} variant="outlined" type="submit" disabled={busy || !token.trim()}>
           Sign in
         </Button>
       </Stack>
@@ -632,10 +702,13 @@ function SignIn() {
       <Stack direction="row" sx={{ justifyContent: "flex-end", mb: 2 }}>
         <ColorSchemeToggle />
       </Stack>
-      <Panel sx={{ p: 4 }}>
-        <Typography variant="h1" gutterBottom>
-          Sign in to Forge
-        </Typography>
+      <Panel sx={{ p: 4, borderTop: 4, borderTopColor: "primary.main" }}>
+        <Stack direction="row" spacing={1.5} sx={{ alignItems: "center", mb: 1.5 }}>
+          <Avatar sx={{ bgcolor: "primary.main", color: "primary.contrastText" }}>
+            <PrecisionManufacturingOutlined />
+          </Avatar>
+          <Typography variant="h1">Sign in to Forge</Typography>
+        </Stack>
         <Hint>
           Paste the admin token that <code>forge serve</code> printed on first start, or an operator token from{" "}
           <code>forge token create</code> (<code>FORGE_TOKEN</code>). It stays in this tab&apos;s memory and is never
@@ -653,7 +726,7 @@ function SignIn() {
             slotProps={{ htmlInput: { spellCheck: false } }}
           />
           {error ? <Notice tone="bad">{error}</Notice> : null}
-          <Button variant="contained" type="submit" size="medium" disabled={busy || !token.trim()} sx={{ mt: 1 }}>
+          <Button startIcon={<Login />} variant="contained" type="submit" size="medium" disabled={busy || !token.trim()} sx={{ mt: 1 }}>
             Sign in
           </Button>
         </form>

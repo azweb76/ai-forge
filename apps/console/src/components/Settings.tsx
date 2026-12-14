@@ -14,10 +14,17 @@ import TableCell from "@mui/material/TableCell";
 import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import Typography from "@mui/material/Typography";
-import { A, DataTable, Field, Hint, Muted, Notice, Panel, Pre, Status, Tone, When, at, atForge } from "./ui";
+import { A, DataTable, Field, Hint, Muted, Notice, Panel, Pre, Status, Tone, When, at, atForge, PageTitle } from "./ui";
 import { HelpHeading } from "./Docs";
 import { History } from "./Lists";
 import { FactoryChanges, FactoryRepository, hasContributions } from "./Contributions";
+import SaveOutlined from "@mui/icons-material/SaveOutlined";
+import PlayArrow from "@mui/icons-material/PlayArrow";
+import DeleteOutlined from "@mui/icons-material/DeleteOutlined";
+import ClearOutlined from "@mui/icons-material/ClearOutlined";
+import Add from "@mui/icons-material/Add";
+import PauseCircleOutlined from "@mui/icons-material/PauseCircleOutlined";
+import PlayCircleOutlined from "@mui/icons-material/PlayCircleOutlined";
 
 /** The tabs, with phase 10's Changes and Repositories when the forge has it. */
 export function settingsTabs(phases: number[]): [string, string][] {
@@ -69,9 +76,9 @@ export default function Settings({ session, tab, onFactoriesChanged }: { session
   }
   return (
     <>
-      <Typography variant="h1" gutterBottom>
+      <PageTitle>
         Settings
-      </Typography>
+      </PageTitle>
       <Tabs value={index} variant="scrollable" sx={{ mb: 2 }} aria-label="Settings">
         {TABS.map(([k, label]) => (
           <Tab key={k} label={label} component="a" href={at(session.factory, `/settings/${k}`)} />
@@ -119,7 +126,7 @@ function General({ session, onChanged }: { session: Session; onChanged: () => Pr
               }}
             >
               <Field id="factory-source" label="Directory on the server" value={source} onChange={(e) => setSource(e.target.value)} slotProps={{ htmlInput: { spellCheck: false } }} />
-              <Button variant="outlined" type="submit" disabled={!source.trim() || source.trim() === record.source}>
+              <Button startIcon={<SaveOutlined />} variant="outlined" type="submit" disabled={!source.trim() || source.trim() === record.source}>
                 Save directory
               </Button>
             </form>
@@ -130,7 +137,7 @@ function General({ session, onChanged }: { session: Session; onChanged: () => Pr
               A disabled factory starts no new runs: no runs from the console or the CLI, no schedules, and webhooks are answered but
               not dispatched. Runs in progress continue.
             </Hint>
-            <Button variant="outlined" color={record.enabled ? "warning" : "primary"} onClick={() => put(!record.enabled)}>
+            <Button startIcon={record.enabled ? <PauseCircleOutlined /> : <PlayCircleOutlined />} variant="outlined" color={record.enabled ? "warning" : "primary"} onClick={() => put(!record.enabled)}>
               {record.enabled ? "Disable factory" : "Enable factory"}
             </Button>
           </>
@@ -476,7 +483,7 @@ function Intake({ session }: { session: Session }) {
                     <FormControlLabel control={<Checkbox checked={a.enabled} onChange={() => toggle(a)} />} label={a.enabled ? "on" : "off"} />
                   </TableCell>
                   <TableCell>
-                    <Button size="small" variant="outlined" onClick={() => start(a)}>
+                    <Button startIcon={<PlayArrow />} size="small" variant="outlined" onClick={() => start(a)}>
                       Start now
                     </Button>
                   </TableCell>
@@ -515,7 +522,7 @@ function Danger({ session, onRemoved }: { session: Session; onRemoved: () => Pro
       {session.admin ? (
         <form onSubmit={remove}>
           <Field id="confirm-remove" label={`Type ${session.factory} to confirm`} value={typed} onChange={(e) => setTyped(e.target.value)} sx={{ maxWidth: 360 }} />
-          <Button variant="contained" color="error" type="submit" disabled={typed !== session.factory}>
+          <Button startIcon={<DeleteOutlined />} variant="contained" color="error" type="submit" disabled={typed !== session.factory}>
             Remove factory
           </Button>
         </form>
@@ -607,7 +614,7 @@ export function Executors({ session }: { session: Session }) {
                   <TableCell>
                     <ArgvForm label={`argv for ${x.harness}`} initial={x.factoryRow?.argv ?? x.argv ?? []} onSave={(argv) => setFactory(x.harness, argv)} />
                     {x.factoryRow ? (
-                      <Button size="small" onClick={() => clear(x.harness)}>
+                      <Button startIcon={<ClearOutlined />} size="small" onClick={() => clear(x.harness)}>
                         Clear, use the default
                       </Button>
                     ) : null}
@@ -668,7 +675,7 @@ function ArgvForm({ label, initial, onSave }: { label: string; initial: string[]
       }}
     >
       <Field margin="none" size="small" value={text} onChange={(e) => setText(e.target.value)} slotProps={{ htmlInput: { "aria-label": label, spellCheck: false } }} sx={{ minWidth: 200 }} />
-      <Button size="small" variant="outlined" type="submit" disabled={!text.trim()}>
+      <Button startIcon={<SaveOutlined />} size="small" variant="outlined" type="submit" disabled={!text.trim()}>
         Set
       </Button>
     </Stack>
@@ -694,7 +701,7 @@ function NewDefault({ onSave }: { onSave: (harness: string, argv: string[]) => P
     >
       <Field id="default-harness" label="Harness" value={harness} onChange={(e) => setHarness(e.target.value)} placeholder="claude-code" />
       <Field id="default-argv" label="argv" value={argv} onChange={(e) => setArgv(e.target.value)} placeholder="claude -p" />
-      <Button variant="outlined" type="submit" disabled={!harness.trim() || !argv.trim()}>
+      <Button startIcon={<SaveOutlined />} variant="outlined" type="submit" disabled={!harness.trim() || !argv.trim()}>
         Set default
       </Button>
     </Stack>
@@ -748,7 +755,7 @@ export function AddFactory({ api, forge = null, onAdded }: { api: Client; forge?
         slotProps={{ htmlInput: { spellCheck: false } }}
       />
       {error ? <Notice tone="bad">{error}</Notice> : null}
-      <Button variant="contained" type="submit" disabled={busy || !id.trim() || !source.trim()} sx={{ mt: 1 }}>
+      <Button startIcon={<Add />} variant="contained" type="submit" disabled={busy || !id.trim() || !source.trim()} sx={{ mt: 1 }}>
         Add factory
       </Button>
     </form>

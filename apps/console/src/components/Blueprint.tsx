@@ -14,6 +14,11 @@ import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Typography from "@mui/material/Typography";
 import { A, Diagnostics, Field, Hint, Muted, Notice, Panel, SelectField, at } from "./ui";
 import { HelpHeading } from "./Docs";
+import SaveOutlined from "@mui/icons-material/SaveOutlined";
+import Restore from "@mui/icons-material/Restore";
+import DeleteOutlined from "@mui/icons-material/DeleteOutlined";
+import EditOutlined from "@mui/icons-material/EditOutlined";
+import Add from "@mui/icons-material/Add";
 
 type Edge = { stage: string; when?: string; [k: string]: unknown };
 type Gate = { prompt?: string; outputs?: string; [k: string]: unknown };
@@ -211,7 +216,7 @@ export default function Blueprint({ session }: { session: Session }) {
       )}
       <Panel>
         <Stack direction="row" spacing={2} sx={{ alignItems: "center" }}>
-          <Button variant="contained" onClick={save}>
+          <Button startIcon={<SaveOutlined />} variant="contained" onClick={save}>
             Save blueprint
           </Button>
           <Muted variant="body2">Forge validates the whole tree first; an edit that adds errors is refused.</Muted>
@@ -225,7 +230,7 @@ export default function Blueprint({ session }: { session: Session }) {
         {problem?.status === 412 ? (
           <Notice tone="warn">
             factory.yaml changed since this page loaded, so nothing was saved.{" "}
-            <Button variant="outlined" onClick={() => void load()}>
+            <Button startIcon={<Restore />} variant="outlined" onClick={() => void load()}>
               Load the version on disk
             </Button>
           </Notice>
@@ -282,7 +287,7 @@ function StageForm({
     <Panel label={`Stage ${name}`}>
       <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "center" }}>
         <Typography variant="h2">{name}</Typography>
-        <Button color="error" onClick={onRemove}>
+        <Button startIcon={<DeleteOutlined />} color="error" onClick={onRemove}>
           Remove stage
         </Button>
       </Stack>
@@ -309,7 +314,7 @@ function StageForm({
               onChange={(e) => onChange({ ...stage, prompt: { ...(stage.prompt ?? {}), file: e.target.value } })}
             />
             {promptFile ? (
-              <Button href={at(factory, `/files/prompts/${promptFile}`)} sx={{ whiteSpace: "nowrap", flexShrink: 0 }}>
+              <Button startIcon={<EditOutlined />} href={at(factory, `/files/prompts/${promptFile}`)} sx={{ whiteSpace: "nowrap", flexShrink: 0 }}>
                 Edit prompt
               </Button>
             ) : null}
@@ -345,7 +350,7 @@ function StageForm({
                 value={gate.outputs ?? ""}
                 onChange={(e) => onChange({ ...stage, gates: { ...gates, [g]: { ...gate, outputs: e.target.value } } })}
               />
-              <Button
+              <Button startIcon={<DeleteOutlined />}
                 color="error"
                 onClick={() => {
                   const next = { ...gates };
@@ -400,12 +405,12 @@ function StageForm({
                   setEdges(next);
                 }}
               />
-              <Button color="error" onClick={() => setEdges(edges.filter((_, j) => j !== i))}>
+              <Button startIcon={<DeleteOutlined />} color="error" onClick={() => setEdges(edges.filter((_, j) => j !== i))}>
                 Remove
               </Button>
             </Stack>
           ))}
-          <Button variant="outlined" onClick={() => setEdges([...edges, { stage: "end", when: "" }])}>
+          <Button startIcon={<Add />} variant="outlined" onClick={() => setEdges([...edges, { stage: "end", when: "" }])}>
             Add edge
           </Button>
         </>
@@ -428,6 +433,7 @@ function AddName({ label, taken, onAdd }: { label: string; taken: string[]; onAd
         onChange={(e) => setN(e.target.value)}
       />
       <Button
+        startIcon={<Add />}
         variant="outlined"
         disabled={!ok}
         onClick={() => {

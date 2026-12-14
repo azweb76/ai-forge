@@ -23,7 +23,9 @@ import ContentCopy from "@mui/icons-material/ContentCopy";
 import HelpOutline from "@mui/icons-material/HelpOutlineOutlined";
 import { GUIDES, type Guide } from "@/docs/guides.generated";
 import { HELP, type HelpTopic } from "@/docs/help";
-import { DataTable, Hint, Panel, Pre, at } from "./ui";
+import { DataTable, Hint, Panel, Pre, at, PageTitle } from "./ui";
+import ArrowBack from "@mui/icons-material/ArrowBack";
+import MenuBookOutlined from "@mui/icons-material/MenuBookOutlined";
 
 /** The console link to a guide, or to one section of it. Docs are a forge-wide page, `#/docs`;
  * `factory` is kept so links can say where they were opened from, and is not part of the link. */
@@ -318,9 +320,9 @@ export default function Docs({ factory, slug, section }: { factory: string | nul
   if (!guide) {
     return (
       <>
-        <Typography variant="h1" gutterBottom>
+        <PageTitle>
           Docs
-        </Typography>
+        </PageTitle>
         <Hint>
           How to build a feature with Forge, in any repository, from the request to the pull request. The same guides are in{" "}
           <code>docs/guides</code> in the repository.
@@ -346,7 +348,7 @@ export default function Docs({ factory, slug, section }: { factory: string | nul
   return (
     <Stack direction={{ xs: "column", md: "row" }} spacing={2} sx={{ alignItems: "flex-start" }}>
       <Box component="nav" aria-label="Guides" sx={{ width: { md: 240 }, flexShrink: 0, position: { md: "sticky" }, top: { md: 112 } }}>
-        <Button href={docHref(factory, "")} size="small" sx={{ mb: 1 }}>
+        <Button startIcon={<ArrowBack />} href={docHref(factory, "")} size="small" sx={{ mb: 1 }}>
           All guides
         </Button>
         <List dense disablePadding>
@@ -376,8 +378,9 @@ export default function Docs({ factory, slug, section }: { factory: string | nul
 /** A section heading with its help button beside it, outside the heading so that the heading's
  * accessible name stays its own text. */
 export function HelpHeading({ variant, topic, children }: { variant: "h1" | "h2"; topic: HelpTopic; children: ReactNode }) {
+  if (variant === "h1") return <PageTitle after={<HelpLink topic={topic} />}>{children}</PageTitle>;
   return (
-    <Stack direction="row" sx={{ alignItems: "center", gap: 0.5, mb: variant === "h1" ? 1.5 : 1 }}>
+    <Stack direction="row" sx={{ alignItems: "center", gap: 0.5, mb: 1 }}>
       <Typography variant={variant}>{children}</Typography>
       <HelpLink topic={topic} />
     </Stack>
@@ -422,7 +425,7 @@ export function HelpLink({ topic }: { topic: HelpTopic }) {
           <Markdown guide={guide} tokens={tokens} factory={factory} idPrefix="help-" onNavigate={() => setOpen(false)} />
         </Box>
         <Divider sx={{ my: 2 }} />
-        <Button variant="outlined" href={docHref(factory, slug, section)} onClick={() => setOpen(false)}>
+        <Button startIcon={<MenuBookOutlined />} variant="outlined" href={docHref(factory, slug, section)} onClick={() => setOpen(false)}>
           Open the full guide
         </Button>
       </Drawer>

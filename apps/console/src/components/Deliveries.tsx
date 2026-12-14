@@ -8,7 +8,7 @@ import TableCell from "@mui/material/TableCell";
 import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import Typography from "@mui/material/Typography";
-import { A, DataTable, Hint, Muted, Notice, Panel, Status, Tone, When, at, usePoll } from "./ui";
+import { A, DataTable, Hint, Muted, Notice, Panel, Status, Tone, When, at, usePoll, PageTitle } from "./ui";
 import { HelpHeading } from "./Docs";
 
 /** Where a delivery came from: `webhooks/<name>` or the provider. */
@@ -54,9 +54,9 @@ export default function Deliveries({ session }: { session: Session }) {
 
   return (
     <>
-      <Typography variant="h1" gutterBottom>
+      <PageTitle>
         Deliveries
-      </Typography>
+      </PageTitle>
       <Hint>
         Events from <code>webhooks/</code> and GitHub, newest first. Senders post to{" "}
         <code>/factories/{session.factory}/webhooks/&lt;name&gt;</code> and{" "}
@@ -152,9 +152,9 @@ export function DeliveryView({ session, deliveryId }: { session: Session; delive
       <Typography sx={{ mb: 1 }}>
         <A href={at(session.factory, "/deliveries")}>← Deliveries</A>
       </Typography>
-      <Typography variant="h1" gutterBottom>
+      <PageTitle>
         Delivery <code>{d.id}</code> <Status value={d.status} />
-      </Typography>
+      </PageTitle>
       <Panel>
         <DataTable label="Delivery facts">
           <TableBody>

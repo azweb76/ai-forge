@@ -11,10 +11,14 @@ import TableCell from "@mui/material/TableCell";
 import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import Typography from "@mui/material/Typography";
-import { DataTable, Field, Hint, Muted, Notice, Panel, Pre, SelectField, Tone, When } from "./ui";
+import { DataTable, Field, Hint, Muted, Notice, Panel, Pre, SelectField, Tone, When, PageTitle } from "./ui";
 import { HelpHeading } from "./Docs";
 import { useForges, type Forge } from "./forges";
 import { CodeHosts, hasContributions } from "./Contributions";
+import Check from "@mui/icons-material/Check";
+import DeleteOutlined from "@mui/icons-material/DeleteOutlined";
+import Add from "@mui/icons-material/Add";
+import AddLink from "@mui/icons-material/AddLink";
 
 /** The id the server shows for a token: the first 12 hex digits of its SHA-256. */
 async function tokenId(token: string): Promise<string | null> {
@@ -35,9 +39,9 @@ export default function Access() {
   if (!forge) {
     return (
       <>
-        <Typography variant="h1" gutterBottom>
+        <PageTitle>
           Access
-        </Typography>
+        </PageTitle>
         <Notice tone="warn">Access needs an admin token. An operator token sees only its own factories.</Notice>
       </>
     );
@@ -71,7 +75,7 @@ function Shown({ created, onClose }: { created: { token: string; tokenEnv: strin
         Token <code>{created.id}</code> created. Copy it now; it is not shown again. Set it as <code>{created.tokenEnv}</code>.
       </Typography>
       <Pre aria-label="New token">{created.token}</Pre>
-      <Button size="small" onClick={onClose}>
+      <Button startIcon={<Check />} size="small" onClick={onClose}>
         Done
       </Button>
     </Notice>
@@ -147,7 +151,7 @@ function OperatorTokens({ forge, api }: { forge: Forge; api: Client }) {
                 <TableCell>{t.revokedAt ? <When at={t.revokedAt} /> : <Muted>-</Muted>}</TableCell>
                 <TableCell>
                   {t.revokedAt ? null : (
-                    <Button size="small" color="error" onClick={() => revoke(t.id)}>
+                    <Button startIcon={<DeleteOutlined />} size="small" color="error" onClick={() => revoke(t.id)}>
                       Revoke
                     </Button>
                   )}
@@ -183,7 +187,7 @@ function OperatorTokens({ forge, api }: { forge: Forge; api: Client }) {
             ))}
           </Stack>
         )}
-        <Button variant="contained" type="submit" disabled={!admin && picked.size === 0} sx={{ mt: 1 }}>
+        <Button startIcon={<Add />} variant="contained" type="submit" disabled={!admin && picked.size === 0} sx={{ mt: 1 }}>
           Create operator token
         </Button>
       </form>
@@ -268,7 +272,7 @@ function RunnerTokens({ api }: { api: Client }) {
                 <TableCell>{t.revokedAt ? <Tone tone="bad">revoked</Tone> : "active"}</TableCell>
                 <TableCell>
                   {t.revokedAt ? null : (
-                    <Button size="small" color="error" onClick={() => revoke(t.id)}>
+                    <Button startIcon={<DeleteOutlined />} size="small" color="error" onClick={() => revoke(t.id)}>
                       Revoke
                     </Button>
                   )}
@@ -309,7 +313,7 @@ function RunnerTokens({ api }: { api: Client }) {
               })}
             </Stack>
             <Field id="runner-token-env" label="Token variable (optional)" value={tokenEnv} onChange={(e) => setTokenEnv(e.target.value)} placeholder="FORGE_RUNNER_TOKEN" sx={{ maxWidth: 360 }} />
-            <Button variant="contained" type="submit" disabled={picked.size === 0} sx={{ mt: 1 }}>
+            <Button startIcon={<Add />} variant="contained" type="submit" disabled={picked.size === 0} sx={{ mt: 1 }}>
               Create shared token
             </Button>
           </>
@@ -385,7 +389,7 @@ function ForgeLinks({ api }: { api: Client }) {
                   <code>{l.url}</code>
                 </TableCell>
                 <TableCell>
-                  <Button size="small" color="error" onClick={() => remove(l.id)}>
+                  <Button startIcon={<DeleteOutlined />} size="small" color="error" onClick={() => remove(l.id)}>
                     Remove
                   </Button>
                 </TableCell>
@@ -405,7 +409,7 @@ function ForgeLinks({ api }: { api: Client }) {
           <Field id="link-label" label="Label" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="EU west" />
           <Field id="link-url" label="Base URL" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://forge-eu.example.com" />
         </Stack>
-        <Button variant="contained" type="submit" disabled={!id.trim() || !url.trim()} sx={{ mt: 1 }}>
+        <Button startIcon={<AddLink />} variant="contained" type="submit" disabled={!id.trim() || !url.trim()} sx={{ mt: 1 }}>
           Link forge
         </Button>
       </form>

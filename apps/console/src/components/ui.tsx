@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
 import Chip, { type ChipProps } from "@mui/material/Chip";
@@ -16,6 +16,20 @@ import { useColorScheme } from "@mui/material/styles";
 import type { SxProps, Theme } from "@mui/material/styles";
 import BrightnessAuto from "@mui/icons-material/BrightnessAuto";
 import DarkModeOutlined from "@mui/icons-material/DarkModeOutlined";
+import Stack from "@mui/material/Stack";
+import CheckCircleOutlined from "@mui/icons-material/CheckCircleOutlined";
+import ErrorOutlined from "@mui/icons-material/ErrorOutlined";
+import WarningAmberOutlined from "@mui/icons-material/WarningAmberOutlined";
+import PauseCircleOutlined from "@mui/icons-material/PauseCircleOutlined";
+import PlayCircleOutlined from "@mui/icons-material/PlayCircleOutlined";
+import HourglassEmptyOutlined from "@mui/icons-material/HourglassEmptyOutlined";
+import ScheduleOutlined from "@mui/icons-material/ScheduleOutlined";
+import CancelOutlined from "@mui/icons-material/CancelOutlined";
+import BlockOutlined from "@mui/icons-material/BlockOutlined";
+import SendOutlined from "@mui/icons-material/SendOutlined";
+import SkipNextOutlined from "@mui/icons-material/SkipNextOutlined";
+import DoNotDisturbOnOutlined from "@mui/icons-material/DoNotDisturbOnOutlined";
+import FiberManualRecord from "@mui/icons-material/FiberManualRecord";
 import LightModeOutlined from "@mui/icons-material/LightModeOutlined";
 import type { Schemas } from "@/api/client";
 import { monospace } from "@/app/theme";
@@ -62,6 +76,13 @@ const HEALTH_COLOR: Record<string, ChipProps["color"]> = {
   disabled: "default",
 };
 
+const HEALTH_ICON: Record<string, ReactElement> = {
+  healthy: <CheckCircleOutlined />,
+  attention: <WarningAmberOutlined />,
+  broken: <ErrorOutlined />,
+  disabled: <DoNotDisturbOnOutlined />,
+};
+
 /** A factory's health as a chip, with its reasons as the tooltip. */
 export function HealthChip({ health, reasons }: { health: string; reasons?: { message: string }[] }) {
   const title = reasons?.map((r) => r.message).join("\n") ?? "";
@@ -69,6 +90,7 @@ export function HealthChip({ health, reasons }: { health: string; reasons?: { me
     <Chip
       component="span"
       label={health}
+      icon={HEALTH_ICON[health]}
       color={HEALTH_COLOR[health] ?? "default"}
       variant={health === "disabled" ? "outlined" : "filled"}
       title={title || undefined}
@@ -143,9 +165,74 @@ const STATUS_COLOR: Record<string, ChipProps["color"]> = {
   scored: "success",
 };
 
-/** A run, session, visit or delivery status as a chip. */
+const STATUS_ICON: Record<string, ReactElement> = {
+  running: <PlayCircleOutlined />,
+  preparing: <HourglassEmptyOutlined />,
+  active: <PlayCircleOutlined />,
+  gated: <PauseCircleOutlined />,
+  ready: <ScheduleOutlined />,
+  dispatched: <SendOutlined />,
+  done: <CheckCircleOutlined />,
+  finished: <CheckCircleOutlined />,
+  pass: <CheckCircleOutlined />,
+  failed: <ErrorOutlined />,
+  fail: <ErrorOutlined />,
+  cancelled: <CancelOutlined />,
+  skipped: <SkipNextOutlined />,
+  queued: <ScheduleOutlined />,
+  scored: <CheckCircleOutlined />,
+  unmatched: <BlockOutlined />,
+};
+
+/** A run, session, visit or delivery status as a chip, with an icon for its state. */
 export function Status({ value }: { value: string }) {
-  return <Chip component="span" label={value} color={STATUS_COLOR[value] ?? "default"} sx={{ verticalAlign: "middle" }} />;
+  const color = STATUS_COLOR[value] ?? "default";
+  return (
+    <Chip
+      component="span"
+      label={value}
+      icon={STATUS_ICON[value] ?? <FiberManualRecord sx={{ fontSize: "0.6rem !important" }} />}
+      color={color}
+      variant={color === "default" ? "outlined" : "filled"}
+      sx={{ verticalAlign: "middle" }}
+    />
+  );
+}
+
+/** The icon of the page in view: App sets it from the address, and the page's title shows it. */
+export const PageIcon = createContext<ReactElement | null>(null);
+
+/** A page's title, with the page's icon in a tinted square beside it. The icon stays outside the
+ * heading, so the heading's accessible name is its own text. `after` sits beside the title, such
+ * as a help button or a health chip. */
+export function PageTitle({ children, after, mb = 2 }: { children: ReactNode; after?: ReactNode; mb?: number }) {
+  const icon = useContext(PageIcon);
+  return (
+    <Stack direction="row" spacing={1.5} sx={{ alignItems: "center", mb }}>
+      {icon ? (
+        <Box
+          aria-hidden
+          sx={{
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            width: 40,
+            height: 40,
+            borderRadius: 2,
+            flexShrink: 0,
+            color: "primary.main",
+            bgcolor: "rgba(var(--mui-palette-primary-mainChannel) / 0.12)",
+          }}
+        >
+          {icon}
+        </Box>
+      ) : null}
+      <Typography variant="h1" sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
+        {children}
+      </Typography>
+      {after}
+    </Stack>
+  );
 }
 
 export function When({ at }: { at?: string | null }) {
@@ -324,7 +411,7 @@ export function Notice({ tone, children }: { tone: "bad" | "good" | "warn"; chil
 
 /** System, light or dark. MUI saves the choice in this browser and follows the system setting
  * until one is picked. */
-export function ColorSchemeToggle() {
+export function ColorSchemeToggle({ onBar }: { onBar?: boolean }) {
   const { mode, setMode } = useColorScheme();
   if (!mode) return null;
   return (
@@ -333,6 +420,15 @@ export function ColorSchemeToggle() {
       exclusive
       value={mode}
       aria-label="Color scheme"
+      sx={
+        onBar
+          ? {
+              "& .MuiToggleButton-root": { color: "rgba(255,255,255,0.8)", borderColor: "rgba(255,255,255,0.4)" },
+              "& .MuiToggleButton-root.Mui-selected": { color: "#fff", bgcolor: "rgba(255,255,255,0.2)" },
+              "& .MuiToggleButton-root.Mui-selected:hover": { bgcolor: "rgba(255,255,255,0.28)" },
+            }
+          : undefined
+      }
       onChange={(_, next: "system" | "light" | "dark" | null) => {
         if (next) setMode(next);
       }}
