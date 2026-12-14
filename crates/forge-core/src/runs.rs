@@ -2416,7 +2416,7 @@ pub(crate) fn put<T: Into<Value>>(m: &mut Map<String, Value>, k: &str, v: Option
 }
 
 /// A run's summary fields, as in `RunSummary`.
-fn summary(tx: &rusqlite::Connection, run: &str) -> R<Map<String, Value>> {
+pub(crate) fn summary(tx: &rusqlite::Connection, run: &str) -> R<Map<String, Value>> {
     let row = tx
         .query_row(
             "SELECT id, status, reason, intent, stage_visits, pull_request, created_at, updated_at, finished_at,

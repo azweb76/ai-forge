@@ -1,6 +1,6 @@
 //! `getFactory`: the spec tree as resources, with the phase that executes each one.
 
-use crate::api_doc::SERVER_PHASE;
+use crate::api_doc::{self, SERVER_PHASE};
 use crate::blueprint::{Blueprint, Prompt};
 use crate::loader::{self, Loaded, Markdown, SkillScope};
 use crate::validate::Checked;
@@ -26,7 +26,7 @@ const INTAKE_PROVIDERS: [&str; 3] = ["github", "webhook", "schedule"];
 const PROVIDER_EVENTS: [&str; 3] = ["slack", "linear", "jira"];
 
 fn execution(phase: i64) -> Value {
-    json!({ "phase": phase, "active": phase <= SERVER_PHASE })
+    json!({ "phase": phase, "active": api_doc::built(phase) })
 }
 
 fn mapping(doc: Option<&Document>) -> Value {
@@ -52,6 +52,7 @@ pub fn view(checked: &Checked) -> (Value, String) {
     out.insert("warnings".into(), json!(r.warnings));
     out.insert("notes".into(), json!(r.notes));
     out.insert("serverPhase".into(), json!(SERVER_PHASE));
+    out.insert("builtPhases".into(), json!(api_doc::BUILT_PHASES));
 
     if let Some(f) = &t.factory {
         files.push((f.file.clone(), f.etag.clone()));

@@ -24,10 +24,10 @@ pub const INTERVAL: Duration = Duration::from_secs(15);
 #[derive(Debug, Default)]
 pub struct Timers {
     /// The last UTC minute whose five-field schedules were fired.
-    last_minute: Option<i64>,
+    pub(crate) last_minute: Option<i64>,
     /// When each `@every` schedule fires next, in Unix milliseconds, by
     /// `factory/automation/schedule`.
-    every_next: HashMap<String, i64>,
+    pub(crate) every_next: HashMap<String, i64>,
 }
 
 /// One schedule that fired.

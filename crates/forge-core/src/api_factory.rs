@@ -17,14 +17,14 @@ struct PutResource {
     content: String,
 }
 
-fn header_text(req: &Request, name: header::HeaderName) -> Option<String> {
+pub(crate) fn header_text(req: &Request, name: header::HeaderName) -> Option<String> {
     req.headers()
         .get(name)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string)
 }
 
-fn write_error(resource: &str, e: WriteError) -> Response {
+pub(crate) fn write_error(resource: &str, e: WriteError) -> Response {
     match e {
         WriteError::BadRequest(m) => problem(StatusCode::BAD_REQUEST, m, json!({})),
         WriteError::PreconditionRequired(m) => problem(StatusCode::PRECONDITION_REQUIRED, m, json!({})),
@@ -55,6 +55,7 @@ fn write_error(resource: &str, e: WriteError) -> Response {
             }),
         ),
         WriteError::Conflict(m) => problem(StatusCode::CONFLICT, m, json!({ "resource": resource })),
+        WriteError::NotFound(m) => problem(StatusCode::NOT_FOUND, m, json!({ "resource": resource })),
         WriteError::Io(m) => {
             tracing::error!("putFactoryResource {resource}: {m}");
             problem(

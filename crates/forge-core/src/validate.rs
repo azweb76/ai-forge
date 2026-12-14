@@ -199,6 +199,47 @@ impl<'a> Ctx<'a> {
         self.secrets_and_mcp();
         self.skills();
         self.budget();
+        self.status_thresholds();
+    }
+
+    // ---- x-forge.status (phase 11) ----------------------------------------------------------
+
+    /// `x-forge.status` holds the fleet health thresholds: positive whole numbers.
+    fn status_thresholds(&mut self) {
+        let f = self.f;
+        let Some(b) = f.value.pointer("/x-forge/status") else {
+            return;
+        };
+        let Some(map) = b.as_object() else {
+            self.err(
+                "x-forge-status",
+                FACTORY,
+                Some(f),
+                "/x-forge/status",
+                "x-forge.status must be a mapping",
+            );
+            return;
+        };
+        for (k, v) in map {
+            let ptr = format!("/x-forge/status/{k}");
+            if !crate::fleet::THRESHOLD_KEYS.contains(&k.as_str()) {
+                self.warn(
+                    "x-forge-status",
+                    FACTORY,
+                    Some(f),
+                    &ptr,
+                    format!("x-forge.status.{k} is not a threshold the server knows; it is ignored"),
+                );
+            } else if !v.as_i64().is_some_and(|n| n > 0) {
+                self.err(
+                    "x-forge-status",
+                    FACTORY,
+                    Some(f),
+                    &ptr,
+                    format!("x-forge.status.{k} must be a positive whole number"),
+                );
+            }
+        }
     }
 
     // ---- x-forge.budget (phase 2) -----------------------------------------------------------

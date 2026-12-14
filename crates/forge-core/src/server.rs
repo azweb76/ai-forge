@@ -7,8 +7,8 @@ use crate::api_doc::{self, Operation};
 use crate::console::{self, Console};
 use crate::db::{Db, OperatorToken};
 use crate::{
-    api_bench, api_factories, api_factory, api_intake, api_runs, factories, git, inspect, runs, scheduler, schemas,
-    tokens, validate,
+    api_bench, api_factories, api_factory, api_fleet, api_intake, api_runs, factories, git, inspect, runs, scheduler,
+    schemas, tokens, validate,
 };
 use anyhow::{Context, bail};
 use axum::Router;
@@ -53,6 +53,11 @@ pub struct Config {
     pub tls: Option<Tls>,
     /// `FORGE_INGRESS_HOSTS`: more `Host` values, answered on the intake routes only.
     pub ingress_hosts: Vec<(String, u16)>,
+    /// `FORGE_CONSOLE_ORIGINS`: origins of consoles served by other forges that may call this one
+    /// from a browser (phase 11). Matched exactly; never a wildcard.
+    pub console_origins: Vec<String>,
+    /// `FORGE_NAME`: what the fleet calls this forge. Defaults to the host of `FORGE_API`.
+    pub name: Option<String>,
 }
 
 /// A base URL split into its parts.
@@ -94,6 +99,11 @@ impl Origin {
     }
 }
 
+/// Whether a host, as [`Origin`] holds it, is a loopback name or address.
+pub fn host_is_loopback(host: &str) -> bool {
+    host == "localhost" || host == "[::1]" || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+}
+
 /// Splits `host[:port]`, with IPv6 hosts in brackets. Hosts are lower-cased.
 fn split_host_port(authority: &str, default_port: u16) -> Result<(String, u16), String> {
     let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
@@ -132,10 +142,35 @@ impl Config {
             var("FORGE_TLS_CERT").as_deref(),
             var("FORGE_TLS_KEY").as_deref(),
         )?;
-        match var("FORGE_INGRESS_HOSTS") {
-            Some(list) => config.with_ingress_hosts(&list),
+        let mut config = config;
+        config.name = var("FORGE_NAME").map(|n| n.trim().to_string());
+        let config = match var("FORGE_INGRESS_HOSTS") {
+            Some(list) => config.with_ingress_hosts(&list)?,
+            None => config,
+        };
+        match var("FORGE_CONSOLE_ORIGINS") {
+            Some(list) => config.with_console_origins(&list),
             None => Ok(config),
         }
+    }
+
+    /// Adds `list`, comma-separated origins such as `https://forge.example.com`, as consoles that
+    /// may call this server from another origin. Each must be `scheme://host[:port]` with no path,
+    /// and `https` unless its host is loopback.
+    pub fn with_console_origins(mut self, list: &str) -> anyhow::Result<Config> {
+        for item in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if item == "*" || item.contains('*') {
+                bail!("FORGE_CONSOLE_ORIGINS: `{item}`: name each console origin; a wildcard is not allowed");
+            }
+            let o = Origin::parse(item).map_err(|e| anyhow::anyhow!("FORGE_CONSOLE_ORIGINS: `{item}`: {e}"))?;
+            if o.scheme != "https" && !host_is_loopback(&o.host) {
+                bail!("FORGE_CONSOLE_ORIGINS: `{item}` must be https unless its host is loopback");
+            }
+            self.console_origins.push(o.serialize());
+        }
+        self.console_origins.sort();
+        self.console_origins.dedup();
+        Ok(self)
     }
 
     /// Adds `list`, comma-separated `host[:port]` values, as hosts the intake routes answer, for
@@ -203,7 +238,14 @@ impl Config {
             factory: factory.map(PathBuf::from),
             tls,
             ingress_hosts: Vec::new(),
+            console_origins: Vec::new(),
+            name: None,
         })
+    }
+
+    /// What the fleet calls this forge: `FORGE_NAME`, else the host of `FORGE_API`.
+    pub fn forge_name(&self) -> String {
+        self.name.clone().unwrap_or_else(|| self.origin().host)
     }
 
     pub fn origin(&self) -> Origin {
@@ -314,6 +356,9 @@ pub struct FactoryCtx {
     pub enabled: bool,
 }
 
+/// A factory's status and "needs a person" items, with when they were computed.
+type CachedStatus = (i64, Value, Vec<Value>);
+
 pub struct AppState {
     pub config: Config,
     /// Active admin and operator tokens. `forge serve` is the only writer of the token table,
@@ -339,6 +384,10 @@ pub struct AppState {
     pub(crate) scheduler: Mutex<scheduler::Timers>,
     /// Signs each session's cloud identity tokens.
     pub oidc: Arc<crate::oidc::Signer>,
+    /// Each factory's fleet status and "needs a person" items, with when they were computed.
+    status_cache: Mutex<std::collections::HashMap<String, CachedStatus>>,
+    /// Deliveries refused before they were stored, newest last.
+    refusals: Mutex<std::collections::VecDeque<crate::fleet::Refusal>>,
 }
 
 impl AppState {
@@ -367,6 +416,8 @@ impl AppState {
             service_token,
             scheduler: Mutex::new(scheduler::Timers::default()),
             oidc: opts.oidc.unwrap_or_else(|| Arc::new(crate::oidc::Signer::ephemeral())),
+            status_cache: Mutex::new(Default::default()),
+            refusals: Mutex::new(Default::default()),
         }))
     }
 
@@ -405,6 +456,47 @@ impl AppState {
     /// Reads a secret from `forge serve`'s environment.
     pub fn secret(&self, name: &str) -> Option<String> {
         (self.secrets)(name)
+    }
+
+    /// Keeps a refused delivery for the fleet's "needs a person" list.
+    pub fn record_refusal(&self, r: crate::fleet::Refusal) {
+        let mut q = self.refusals.lock().unwrap_or_else(|e| e.into_inner());
+        q.push_back(r);
+        while q.len() > crate::fleet::REFUSALS_KEPT {
+            q.pop_front();
+        }
+    }
+
+    pub fn refusals(&self) -> Vec<crate::fleet::Refusal> {
+        self.refusals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    /// A factory's cached status, when it is younger than `max_age_ms`.
+    pub fn cached_status(&self, factory: &str, max_age_ms: i64) -> Option<(Value, Vec<Value>)> {
+        let c = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let (at, v, n) = c.get(factory)?;
+        (self.now() - at <= max_age_ms).then(|| (v.clone(), n.clone()))
+    }
+
+    pub fn cache_status(&self, factory: &str, v: &Value, needs: &[Value]) {
+        let now = self.now();
+        self.status_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(factory.to_string(), (now, v.clone(), needs.to_vec()));
+    }
+
+    /// Drops a factory's cached status, after a write that changes it.
+    pub fn forget_status(&self, factory: &str) {
+        self.status_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(factory);
     }
 
     /// One spec-file write at a time.
@@ -550,6 +642,43 @@ pub fn handlers() -> BTreeMap<&'static str, Handler> {
     m.insert("getDelivery", |s, r| Box::pin(api_intake::get_delivery(s, r)));
     m.insert("getOidcConfiguration", |s, r| Box::pin(oidc_configuration(s, r)));
     m.insert("getOidcKeys", |s, r| Box::pin(oidc_keys(s, r)));
+    // Phase 11: the fleet console.
+    m.insert("getFleet", |s, r| Box::pin(api_fleet::get_fleet(s, r)));
+    m.insert("getFactoryStatus", |s, r| Box::pin(api_fleet::get_factory_status(s, r)));
+    m.insert("listFleetRuns", |s, r| Box::pin(api_fleet::list_fleet_runs(s, r)));
+    m.insert("listFleetDeliveries", |s, r| {
+        Box::pin(api_fleet::list_fleet_deliveries(s, r))
+    });
+    m.insert("listFleetSessions", |s, r| {
+        Box::pin(api_fleet::list_fleet_sessions(s, r))
+    });
+    m.insert("listSessions", |s, r| Box::pin(api_fleet::list_sessions(s, r)));
+    m.insert("deleteFactoryResource", |s, r| {
+        Box::pin(api_fleet::delete_factory_resource(s, r))
+    });
+    m.insert("listExecutors", |s, r| Box::pin(api_fleet::list_executors(s, r)));
+    m.insert("deleteExecutor", |s, r| Box::pin(api_fleet::delete_executor(s, r)));
+    m.insert("putDefaultExecutor", |s, r| {
+        Box::pin(api_fleet::put_default_executor(s, r))
+    });
+    m.insert("listFactorySecrets", |s, r| {
+        Box::pin(api_fleet::list_factory_secrets(s, r))
+    });
+    m.insert("getFactoryIntake", |s, r| Box::pin(api_fleet::get_factory_intake(s, r)));
+    m.insert("getRunnerEndpoint", |s, r| {
+        Box::pin(api_fleet::get_runner_endpoint(s, r))
+    });
+    m.insert("deleteRunnerEndpoint", |s, r| {
+        Box::pin(api_fleet::delete_runner_endpoint(s, r))
+    });
+    m.insert("listScores", |s, r| Box::pin(api_fleet::list_scores(s, r)));
+    m.insert("rescoreRun", |s, r| Box::pin(api_runs::rescore_run(s, r)));
+    m.insert("listForgeLinks", |s, r| Box::pin(api_fleet::list_forge_links(s, r)));
+    m.insert("putForgeLink", |s, r| Box::pin(api_fleet::put_forge_link(s, r)));
+    m.insert("deleteForgeLink", |s, r| Box::pin(api_fleet::delete_forge_link(s, r)));
+    m.insert("listAuditEvents", |s, r| {
+        Box::pin(crate::audit::list_audit_events(s, r))
+    });
     m
 }
 
@@ -626,6 +755,9 @@ async fn get_factory(_state: Arc<AppState>, req: Request) -> Response {
         Err(r) => return r,
     };
     let (mut body, etag) = inspect::view(&c);
+    if api_runs::query(&req, "resolved").is_some_and(|v| v == "true" || v == "1") {
+        api_fleet::add_resolved(&mut body, &c);
+    }
     let with_source = api_runs::query(&req, "source").is_some_and(|v| v == "true" || v == "1");
     let filled = tokio::task::spawn_blocking(move || {
         if with_source {
@@ -734,15 +866,32 @@ async fn dispatch(state: Arc<AppState>, op: &'static Operation, mut req: Request
         }
         req.extensions_mut().insert(caller);
     }
+    let audit = handler.is_some().then(|| crate::audit::Pending::of(op, &req)).flatten();
     match handler {
-        Some(h) => h(state, req).await,
+        Some(h) => {
+            let written = (!matches!(*req.method(), Method::GET | Method::HEAD)
+                && op.path.starts_with("/factories/{factory}"))
+            .then(|| api_runs::segment(&req, 2));
+            let resp = h(state.clone(), req).await;
+            if let Some(f) = written {
+                state.forget_status(&f);
+            }
+            if let Some(a) = audit {
+                a.record(&state, resp.status().as_u16()).await;
+            }
+            resp
+        }
         None => problem(
             StatusCode::NOT_IMPLEMENTED,
             format!(
-                "{} lands in phase {}; this server implements phase {}",
+                "{} lands in phase {}; this server implements phases {}",
                 op.id,
                 op.phase,
-                api_doc::SERVER_PHASE
+                api_doc::BUILT_PHASES
+                    .iter()
+                    .map(|p| p.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
             json!({ "operationId": op.id, "phase": op.phase }),
         ),
@@ -799,6 +948,21 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
             json!({}),
         );
     }
+    // A console on another forge listed in FORGE_CONSOLE_ORIGINS (phase 11).
+    let console_origin: Option<String> = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|o| o.to_str().ok())
+        .filter(|o| state.config.console_origins.iter().any(|a| a.eq_ignore_ascii_case(o)))
+        .map(str::to_string);
+    // A preflight from a listed console is answered; any other finds no route (405), so a
+    // browser never sends the request it asked about.
+    if *req.method() == Method::OPTIONS
+        && req.headers().contains_key(header::ACCESS_CONTROL_REQUEST_METHOD)
+        && let Some(o) = console_origin.as_deref()
+    {
+        return preflight(o);
+    }
     let safe = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
     // A browser marks a request another site started; refuse it even when it sends no Origin.
     let fetched_cross_site = req
@@ -806,7 +970,7 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
         .get("sec-fetch-site")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.eq_ignore_ascii_case("cross-site") || v.eq_ignore_ascii_case("same-site"));
-    if !safe && fetched_cross_site {
+    if !safe && fetched_cross_site && console_origin.is_none() {
         return problem(
             StatusCode::FORBIDDEN,
             "the request was started by another site",
@@ -817,7 +981,7 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
         let ok = origin
             .to_str()
             .ok()
-            .is_some_and(|o| state.origins.iter().any(|a| a.eq_ignore_ascii_case(o)));
+            .is_some_and(|o| state.origins.iter().any(|a| a.eq_ignore_ascii_case(o)) || console_origin.is_some());
         if !ok {
             return problem(
                 StatusCode::FORBIDDEN,
@@ -828,10 +992,39 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
     }
     let mut resp = next.run(req).await;
     let h = resp.headers_mut();
+    if let Some(o) = console_origin.as_deref().and_then(|o| HeaderValue::from_str(o).ok()) {
+        h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, o);
+        h.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("ETag"));
+    }
+    if !state.config.console_origins.is_empty() {
+        h.append(header::VARY, HeaderValue::from_static("Origin"));
+    }
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.entry(header::CACHE_CONTROL)
         .or_insert(HeaderValue::from_static("no-store"));
     resp
+}
+
+/// Answers a CORS preflight from an origin in `FORGE_CONSOLE_ORIGINS`. Credentials are never
+/// allowed, since tokens travel in the `Authorization` header and no cookie is used.
+fn preflight(origin: &str) -> Response {
+    let mut r = StatusCode::NO_CONTENT.into_response();
+    let h = r.headers_mut();
+    h.insert(header::VARY, HeaderValue::from_static("Origin"));
+    if let Ok(o) = HeaderValue::from_str(origin) {
+        h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, o);
+        h.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, PUT, POST, DELETE"),
+        );
+        h.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("authorization, content-type, if-match, if-none-match"),
+        );
+        h.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
+    }
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
 }
 
 // ---- documentation -------------------------------------------------------------------------
@@ -956,6 +1149,16 @@ async fn console_file(State(state): State<Arc<AppState>>, req: Request) -> Respo
     }
     let path = req.uri().path().strip_prefix(console::BASE).unwrap_or("");
     match c.lookup(path) {
+        Some(a) if a.csp.is_some() => {
+            // The page may call each linked forge (phase 11).
+            let st = state.clone();
+            let origins = tokio::task::spawn_blocking(move || api_fleet::link_origins(&st))
+                .await
+                .unwrap_or_default();
+            let mut a = a.clone();
+            a.csp = a.csp.map(|p| api_fleet::console_csp(&p, &origins));
+            console_asset(&a)
+        }
         Some(a) => console_asset(a),
         None => match c.not_found() {
             Some(a) => {
@@ -1293,10 +1496,10 @@ mod tests {
     fn every_handler_names_a_documented_operation() {
         for id in handlers().keys() {
             let op = api_doc::operation(id).unwrap_or_else(|| panic!("{id} is not in the document"));
-            assert!(op.phase <= api_doc::SERVER_PHASE, "{id} is registered before its phase");
+            assert!(api_doc::built(op.phase), "{id} is registered before its phase");
         }
         for op in api_doc::operations() {
-            if op.phase <= api_doc::SERVER_PHASE {
+            if api_doc::built(op.phase) {
                 assert!(
                     handlers().contains_key(op.id.as_str()),
                     "{} has landed but has no handler",

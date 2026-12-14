@@ -160,9 +160,14 @@ fn run_in_factory(tx: &rusqlite::Transaction, run: &str, factory: &str) -> Resul
     }
 }
 
+/// `listRuns`: newest first, filtered by `status` and `since`, paged with `cursor` and `limit`.
 pub async fn list_runs(state: Arc<AppState>, req: Request) -> Response {
     let factory = factory_ctx(&req).id;
-    match tx(&state, move |tx, _| runs::list_runs(tx, &factory, 100)).await {
+    let q = match crate::api_fleet::RunQuery::from_request(&req, vec![factory]) {
+        Ok(q) => q,
+        Err(r) => return r,
+    };
+    match tx(&state, move |tx, _| crate::api_fleet::runs_page(tx, &q)).await {
         Ok(v) => json_ok(v),
         Err(r) => r,
     }
@@ -303,13 +308,26 @@ pub async fn answer_gate(state: Arc<AppState>, req: Request) -> Response {
 // ---- scores (phase 6) ----------------------------------------------------------------------
 
 pub async fn score_run(state: Arc<AppState>, req: Request) -> Response {
+    score(state, req, false).await
+}
+
+/// `rescoreRun`: marks the current decisions for a visit or the task superseded, then scores it
+/// again with every applicable scorer sampled, so each judge runs again with the scorer in the
+/// run's snapshot. The earlier decisions stay for history.
+pub async fn rescore_run(state: Arc<AppState>, req: Request) -> Response {
+    score(state, req, true).await
+}
+
+async fn score(state: Arc<AppState>, req: Request, again: bool) -> Response {
     let ctx = factory_ctx(&req);
     let id = segment(&req, 4);
     let by = match caller(&req) {
         Caller::Operator { hash, .. } => format!("operator:{}", &hash[..8]),
-        Caller::Service => "service".to_string(),
+        Caller::Service if !again => "service".to_string(),
+        Caller::Service => return forbidden("rescoreRun takes an operator token"),
         Caller::Runner { .. } => return forbidden("a runner does not score runs"),
     };
+    state.forget_status(&ctx.id);
     let request: crate::score::ScoreRequest = match body(req).await {
         Ok(b) => b,
         Err(r) => return r,
@@ -358,6 +376,18 @@ pub async fn score_run(state: Arc<AppState>, req: Request) -> Response {
             Err(e) => return Err(e),
         };
         tx.execute("UPDATE runs SET scoring_blocked = NULL WHERE id = ?1", [&id])?;
+        let scorers = if again {
+            crate::score::supersede(tx, env, &id, request.visit)?;
+            scorers
+                .into_iter()
+                .map(|mut s| {
+                    s.sampling_rate = 100.0;
+                    s
+                })
+                .collect()
+        } else {
+            scorers
+        };
         crate::score::score_run(tx, env, &id, &scorers, &request, &by).map(Ok)
     })
     .await;

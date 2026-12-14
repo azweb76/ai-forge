@@ -170,7 +170,7 @@ async fn get_factory_returns_the_view_with_an_etag() {
     assert!(!workers.is_empty());
     for w in workers {
         assert_eq!(w["execution"]["phase"], 2);
-        assert_eq!(w["execution"]["active"], api_doc::SERVER_PHASE >= 2);
+        assert_eq!(w["execution"]["active"], api_doc::built(2));
     }
 
     let req = authed("GET", "/factories/default/tree")
@@ -277,7 +277,7 @@ async fn later_phase_operations_answer_501_with_their_operation_id() {
     let dir = minimal();
     let app = app(dir.path());
     let mut later = 0;
-    for op in api_doc::operations().iter().filter(|o| o.phase > api_doc::SERVER_PHASE) {
+    for op in api_doc::operations().iter().filter(|o| !api_doc::built(o.phase)) {
         later += 1;
         let uri = concrete(&op.path);
         let req = authed(&op.method, &uri)

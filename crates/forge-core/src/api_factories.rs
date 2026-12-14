@@ -40,6 +40,7 @@ fn no_store(mut r: Response) -> Response {
 /// `listFactories`: every factory the token reaches.
 pub async fn list_factories(state: Arc<AppState>, req: Request) -> Response {
     let c = caller(&req);
+    let req = req;
     let res = tx(&state, move |tx, _| {
         let mut st = tx.prepare(&format!(
             "SELECT {FACTORY_COLS} FROM factories WHERE removed_at IS NULL ORDER BY id"
@@ -48,11 +49,16 @@ pub async fn list_factories(state: Arc<AppState>, req: Request) -> Response {
         Ok(rows)
     })
     .await;
+    let with_status = crate::api_runs::query(&req, "status").is_some_and(|v| v == "true" || v == "1");
     match res {
-        Ok(rows) => json_ok(json!({
-            "factories": rows.iter().filter(|f| c.sees(&f.id)).map(factory_json).collect::<Vec<_>>(),
-            "admin": c.is_admin(),
-        })),
+        Ok(rows) => {
+            let rows: Vec<FactoryRow> = rows.into_iter().filter(|f| c.sees(&f.id)).collect();
+            let mut list: Vec<Value> = rows.iter().map(factory_json).collect();
+            if with_status && let Err(r) = crate::api_fleet::add_health(&state, &rows, &mut list).await {
+                return r;
+            }
+            json_ok(json!({ "factories": list, "admin": c.is_admin() }))
+        }
         Err(r) => r,
     }
 }
@@ -316,19 +322,24 @@ pub async fn create_runner_token(state: Arc<AppState>, req: Request) -> Response
     }
 }
 
-/// The active shared runner tokens, by id: `(id, hash, tokenEnv, createdAt, revokedAt, endpoints)`.
-fn shared_tokens(tx: &rusqlite::Transaction, with_revoked: bool) -> Result<Vec<Value>, EngineError> {
+/// The active runner tokens, shared ones first: `(id, kind, hash, tokenEnv, createdAt,
+/// revokedAt, endpoints)`. Per-endpoint tokens are listed only with `endpoint_tokens`.
+fn runner_tokens(
+    tx: &rusqlite::Transaction,
+    with_revoked: bool,
+    endpoint_tokens: bool,
+) -> Result<Vec<Value>, EngineError> {
     let mut st = tx.prepare(
-        "SELECT id, token_hash, env_name, created_at, revoked_at FROM runner_tokens
-         WHERE kind = 'shared' AND (?1 OR revoked_at IS NULL) ORDER BY created_at, id",
+        "SELECT id, token_hash, env_name, created_at, revoked_at, kind FROM runner_tokens
+         WHERE (kind = 'shared' OR ?2) AND (?1 OR revoked_at IS NULL) ORDER BY kind DESC, created_at, id",
     )?;
-    let rows: Vec<(i64, String, String, i64, Option<i64>)> = st
-        .query_map([with_revoked], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+    let rows: Vec<(i64, String, String, i64, Option<i64>, String)> = st
+        .query_map(params![with_revoked, endpoint_tokens], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
         })?
         .collect::<Result<_, _>>()?;
     let mut out = Vec::new();
-    for (id, hash, env_name, created, revoked) in rows {
+    for (id, hash, env_name, created, revoked, kind) in rows {
         let mut st = tx.prepare(
             "SELECT b.factory_id, b.name, e.provider FROM runner_token_endpoints b
              LEFT JOIN runner_endpoints e ON e.factory_id = b.factory_id AND e.name = b.name
@@ -341,6 +352,7 @@ fn shared_tokens(tx: &rusqlite::Transaction, with_revoked: bool) -> Result<Vec<V
         let mut v = json!({
             "id": &hash[..hash.len().min(12)],
             "hash": hash,
+            "kind": kind,
             "provider": provider,
             "tokenEnv": env_name,
             "endpoints": eps.iter().map(|(f, n, _)| json!({ "factory": f, "name": n })).collect::<Vec<_>>(),
@@ -361,26 +373,28 @@ fn without_hash(mut v: Value) -> Value {
     v
 }
 
-/// `listRunnerTokens`: the active shared runner tokens, never the tokens themselves.
-pub async fn list_runner_tokens(state: Arc<AppState>, _req: Request) -> Response {
-    match tx(&state, |tx, _| shared_tokens(tx, false)).await {
+/// `listRunnerTokens`: the active shared runner tokens, and with `?kind=all` each endpoint's own
+/// token too, never the tokens themselves.
+pub async fn list_runner_tokens(state: Arc<AppState>, req: Request) -> Response {
+    let all = crate::api_runs::query(&req, "kind").is_some_and(|k| k == "all");
+    match tx(&state, move |tx, _| runner_tokens(tx, false, all)).await {
         Ok(list) => json_ok(json!({ "tokens": list.into_iter().map(without_hash).collect::<Vec<_>>() })),
         Err(r) => r,
     }
 }
 
-/// `revokeRunnerToken`: revokes a shared runner token by the start of its id.
+/// `revokeRunnerToken`: revokes a shared or per-endpoint runner token by the start of its id.
 pub async fn revoke_runner_token(state: Arc<AppState>, req: Request) -> Response {
     let id = segment(&req, 2);
     let res = tx(&state, move |tx, env| {
-        let list = shared_tokens(tx, false)?;
+        let list = runner_tokens(tx, false, true)?;
         let hits: Vec<&Value> = list
             .iter()
             .filter(|t| id.len() >= 8 && t["hash"].as_str().is_some_and(|h| h.starts_with(&id)))
             .collect();
         let t = match hits.as_slice() {
             [t] => (*t).clone(),
-            [] => return Err(EngineError::NotFound(format!("no active shared runner token `{id}`"))),
+            [] => return Err(EngineError::NotFound(format!("no active runner token `{id}`"))),
             _ => {
                 return Err(EngineError::Conflict(format!(
                     "`{id}` matches more than one token; give more of its id"
@@ -388,7 +402,7 @@ pub async fn revoke_runner_token(state: Arc<AppState>, req: Request) -> Response
             }
         };
         tx.execute(
-            "UPDATE runner_tokens SET revoked_at = ?2 WHERE token_hash = ?1 AND kind = 'shared'",
+            "UPDATE runner_tokens SET revoked_at = ?2 WHERE token_hash = ?1",
             params![t["hash"].as_str().unwrap_or(""), env.now],
         )?;
         let mut t = t;

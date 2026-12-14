@@ -114,6 +114,8 @@ pub enum WriteError {
     Invalid { message: String, report: Report },
     /// 409: the path cannot be written, such as one that goes through a symlink.
     Conflict(String),
+    /// 404: there is no file to delete.
+    NotFound(String),
     /// 500.
     Io(String),
 }
@@ -481,6 +483,103 @@ pub fn put(root: &Path, resource: &str, content: &str, pre: &Preconditions) -> R
         etag: loader::etag(new_text.as_bytes()),
         file: rel,
         created: current.is_none(),
+        report: after,
+    })
+}
+
+/// What a delete removed.
+#[derive(Debug, Clone)]
+pub struct Deleted {
+    pub resource: String,
+    pub file: String,
+    pub report: Report,
+}
+
+/// Removes `rel` under `root` and then each directory above it, up to its kind's folder, that
+/// the removal left empty.
+fn remove_at(root: &Path, rel: &str) -> Result<(), WriteError> {
+    fs::remove_file(root.join(rel)).map_err(io)?;
+    let parts: Vec<&str> = rel.split('/').collect();
+    for depth in (2..parts.len()).rev() {
+        let dir = root.join(parts[..depth].join("/"));
+        if fs::read_dir(&dir).map(|mut d| d.next().is_none()).unwrap_or(false) {
+            let _ = fs::remove_dir(&dir);
+        } else {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Deletes the spec file of `resource` after validating the tree without it. `If-Match` is
+/// required. `factory` and `blueprint` cannot be deleted. The caller holds the server's
+/// factory-write lock.
+pub fn delete(root: &Path, resource: &str, if_match: Option<&str>) -> Result<Deleted, WriteError> {
+    let target = target(resource).map_err(WriteError::BadRequest)?;
+    let rel = match &target {
+        Target::Blueprint => {
+            return Err(WriteError::BadRequest(
+                "the blueprint is part of factory.yaml; edit it instead of deleting it".into(),
+            ));
+        }
+        Target::File(f) if f == "factory.yaml" => {
+            return Err(WriteError::BadRequest(
+                "factory.yaml cannot be deleted; remove the factory instead".into(),
+            ));
+        }
+        Target::File(f) => f.clone(),
+    };
+    let current = read_current(root, &rel)?;
+    let Some(bytes) = current.clone() else {
+        return Err(WriteError::NotFound(format!("{rel} does not exist")));
+    };
+    let Some(m) = if_match else {
+        return Err(WriteError::PreconditionRequired(
+            "send If-Match with the entity tag getFactory listed".into(),
+        ));
+    };
+    if !names(m, &loader::etag(&bytes)) {
+        return Err(WriteError::Precondition {
+            message: format!(
+                "{rel} changed since it was read; its entity tag is now {}",
+                loader::etag(&bytes)
+            ),
+            current: Some((loader::etag(&bytes), String::from_utf8_lossy(&bytes).into_owned())),
+        });
+    }
+    let before = validate::check(root).report;
+    let staged = stage(root)?;
+    remove_at(&staged.dir, &rel)?;
+    let after = validate::check(&staged.dir).report;
+    drop(staged);
+    let added = new_errors(&before, &after);
+    if !added.is_empty() {
+        let first = &added[0];
+        return Err(WriteError::Invalid {
+            message: format!(
+                "deleting {rel} would give the factory {} new error(s), so it was kept; the first is {} in {}: {}",
+                added.len(),
+                first.rule,
+                if first.file.is_empty() {
+                    "the tree"
+                } else {
+                    first.file.as_str()
+                },
+                first.message
+            ),
+            report: after,
+        });
+    }
+    if read_current(root, &rel)? != current {
+        return Err(WriteError::Precondition {
+            message: format!("{rel} changed while the delete was being validated"),
+            current: read_current(root, &rel)?.map(|b| (loader::etag(&b), String::from_utf8_lossy(&b).into_owned())),
+        });
+    }
+    remove_at(root, &rel)?;
+    Ok(Deleted {
+        resource: resource.to_string(),
+        file: rel,
         report: after,
     })
 }

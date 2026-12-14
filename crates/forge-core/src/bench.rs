@@ -505,7 +505,7 @@ pub fn view(conn: &Connection, id: &str, now: i64) -> R<Value> {
     let mut judge = Map::new();
     let sample: Option<(String, Option<String>)> = conn
         .query_row(
-            "SELECT status, error FROM scorer_samples WHERE run_id = ?1 AND scorer = ?2",
+            "SELECT status, error FROM scorer_samples WHERE run_id = ?1 AND scorer = ?2 AND superseded_at IS NULL",
             params![run_id, CORRECTNESS],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )

@@ -403,6 +403,36 @@ const MIGRATION_10: &str = "
     ALTER TABLE runs ADD COLUMN scoring_blocked TEXT;
 ";
 
+/// Migration 11 (phase 11, the fleet console): the audit log of writes made through the API,
+/// links to other forges, and `superseded_at` so `rescoreRun` keeps an earlier decision for
+/// history. Only a decision that is not superseded is unique per run, visit and scorer.
+const MIGRATION_11: &str = "
+    CREATE TABLE audit_events (
+        id            INTEGER PRIMARY KEY,
+        token_id      TEXT NOT NULL,
+        operation_id  TEXT NOT NULL,
+        method        TEXT NOT NULL,
+        path          TEXT NOT NULL,
+        factory_id    TEXT,
+        resource      TEXT,
+        status        INTEGER NOT NULL,
+        created_at    INTEGER NOT NULL
+    );
+    CREATE INDEX audit_events_by_factory ON audit_events (factory_id, created_at);
+    CREATE INDEX audit_events_by_time ON audit_events (created_at);
+    CREATE TABLE forge_links (
+        id          TEXT PRIMARY KEY,
+        label       TEXT NOT NULL,
+        url         TEXT NOT NULL,
+        created_at  INTEGER NOT NULL,
+        updated_at  INTEGER NOT NULL
+    );
+    ALTER TABLE scorer_samples ADD COLUMN superseded_at INTEGER;
+    DROP INDEX scorer_samples_key;
+    CREATE UNIQUE INDEX scorer_samples_key ON scorer_samples (run_id, ifnull(visit_id, 0), scorer)
+        WHERE superseded_at IS NULL;
+";
+
 /// The factory id an existing install's rows move under.
 pub const DEFAULT_FACTORY: &str = "default";
 
@@ -657,6 +687,10 @@ impl Db {
         if current < 10 {
             tx.execute_batch(MIGRATION_10)?;
             tx.execute("INSERT INTO schema_migrations (version) VALUES (10)", [])?;
+        }
+        if current < 11 {
+            tx.execute_batch(MIGRATION_11)?;
+            tx.execute("INSERT INTO schema_migrations (version) VALUES (11)", [])?;
         }
         let broken: Option<String> = tx
             .query_row("SELECT \"table\" FROM pragma_foreign_key_check LIMIT 1", [], |r| {

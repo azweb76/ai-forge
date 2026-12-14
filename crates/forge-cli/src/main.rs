@@ -165,6 +165,9 @@ enum FactoryCommand {
     List {
         #[command(flatten)]
         api: Api,
+        /// Add each factory's health and the reasons for it, as the console's Fleet page shows.
+        #[arg(long)]
+        status: bool,
         #[arg(long)]
         json: bool,
     },
@@ -353,7 +356,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Runner {
             command: RunnerCommand::Tokens { api, json },
         } => {
-            let list = call(&api, |c| async move { c.list_runner_tokens().await }).await?;
+            let list = call(&api, |c| async move { c.list_runner_tokens(None).await }).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&list)?);
             } else {
@@ -469,7 +472,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Run { command } => run_command(command).await,
         Command::Inspect { api, json } => {
             let (api, f) = factory(api).await?;
-            let view = call(&api, |c| async move { c.get_factory(&f, None, None).await }).await?;
+            let view = call(&api, |c| async move { c.get_factory(&f, None, None, None).await }).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&view)?);
             } else {
@@ -505,7 +508,7 @@ async fn run_command(cmd: RunCommand) -> anyhow::Result<ExitCode> {
         }
         RunCommand::List { api, json } => {
             let (api, f) = factory(api).await?;
-            let list = value(&call(&api, |c| async move { c.list_runs(&f).await }).await?);
+            let list = value(&call(&api, |c| async move { c.list_runs(&f, None, None, None, None).await }).await?);
             if json {
                 println!("{}", serde_json::to_string_pretty(&list)?);
             } else {
@@ -557,7 +560,7 @@ async fn factory(fa: FactoryApi) -> anyhow::Result<(Api, String)> {
     if let Some(f) = fa.factory.filter(|f| !f.trim().is_empty()) {
         return Ok((fa.api, f.trim().to_string()));
     }
-    let list = call(&fa.api, |c| async move { c.list_factories().await }).await?;
+    let list = call(&fa.api, |c| async move { c.list_factories(None).await }).await?;
     match list.factories.as_slice() {
         [one] => Ok((fa.api, one.id.clone())),
         [] => bail!("the token sees no factory; add one with `forge factory add` (admin token)"),
@@ -606,7 +609,7 @@ async fn put_factory(
 }
 
 async fn current_source(api: &Api, id: &str) -> anyhow::Result<String> {
-    let list = call(api, |c| async move { c.list_factories().await }).await?;
+    let list = call(api, |c| async move { c.list_factories(None).await }).await?;
     list.factories
         .iter()
         .find(|f| f.id == id)
@@ -623,13 +626,20 @@ async fn factory_command(cmd: FactoryCommand) -> anyhow::Result<ExitCode> {
         }
     };
     match cmd {
-        FactoryCommand::List { api, json } => {
-            let list = call(&api, |c| async move { c.list_factories().await }).await?;
+        FactoryCommand::List { api, status, json } => {
+            let q = status.then_some(types::ListFactoriesStatus::True);
+            let list = call(&api, |c| async move { c.list_factories(q).await }).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&list)?);
             } else {
                 for f in &list.factories {
                     print_factory(f);
+                    if let Some(h) = &f.status {
+                        println!("{:<20} health: {}", "", h.health);
+                        for r in &h.reasons {
+                            println!("{:<20}   {} ({}): {}", "", r.level, r.code, r.message);
+                        }
+                    }
                 }
             }
         }
@@ -965,8 +975,20 @@ fn print_view(v: &types::FactoryView) {
             println!("  {name}  ({})", phase(exec));
         }
     }
+    let built = if v.built_phases.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " (built: {})",
+            v.built_phases
+                .iter()
+                .map(|p| p.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
     println!(
-        "server phase {}; {} error(s), {} warning(s), {} note(s)",
+        "server phase {}{built}; {} error(s), {} warning(s), {} note(s)",
         v.server_phase, v.errors, v.warnings, v.notes
     );
 }

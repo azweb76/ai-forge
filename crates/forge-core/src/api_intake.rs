@@ -122,7 +122,18 @@ fn not_found(m: impl Into<String>) -> Response {
     problem(StatusCode::NOT_FOUND, m, json!({}))
 }
 
-fn refused(op: &str, factory: &str, source: &str, r: Refused) -> Response {
+fn refused(state: &AppState, op: &str, factory: &str, source: &str, r: Refused) -> Response {
+    state.record_refusal(crate::fleet::Refusal {
+        factory: factory.to_string(),
+        source_kind: if op == "ingestWebhook" { "webhook" } else { "provider" },
+        source: source.to_string(),
+        reason: if matches!(r, Refused::Credential(_)) {
+            "credential"
+        } else {
+            "setup"
+        },
+        at: state.now(),
+    });
     let detail = match r {
         Refused::Credential(why) => {
             tracing::info!("{op}: refused a delivery for {factory}/{source}: {why}");
@@ -387,7 +398,7 @@ pub async fn ingest_webhook(state: Arc<AppState>, req: Request) -> Response {
         now: now_seconds(&state),
     };
     if let Err(r) = intake::check_webhook(&doc, secret.as_deref(), &inc) {
-        return refused(OP, &factory, &name, r);
+        return refused(&state, OP, &factory, &name, r);
     }
     let payload = match payload(&bytes) {
         Ok(p) => p,
@@ -460,6 +471,7 @@ pub async fn ingest_provider_event(state: Arc<AppState>, req: Request) -> Respon
         .map(str::to_string);
     let Some(secret_name) = secret_name else {
         return refused(
+            &state,
             OP,
             &factory,
             &provider,
@@ -475,6 +487,7 @@ pub async fn ingest_provider_event(state: Arc<AppState>, req: Request) -> Respon
     let secret = state.secret(&secret_name).filter(|s| !s.is_empty());
     let Some(secret) = secret else {
         return refused(
+            &state,
             OP,
             &factory,
             &provider,
@@ -484,7 +497,7 @@ pub async fn ingest_provider_event(state: Arc<AppState>, req: Request) -> Respon
         );
     };
     if let Err(r) = intake::check_provider(&provider, &secret, &inc) {
-        return refused(OP, &factory, &provider, r);
+        return refused(&state, OP, &factory, &provider, r);
     }
     let payload = match payload(&bytes) {
         Ok(p) => p,
@@ -525,10 +538,11 @@ pub async fn ingest_provider_event(state: Arc<AppState>, req: Request) -> Respon
 
 // ---- the delivery log ----------------------------------------------------------------------
 
-const DELIVERY_COLS: &str = "id, factory_id, source_kind, source, event, delivery_id, duplicate, status, detail, title,
+pub(crate) const DELIVERY_COLS: &str =
+    "id, factory_id, source_kind, source, event, delivery_id, duplicate, status, detail, title,
                              matches, run_ids, received_at";
 
-fn delivery_view(r: &rusqlite::Row, full: bool) -> rusqlite::Result<Value> {
+pub(crate) fn delivery_view(r: &rusqlite::Row, full: bool) -> rusqlite::Result<Value> {
     let mut m = Map::new();
     m.insert("id".into(), json!(r.get::<_, String>(0)?));
     m.insert("factory".into(), json!(r.get::<_, String>(1)?));

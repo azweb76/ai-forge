@@ -696,3 +696,57 @@ async fn the_sweep_scores_what_a_restart_left_unscored() {
     forge_core::api_runs::score_sweep(&f.state).await;
     assert_eq!(f.count("SELECT COUNT(*) FROM scorer_samples"), 1);
 }
+
+#[tokio::test]
+async fn rescoring_a_visit_queues_a_new_judge_and_keeps_the_earlier_decision() {
+    let f = Forge::with(|d| scorer(d, "review", "stages: [implement]\nsamplingRate: 100\n")).await;
+    let id = f.to_audit("The diff adds --dry-run.").await;
+    f.step("stage", "audit", json!({ "outputs": "PASS" })).await;
+    let judge = f.expect("scorer", "implement").await;
+    f.submit(&judge, json!({ "label": "revise" })).await;
+    let run = f.run(&id).await;
+    let seq = visit(&run, "implement")["seq"].clone();
+
+    let (status, d) = post_as(
+        &f.app,
+        TOKEN,
+        &format!("/factories/default/runs/{id}/rescore"),
+        json!({ "visit": seq }),
+    )
+    .await;
+    assert_eq!(status, 201, "{d:#}");
+    assert_matches_schema("ScoreDecisions", &d);
+    assert_eq!(d["decisions"][0]["status"], "queued");
+    // A second rescore while the judge is queued is refused.
+    let (status, _) = post_as(
+        &f.app,
+        TOKEN,
+        &format!("/factories/default/runs/{id}/rescore"),
+        json!({ "visit": seq }),
+    )
+    .await;
+    assert_eq!(status, 409);
+    // The audit's routing session was queued before the new judge.
+    f.step("routing", "audit", json!({ "next": "handoff" })).await;
+    let judge = f.expect("scorer", "implement").await;
+    f.submit(&judge, json!({ "label": "approve" })).await;
+
+    let run = f.run(&id).await;
+    let scores = run["scores"].as_array().unwrap();
+    assert_eq!(scores.len(), 2, "{run:#}");
+    assert!(scores[0]["supersededAt"].is_string(), "{:#}", scores[0]);
+    assert_eq!(scores[0]["label"], "revise");
+    assert!(scores[1].get("supersededAt").is_none());
+    assert_eq!(scores[1]["label"], "approve");
+
+    let (resp, list) = send_json(
+        &f.app,
+        authed("GET", "/factories/default/scores").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200, "{list:#}");
+    assert_matches_schema("ScoreList", &list);
+    assert_eq!(list["scores"].as_array().unwrap().len(), 2);
+    assert_eq!(list["scorers"][0]["judged"], 1, "only the current decision counts");
+    assert_eq!(list["scorers"][0]["passRate"], 1.0);
+}

@@ -351,7 +351,7 @@ async fn a_provider_the_factory_does_not_list_is_not_taken() {
 async fn get_factory_reports_the_new_providers_as_active() {
     let f = Forge::new(&["slack", "linear", "jira"], None).await;
     let view = f.get("/factories/default/tree").await;
-    assert_eq!(view["serverPhase"], 8);
+    assert_eq!(view["serverPhase"], 11);
     for a in view["automations"].as_array().unwrap() {
         assert_eq!(a["execution"]["active"], true, "{a:#}");
     }

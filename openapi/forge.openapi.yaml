@@ -22,7 +22,10 @@ info:
     Every route requires a bearer credential except `GET /openapi.json`, `GET /docs`,
     `ingestWebhook`, and `ingestProviderEvent`, which check the sender's own secret instead. Requests whose `Host` is not the configured host get 421. State-changing
     requests that carry an `Origin` header must come from the configured origin, and those a
-    browser marks `Sec-Fetch-Site: cross-site` or `same-site` get 403. A request body must be
+    browser marks `Sec-Fetch-Site: cross-site` or `same-site` get 403. A console served by
+    another forge may call this one from a browser when its origin is listed in
+    `FORGE_CONSOLE_ORIGINS`: those origins, matched exactly, get CORS headers (never with
+    credentials) and pass the `Origin` check. A request body must be
     sent as `application/json`; any other `Content-Type` gets 415, so a plain HTML form on another
     site cannot reach an operation.
 
@@ -46,6 +49,8 @@ tags:
     description: Webhooks and provider events.
   - name: scoring
     description: Scores and benchmark trials.
+  - name: fleet
+    description: Every factory's health, lists across factories, the audit log, and links to other forges.
 security:
   - operatorToken: []
 paths:
@@ -61,6 +66,14 @@ paths:
       security:
         - operatorToken: []
         - adminToken: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: "`true` adds each factory's health and its reasons (phase 11)."
+          schema:
+            type: string
+            enum: ["true", "false"]
       responses:
         "200":
           description: The factories.
@@ -150,6 +163,14 @@ paths:
         Endpoint tokens are not listed: `putRunnerEndpoint` replaces those. Phase 4b.
       security:
         - adminToken: []
+      parameters:
+        - name: kind
+          in: query
+          required: false
+          description: "`all` also lists each endpoint's own token (phase 11). Default: shared tokens only."
+          schema:
+            type: string
+            enum: [shared, all]
       responses:
         "200":
           description: The tokens.
@@ -197,10 +218,11 @@ paths:
       operationId: revokeRunnerToken
       x-forge-phase: 4
       tags: [runners]
-      summary: Revoke a shared runner token.
+      summary: Revoke a runner token.
       description: |
-        Revokes the shared token at once: its next request gets 401, and the sessions it holds
-        lose their lease when it expires. Give at least the first 8 characters of its id. Phase 4b.
+        Revokes the token at once: its next request gets 401, and the sessions it holds lose
+        their lease when it expires. Give at least the first 8 characters of its id. Phase 4b;
+        from phase 11 it also revokes an endpoint's own token.
       security:
         - adminToken: []
       parameters:
@@ -343,6 +365,15 @@ paths:
         work tree, `git` reports uncommitted changes; Forge never commits.
       parameters:
         - $ref: "#/components/parameters/FactoryId"
+        - name: resolved
+          in: query
+          required: false
+          description: |
+            `true` adds `resolved` to each worker, automation and scorer: each inherited field
+            with its value and the file it came from (phase 11).
+          schema:
+            type: string
+            enum: ["true", "false"]
         - name: source
           in: query
           required: false
@@ -473,15 +504,66 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
         "500": { $ref: "#/components/responses/InternalError" }
+    delete:
+      operationId: deleteFactoryResource
+      x-forge-phase: 11
+      tags: [factory]
+      summary: Delete one spec file.
+      description: |
+        Validates the tree without the file first; a delete that would add an error, such as
+        removing a worker a stage still names, is refused (422) with the diagnostics. `If-Match`
+        with the file's entity tag is required (428 without it, 412 when it is stale). `factory`
+        and `blueprint` cannot be deleted. Directories the delete leaves empty are removed.
+        Phase 11.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+        - $ref: "#/components/parameters/Resource"
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The file was deleted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FactoryResourceDeleted"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "412":
+          description: The file changed since it was read.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "428":
+          description: No If-Match was sent.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "500": { $ref: "#/components/responses/InternalError" }
   /factories/{factory}/runs:
     get:
       operationId: listRuns
       x-forge-phase: 2
       tags: [runs]
       summary: List recent runs.
-      description: The 100 most recent runs of this factory, newest first.
+      description: |
+        This factory's runs, newest first, 100 to a page unless `limit` says otherwise. A gated
+        run carries its open gates. Filters and paging are phase 11.
       parameters:
         - $ref: "#/components/parameters/FactoryId"
+        - $ref: "#/components/parameters/RunStatusFilter"
+        - $ref: "#/components/parameters/Since"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
       responses:
         "200":
           description: Recent runs.
@@ -927,6 +1009,32 @@ paths:
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "500": { $ref: "#/components/responses/InternalError" }
+    delete:
+      operationId: deleteExecutor
+      x-forge-phase: 11
+      tags: [factory]
+      summary: Clear the factory's executor for a harness type.
+      description: Removes the factory's own row, so the forge-wide default applies. Phase 11.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+        - $ref: "#/components/parameters/Harness"
+      responses:
+        "200":
+          description: The row was removed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [factory, harness]
+                properties:
+                  factory:
+                    type: string
+                  harness:
+                    type: string
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /factories/{factory}/runner-endpoints/{name}:
     put:
       operationId: putRunnerEndpoint
@@ -972,6 +1080,53 @@ paths:
         "422": { $ref: "#/components/responses/Unprocessable" }
         "500": { $ref: "#/components/responses/InternalError" }
         "501": { $ref: "#/components/responses/NotImplemented" }
+    get:
+      operationId: getRunnerEndpoint
+      x-forge-phase: 11
+      tags: [runners]
+      summary: Read one runner endpoint.
+      description: |
+        The endpoint, its own token's id and variable (never the token), the shared tokens that
+        include it, and the machines that registered for it. Planned in phase 9 and built in
+        phase 11 without the `kubernetes` block.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+        - $ref: "#/components/parameters/RunnerName"
+      responses:
+        "200":
+          description: The endpoint.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunnerEndpointDetail"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    delete:
+      operationId: deleteRunnerEndpoint
+      x-forge-phase: 11
+      tags: [runners]
+      summary: Remove a runner endpoint.
+      description: |
+        Removes the endpoint. Its own token stops working, shared tokens lose it, and a shared
+        token left with no endpoint is revoked. Refused (409) while a session holds a lease on
+        it. Phase 11.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+        - $ref: "#/components/parameters/RunnerName"
+      responses:
+        "200":
+          description: The removed endpoint.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunnerEndpointDetail"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /factories/{factory}/webhooks/{name}:
     post:
       operationId: ingestWebhook
@@ -1312,6 +1467,447 @@ paths:
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "422": { $ref: "#/components/responses/Unprocessable" }
         "500": { $ref: "#/components/responses/InternalError" }
+  /fleet:
+    get:
+      operationId: getFleet
+      x-forge-phase: 11
+      tags: [fleet]
+      summary: The health of every factory the token sees.
+      description: |
+        One status per factory the token sees, sorted with the ones that need attention first and
+        disabled ones last; the forge strip (machines online, leases, and for the admin token the
+        token counts); and "needs a person", newest first, across the factories. Status is
+        computed when asked and cached for five seconds per factory. Phase 11.
+      security:
+        - operatorToken: []
+        - adminToken: []
+      responses:
+        "200":
+          description: The fleet.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Fleet"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /fleet/runs:
+    get:
+      operationId: listFleetRuns
+      x-forge-phase: 11
+      tags: [fleet]
+      summary: Runs across the token's factories.
+      description: Newest first, paged. A gated run carries its open gates. Phase 11.
+      security:
+        - operatorToken: []
+        - adminToken: []
+      parameters:
+        - $ref: "#/components/parameters/RunStatusFilter"
+        - $ref: "#/components/parameters/FactoryFilter"
+        - $ref: "#/components/parameters/Since"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of runs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunList"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /fleet/deliveries:
+    get:
+      operationId: listFleetDeliveries
+      x-forge-phase: 11
+      tags: [fleet]
+      summary: Deliveries across the token's factories.
+      description: Newest first, paged. Phase 11.
+      security:
+        - operatorToken: []
+        - adminToken: []
+      parameters:
+        - $ref: "#/components/parameters/FactoryFilter"
+        - name: source
+          in: query
+          required: false
+          description: Only deliveries to this webhook or provider.
+          schema:
+            type: string
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/DeliveryStatus"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of deliveries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeliveryList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /fleet/sessions:
+    get:
+      operationId: listFleetSessions
+      x-forge-phase: 11
+      tags: [fleet]
+      summary: The session queue across the token's factories.
+      description: Ready, preparing and running sessions, oldest first. No packet and no secrets. Phase 11.
+      security:
+        - operatorToken: []
+        - adminToken: []
+      parameters:
+        - $ref: "#/components/parameters/SessionStateFilter"
+        - $ref: "#/components/parameters/FactoryFilter"
+      responses:
+        "200":
+          description: Sessions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueueList"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /factories/{factory}/status:
+    get:
+      operationId: getFactoryStatus
+      x-forge-phase: 11
+      tags: [fleet]
+      summary: One factory's health, with seven days of series.
+      description: The fleet row for one factory, its "needs a person" list, and daily series for the last seven days. Phase 11.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+      responses:
+        "200":
+          description: The status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FactoryStatusDetail"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /factories/{factory}/sessions:
+    get:
+      operationId: listSessions
+      x-forge-phase: 11
+      tags: [runners]
+      summary: The factory's session queue.
+      description: Ready, preparing and running sessions with run, stage, endpoint, kind and wait time, oldest first. No packet and no secrets. Phase 11.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+        - $ref: "#/components/parameters/SessionStateFilter"
+      responses:
+        "200":
+          description: Sessions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueueList"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /factories/{factory}/executors:
+    get:
+      operationId: listExecutors
+      x-forge-phase: 11
+      tags: [factory]
+      summary: Each harness in use, its effective argv and where it comes from.
+      description: |
+        Every harness type the factory's workers and scorers resolve to, and every one the factory
+        has a row for: the effective argv, whether it comes from the factory's own row or the
+        forge-wide default, and who set each row. With the admin token, also every forge-wide
+        default. Phase 11.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+      responses:
+        "200":
+          description: The executors.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExecutorList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /factories/{factory}/secrets:
+    get:
+      operationId: listFactorySecrets
+      x-forge-phase: 11
+      tags: [factory]
+      summary: The secret names the factory uses, and whether each is set.
+      description: |
+        Every secret name the factory's files reference, where each is named, whether it is in
+        the root allowlist, and whether `forge serve`'s environment has it. Values are never sent,
+        and only names the factory's own files reference are reported. Phase 11.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+      responses:
+        "200":
+          description: The secrets.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecretList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /factories/{factory}/intake:
+    get:
+      operationId: getFactoryIntake
+      x-forge-phase: 11
+      tags: [intake]
+      summary: Where senders deliver, and each automation's schedule.
+      description: |
+        The URL for each webhook and provider, the scheme the sender signs with, whether its
+        secret is set, and its last delivery; and per automation its triggers, the next fire time
+        of each schedule, its last run, and whether it is enabled. Phase 11.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+      responses:
+        "200":
+          description: The intake.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FactoryIntake"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /factories/{factory}/scores:
+    get:
+      operationId: listScores
+      x-forge-phase: 11
+      tags: [scoring]
+      summary: Scores across the factory's runs.
+      description: Newest first, with each scorer's label counts and pass rate over the current decisions. Phase 11.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+        - name: scorer
+          in: query
+          required: false
+          schema:
+            type: string
+        - $ref: "#/components/parameters/Since"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Scores.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScoreList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /factories/{factory}/runs/{runId}/rescore:
+    post:
+      operationId: rescoreRun
+      x-forge-phase: 11
+      tags: [scoring]
+      summary: Judge a visit or the task again.
+      description: |
+        Marks the current decisions for the visit (or, with no `visit`, the task) superseded and
+        queues every applicable scorer's judge again, with the scorer in the run's snapshot. The
+        earlier decisions and scores stay, marked `supersededAt`. Refused (409) while a judge for
+        that work is still queued. Phase 11.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+        - $ref: "#/components/parameters/RunId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScoreRunRequest"
+      responses:
+        "200":
+          description: Nothing new was queued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScoreDecisions"
+        "201":
+          description: The judges were queued again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScoreDecisions"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /executors/{harness}:
+    put:
+      operationId: putDefaultExecutor
+      x-forge-phase: 11
+      tags: [factories]
+      summary: Set the forge-wide executor for a harness type.
+      description: |
+        Sets the argv every factory without its own row uses for this harness type (or
+        `default`). A row `FORGE_EXECUTORS` set is replaced, and kept on the next restart. Phase 11.
+      security:
+        - adminToken: []
+      parameters:
+        - $ref: "#/components/parameters/Harness"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExecutorRequest"
+      responses:
+        "200":
+          description: The forge-wide row.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExecutorRow"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /forge-links:
+    get:
+      operationId: listForgeLinks
+      x-forge-phase: 11
+      tags: [fleet]
+      summary: The other forges this console watches.
+      description: Links are addresses only; they hold no token. Phase 11.
+      security:
+        - operatorToken: []
+        - adminToken: []
+      responses:
+        "200":
+          description: The links.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ForgeLinkList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /forge-links/{link}:
+    put:
+      operationId: putForgeLink
+      x-forge-phase: 11
+      tags: [fleet]
+      summary: Add or replace a link to another forge.
+      description: |
+        The URL is the other forge's base URL. It must be `https` unless its host is loopback.
+        The other forge must list this console's origin in `FORGE_CONSOLE_ORIGINS`. Phase 11.
+      security:
+        - adminToken: []
+      parameters:
+        - $ref: "#/components/parameters/LinkId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ForgeLinkRequest"
+      responses:
+        "200":
+          description: The link, replaced.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ForgeLink"
+        "201":
+          description: The link, added.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ForgeLink"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+    delete:
+      operationId: deleteForgeLink
+      x-forge-phase: 11
+      tags: [fleet]
+      summary: Remove a link.
+      description: Phase 11.
+      security:
+        - adminToken: []
+      parameters:
+        - $ref: "#/components/parameters/LinkId"
+      responses:
+        "200":
+          description: The removed link.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ForgeLink"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /audit:
+    get:
+      operationId: listAuditEvents
+      x-forge-phase: 11
+      tags: [fleet]
+      summary: Writes made through the API.
+      description: |
+        Newest first, paged: who (the token id, or `service` for the scheduler), which operation,
+        which factory and resource, the status code, and when. Bodies are never stored. The admin
+        token sees every row; an operator token sees the rows of its factories. Runner calls and
+        the scorer client's `scoreRun` are not recorded. Phase 11.
+      security:
+        - operatorToken: []
+        - adminToken: []
+      parameters:
+        - $ref: "#/components/parameters/FactoryFilter"
+        - $ref: "#/components/parameters/Since"
+        - name: cursor
+          in: query
+          required: false
+          description: The `nextCursor` of the previous page.
+          schema:
+            type: string
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Events.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditList"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
 components:
   securitySchemes:
     operatorToken:
@@ -1335,6 +1931,74 @@ components:
       scheme: bearer
       description: Held by the scheduler and scorer clients inside `forge serve`.
   parameters:
+    FactoryFilter:
+      name: factory
+      in: query
+      required: false
+      description: Only this factory. A factory the token does not see answers 404.
+      schema:
+        type: string
+    RunStatusFilter:
+      name: status
+      in: query
+      required: false
+      description: Only runs in these statuses, comma-separated, such as `gated` or `failed,cancelled`.
+      schema:
+        type: string
+    SessionStateFilter:
+      name: state
+      in: query
+      required: false
+      description: Only sessions in these states, comma-separated, from `ready`, `preparing` and `running`. Default all three.
+      schema:
+        type: string
+    Since:
+      name: since
+      in: query
+      required: false
+      description: Only items at or after this time (RFC 3339).
+      schema:
+        type: string
+        format: date-time
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: The `nextCursor` of the previous page.
+      schema:
+        type: string
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: The most items to return. Default 100, at most 500.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
+    Harness:
+      name: harness
+      in: path
+      required: true
+      description: A harness type, such as `claude-code`, or `default`.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+    RunnerName:
+      name: name
+      in: path
+      required: true
+      description: The runner name, which is the runner file's name without `.yaml`.
+      schema:
+        type: string
+    LinkId:
+      name: link
+      in: path
+      required: true
+      description: The link's id, a slug of 1 to 40 lower-case letters, digits and `-`.
+      schema:
+        type: string
     FactoryId:
       name: factory
       in: path
@@ -1578,6 +2242,11 @@ components:
         - scorers
         - benchmarks
       properties:
+        builtPhases:
+          type: array
+          description: The phases this server implements. Phases 9 and 10 are planned but not built.
+          items:
+            type: integer
         valid:
           type: boolean
         errors:
@@ -1704,6 +2373,11 @@ components:
       type: object
       required: [id, resource, file, etag, execution, role, frontmatter, body]
       properties:
+        resolved:
+          type: object
+          description: With `getFactory?resolved=true`, each inherited field with its value and source.
+          additionalProperties:
+            $ref: "#/components/schemas/ResolvedField"
         id:
           type: string
         resource:
@@ -1834,6 +2508,11 @@ components:
       type: object
       required: [id, resource, file, etag, execution, frontmatter, body]
       properties:
+        resolved:
+          type: object
+          description: With `getFactory?resolved=true`, each inherited field with its value and source.
+          additionalProperties:
+            $ref: "#/components/schemas/ResolvedField"
         id:
           type: string
         resource:
@@ -1874,6 +2553,11 @@ components:
       type: object
       required: [slug, resource, file, etag, execution, frontmatter, body]
       properties:
+        resolved:
+          type: object
+          description: With `getFactory?resolved=true`, each inherited field with its value and source.
+          additionalProperties:
+            $ref: "#/components/schemas/ResolvedField"
         slug:
           type: string
         name:
@@ -2063,6 +2747,22 @@ components:
           description: |
             Why the scorers of a run started before its snapshot kept them cannot be read now,
             such as the factory no longer validating. Cleared once scoring goes ahead.
+        openGates:
+          type: array
+          description: The gates a gated run waits on. In run lists only.
+          items:
+            type: object
+            required: [gate, stage, prompt, openedAt]
+            properties:
+              gate:
+                type: string
+              stage:
+                type: string
+              prompt:
+                type: string
+              openedAt:
+                type: string
+                format: date-time
     RunTrial:
       type: object
       required: [id, suite, task, configuration]
@@ -2420,6 +3120,8 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/DeliverySummary"
+        nextCursor:
+          type: string
     RunList:
       type: object
       required: [runs]
@@ -2428,6 +3130,9 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/RunSummary"
+        nextCursor:
+          type: string
+          description: Pass as `cursor` for the next page; absent on the last page.
     Snapshot:
       type: object
       required: [hash, root]
@@ -2541,6 +3246,10 @@ components:
       type: object
       required: [scorer, label, score, passingScore, passed, createdAt]
       properties:
+        supersededAt:
+          type: string
+          format: date-time
+          description: When `rescoreRun` replaced this decision (phase 11).
         visit:
           type: integer
           format: int64
@@ -2567,6 +3276,10 @@ components:
       type: object
       required: [scorer, target, samplingRate, sampled, status]
       properties:
+        supersededAt:
+          type: string
+          format: date-time
+          description: When `rescoreRun` replaced this decision (phase 11).
         scorer:
           type: string
         target:
@@ -3766,6 +4479,8 @@ components:
         removedAt:
           type: string
           format: date-time
+        status:
+          $ref: "#/components/schemas/FactoryHealth"
     FactoryList:
       type: object
       required: [factories, admin]
@@ -3802,6 +4517,9 @@ components:
         id:
           type: string
           description: The first 12 hex digits of the token's hash.
+        kind:
+          type: string
+          enum: [shared, endpoint]
         provider:
           type: string
         tokenEnv:
@@ -3910,3 +4628,713 @@ components:
         tokenEnv:
           type: string
           description: The variable the CLI reads it from (`FORGE_TOKEN`).
+    Health:
+      type: string
+      enum: [healthy, attention, broken, disabled]
+      description: |
+        `broken`: the tree does not validate, a stage's runner has no endpoint, or a secret the
+        factory's files name is not set. `attention`: a gate or a ready session has waited past
+        its threshold, a run failed recently, scoring is blocked, or the tree is dirty.
+    HealthReason:
+      type: object
+      required: [level, code, message]
+      properties:
+        level:
+          type: string
+          enum: [broken, attention]
+        code:
+          type: string
+          description: |
+            `invalid`, `unreadable`, `no-endpoint`, `secret-unset`, `gate-waiting`,
+            `session-waiting`, `run-failed`, `scoring-stalled` or `dirty`.
+        message:
+          type: string
+    FactoryHealth:
+      type: object
+      required: [health, reasons]
+      properties:
+        health:
+          $ref: "#/components/schemas/Health"
+        reasons:
+          type: array
+          items:
+            $ref: "#/components/schemas/HealthReason"
+    StatusThresholds:
+      type: object
+      required: [gateMinutes, readyMinutes, failureHours]
+      description: From `x-forge.status` in `factory.yaml`, with defaults 60, 10 and 24.
+      properties:
+        gateMinutes:
+          type: integer
+        readyMinutes:
+          type: integer
+        failureHours:
+          type: integer
+    FactoryStatus:
+      type: object
+      required: [factory, displayName, enabled, health, reasons, runs, gates, queue, runners, intake, scores, definition, thresholds, computedAt]
+      properties:
+        factory:
+          type: string
+        displayName:
+          type: string
+        enabled:
+          type: boolean
+        health:
+          $ref: "#/components/schemas/Health"
+        reasons:
+          type: array
+          items:
+            $ref: "#/components/schemas/HealthReason"
+        runs:
+          type: object
+          required: [running, gated, failed24h, done24h]
+          properties:
+            running:
+              type: integer
+            gated:
+              type: integer
+            failed24h:
+              type: integer
+            done24h:
+              type: integer
+        gates:
+          type: object
+          required: [open]
+          properties:
+            open:
+              type: integer
+            oldestOpenedAt:
+              type: string
+              format: date-time
+        queue:
+          type: object
+          required: [ready]
+          properties:
+            ready:
+              type: integer
+              description: Sessions ready and not claimed.
+            oldestReadyAt:
+              type: string
+              format: date-time
+        runners:
+          type: object
+          required: [machinesOnline, endpoints, unserved]
+          properties:
+            machinesOnline:
+              type: integer
+            endpoints:
+              type: integer
+            unserved:
+              type: array
+              description: Endpoints no online machine serves.
+              items:
+                type: string
+        intake:
+          type: object
+          required: [deliveries24h, failed24h, refused24h]
+          properties:
+            deliveries24h:
+              type: integer
+            failed24h:
+              type: integer
+            refused24h:
+              type: integer
+              description: Deliveries refused before they were stored, such as for a bad signature, since the server started.
+        scores:
+          type: object
+          required: [judged7d, passed7d, blockedRuns]
+          properties:
+            judged7d:
+              type: integer
+            passed7d:
+              type: integer
+            passRate:
+              type: number
+            blockedRuns:
+              type: integer
+        definition:
+          type: object
+          required: [valid]
+          properties:
+            valid:
+              type: boolean
+            errors:
+              type: integer
+            warnings:
+              type: integer
+            firstError:
+              $ref: "#/components/schemas/Diagnostic"
+            git:
+              $ref: "#/components/schemas/GitStatus"
+        lastRun:
+          type: object
+          required: [id, status, createdAt]
+          properties:
+            id:
+              type: string
+            status:
+              $ref: "#/components/schemas/RunStatus"
+            createdAt:
+              type: string
+              format: date-time
+        thresholds:
+          $ref: "#/components/schemas/StatusThresholds"
+        computedAt:
+          type: string
+          format: date-time
+    NeedItem:
+      type: object
+      required: [kind, factory, at, title]
+      description: Something that needs a person, with what to open to resolve it.
+      properties:
+        kind:
+          type: string
+          enum: [gate, failed-run, invalid, refused-delivery, unserved-endpoint]
+        factory:
+          type: string
+        at:
+          type: string
+          format: date-time
+        title:
+          type: string
+        run:
+          type: string
+        gate:
+          type: string
+        stage:
+          type: string
+        endpoint:
+          type: string
+        source:
+          type: string
+        sourceKind:
+          type: string
+    ForgeInfo:
+      type: object
+      required: [name, api, version, serverPhase, builtPhases]
+      properties:
+        name:
+          type: string
+          description: "`FORGE_NAME`, or the host of `FORGE_API`."
+        api:
+          type: string
+        version:
+          type: string
+        serverPhase:
+          type: integer
+        builtPhases:
+          type: array
+          items:
+            type: integer
+    Fleet:
+      type: object
+      required: [forge, admin, strip, factories, needs]
+      properties:
+        forge:
+          $ref: "#/components/schemas/ForgeInfo"
+        admin:
+          type: boolean
+        strip:
+          type: object
+          required: [factories, machinesOnline, leases]
+          properties:
+            factories:
+              type: integer
+            machinesOnline:
+              type: integer
+            leases:
+              type: integer
+            operatorTokens:
+              type: integer
+              description: Admin only.
+            sharedRunnerTokens:
+              type: integer
+              description: Admin only.
+        factories:
+          type: array
+          items:
+            $ref: "#/components/schemas/FactoryStatus"
+        needs:
+          type: array
+          items:
+            $ref: "#/components/schemas/NeedItem"
+    StatusDay:
+      type: object
+      required: [day, runs, failed, deliveries, judged, passed]
+      properties:
+        day:
+          type: string
+          format: date
+        runs:
+          type: integer
+        failed:
+          type: integer
+        deliveries:
+          type: integer
+        judged:
+          type: integer
+        passed:
+          type: integer
+        longestWaitSeconds:
+          type: integer
+    FactoryStatusDetail:
+      allOf:
+        - $ref: "#/components/schemas/FactoryStatus"
+        - type: object
+          required: [series, needs, forge]
+          properties:
+            series:
+              type: array
+              items:
+                $ref: "#/components/schemas/StatusDay"
+            needs:
+              type: array
+              items:
+                $ref: "#/components/schemas/NeedItem"
+            forge:
+              $ref: "#/components/schemas/ForgeInfo"
+    QueuedSession:
+      type: object
+      required: [id, run, factory, kind, endpoint, status, attempt, createdAt, waitSeconds]
+      properties:
+        id:
+          type: string
+        run:
+          type: string
+        factory:
+          type: string
+        kind:
+          type: string
+          enum: [stage, routing, scorer]
+        endpoint:
+          type: string
+          description: The runner endpoint the session needs.
+        status:
+          type: string
+          enum: [ready, preparing, running]
+        attempt:
+          type: integer
+        stage:
+          type: string
+        worker:
+          type: string
+        machine:
+          type: string
+        error:
+          type: string
+          description: Why the last machine that looked could not take it.
+        createdAt:
+          type: string
+          format: date-time
+        claimedAt:
+          type: string
+          format: date-time
+        waitSeconds:
+          type: integer
+          description: How long it waited, or has waited so far, to be claimed.
+    QueueList:
+      type: object
+      required: [sessions]
+      properties:
+        sessions:
+          type: array
+          items:
+            $ref: "#/components/schemas/QueuedSession"
+    FactoryResourceDeleted:
+      type: object
+      required: [resource, file, report]
+      properties:
+        resource:
+          type: string
+        file:
+          type: string
+        report:
+          $ref: "#/components/schemas/ValidationReport"
+    ExecutorRow:
+      type: object
+      required: [argv, updatedBy, updatedAt, fromEnvironment]
+      properties:
+        harness:
+          type: string
+        argv:
+          type: array
+          items:
+            type: string
+        updatedBy:
+          type: string
+        updatedAt:
+          type: string
+          format: date-time
+        fromEnvironment:
+          type: boolean
+          description: Set by `FORGE_EXECUTORS`, which a restart can set again.
+    ExecutorUse:
+      type: object
+      required: [harness, usedBy, source]
+      properties:
+        harness:
+          type: string
+        usedBy:
+          type: array
+          items:
+            type: string
+          description: Such as `worker implementer` or `scorer quality`.
+        source:
+          type: string
+          enum: [factory, default, none]
+          description: Where the effective argv comes from; `none` means sessions for it fail.
+        argv:
+          type: array
+          items:
+            type: string
+        factoryRow:
+          $ref: "#/components/schemas/ExecutorRow"
+        defaultRow:
+          $ref: "#/components/schemas/ExecutorRow"
+    ExecutorList:
+      type: object
+      required: [executors]
+      properties:
+        executors:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExecutorUse"
+        defaults:
+          type: array
+          description: Every forge-wide row. Admin only.
+          items:
+            $ref: "#/components/schemas/ExecutorRow"
+    SecretPlace:
+      type: object
+      required: [file, pointer, kind]
+      properties:
+        file:
+          type: string
+        pointer:
+          type: string
+        kind:
+          type: string
+          enum: [allowlist, secrets, harness, mcp, runSecrets, registry, webhook, provider]
+    SecretStatus:
+      type: object
+      required: [name, allowlisted, set, places, problems]
+      properties:
+        name:
+          type: string
+        allowlisted:
+          type: boolean
+        set:
+          type: boolean
+          description: Whether `forge serve`'s environment has a value. The value is never sent.
+        places:
+          type: array
+          items:
+            $ref: "#/components/schemas/SecretPlace"
+        problems:
+          type: array
+          items:
+            type: string
+    SecretList:
+      type: object
+      required: [secrets]
+      properties:
+        secrets:
+          type: array
+          items:
+            $ref: "#/components/schemas/SecretStatus"
+    LastDelivery:
+      type: object
+      required: [id, status, receivedAt]
+      properties:
+        id:
+          type: string
+        status:
+          $ref: "#/components/schemas/DeliveryStatus"
+        receivedAt:
+          type: string
+          format: date-time
+    IntakeWebhook:
+      type: object
+      required: [name, url, authMode, secretName, secretSet]
+      properties:
+        name:
+          type: string
+        url:
+          type: string
+        authMode:
+          type: string
+        signatureScheme:
+          type: string
+        deliveryIdHeader:
+          type: string
+        secretName:
+          type: string
+        secretSet:
+          type: boolean
+        lastDelivery:
+          $ref: "#/components/schemas/LastDelivery"
+    IntakeProvider:
+      type: object
+      required: [provider, url, scheme, secretName, secretSet]
+      properties:
+        provider:
+          type: string
+        url:
+          type: string
+        scheme:
+          type: string
+          description: The header the sender signs with.
+        secretName:
+          type: string
+          description: "`x-forge.providers.<provider>.secretName`, empty when unset."
+        secretSet:
+          type: boolean
+        lastDelivery:
+          $ref: "#/components/schemas/LastDelivery"
+    IntakeTrigger:
+      type: object
+      required: [provider, event]
+      properties:
+        provider:
+          type: string
+        event:
+          type: string
+        schedule:
+          type: string
+        cron:
+          type: string
+        nextFireAt:
+          type: string
+          format: date-time
+          description: In UTC. Absent for a disabled automation.
+        webhook:
+          type: string
+    IntakeAutomation:
+      type: object
+      required: [name, file, etag, enabled, triggers]
+      properties:
+        name:
+          type: string
+        displayName:
+          type: string
+        file:
+          type: string
+        etag:
+          type: string
+        enabled:
+          type: boolean
+        worker:
+          type: string
+        stage:
+          type: string
+        triggers:
+          type: array
+          items:
+            $ref: "#/components/schemas/IntakeTrigger"
+        lastRun:
+          type: object
+          required: [id, status, createdAt]
+          properties:
+            id:
+              type: string
+            status:
+              $ref: "#/components/schemas/RunStatus"
+            createdAt:
+              type: string
+              format: date-time
+    FactoryIntake:
+      type: object
+      required: [webhooks, providers, automations]
+      properties:
+        webhooks:
+          type: array
+          items:
+            $ref: "#/components/schemas/IntakeWebhook"
+        providers:
+          type: array
+          items:
+            $ref: "#/components/schemas/IntakeProvider"
+        automations:
+          type: array
+          items:
+            $ref: "#/components/schemas/IntakeAutomation"
+    RunnerEndpointDetail:
+      type: object
+      required: [factory, name, provider, shared, createdAt, tokenEnv, hasToken, sharedTokens, machines]
+      properties:
+        factory:
+          type: string
+        name:
+          type: string
+        provider:
+          type: string
+        shared:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        tokenEnv:
+          type: string
+        hasToken:
+          type: boolean
+        tokenId:
+          type: string
+        tokenIssuedAt:
+          type: string
+          format: date-time
+        sharedTokens:
+          type: integer
+        machines:
+          type: array
+          items:
+            type: object
+            required: [id, machine, provider, capabilities, lastSeenAt, online, leases]
+            properties:
+              id:
+                type: string
+              machine:
+                type: string
+              provider:
+                type: string
+              capabilities:
+                $ref: "#/components/schemas/RunnerCapabilities"
+              lastSeenAt:
+                type: string
+                format: date-time
+              online:
+                type: boolean
+              leases:
+                type: integer
+    ScoreRecord:
+      type: object
+      required: [run, scorer, label, score, passingScore, passed, createdAt]
+      properties:
+        run:
+          type: string
+        visit:
+          type: integer
+        stage:
+          type: string
+        scorer:
+          type: string
+        label:
+          type: string
+        score:
+          type: number
+        passingScore:
+          type: number
+        passed:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        supersededAt:
+          type: string
+          format: date-time
+    ScorerSummary:
+      type: object
+      required: [scorer, judged, passed, passRate, labels]
+      properties:
+        scorer:
+          type: string
+        judged:
+          type: integer
+        passed:
+          type: integer
+        passRate:
+          type: number
+        labels:
+          type: object
+          additionalProperties:
+            type: integer
+    ScoreList:
+      type: object
+      required: [scores, scorers]
+      properties:
+        scores:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScoreRecord"
+        scorers:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScorerSummary"
+    ForgeLinkRequest:
+      type: object
+      additionalProperties: false
+      required: [label, url]
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 80
+        url:
+          type: string
+          description: The other forge's base URL, `https://host[:port]`, or `http` on loopback.
+    ForgeLink:
+      type: object
+      required: [id, label, url, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        label:
+          type: string
+        url:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    ForgeLinkList:
+      type: object
+      required: [links]
+      properties:
+        links:
+          type: array
+          items:
+            $ref: "#/components/schemas/ForgeLink"
+    AuditEvent:
+      type: object
+      required: [id, tokenId, operationId, method, path, status, createdAt]
+      properties:
+        id:
+          type: integer
+        tokenId:
+          type: string
+          description: The first 12 hex digits of the token's hash, or `service`.
+        operationId:
+          type: string
+        method:
+          type: string
+        path:
+          type: string
+        factory:
+          type: string
+        resource:
+          type: string
+        status:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+    AuditList:
+      type: object
+      required: [events]
+      properties:
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditEvent"
+        nextCursor:
+          type: string
+    ResolvedField:
+      type: object
+      required: [value, from]
+      properties:
+        value: {}
+        from:
+          type: string
+          description: The file the value comes from, and the key inside it when it is inherited, such as `factory.yaml workerDefaults`.

@@ -89,9 +89,10 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Revoke a shared runner token.
-         * @description Revokes the shared token at once: its next request gets 401, and the sessions it holds
-         *     lose their lease when it expires. Give at least the first 8 characters of its id. Phase 4b.
+         * Revoke a runner token.
+         * @description Revokes the token at once: its next request gets 401, and the sessions it holds lose
+         *     their lease when it expires. Give at least the first 8 characters of its id. Phase 4b;
+         *     from phase 11 it also revokes an endpoint's own token.
          */
         delete: operations["revokeRunnerToken"];
         options?: never;
@@ -215,7 +216,15 @@ export interface paths {
          */
         put: operations["putFactoryResource"];
         post?: never;
-        delete?: never;
+        /**
+         * Delete one spec file.
+         * @description Validates the tree without the file first; a delete that would add an error, such as
+         *     removing a worker a stage still names, is refused (422) with the diagnostics. `If-Match`
+         *     with the file's entity tag is required (428 without it, 412 when it is stale). `factory`
+         *     and `blueprint` cannot be deleted. Directories the delete leaves empty are removed.
+         *     Phase 11.
+         */
+        delete: operations["deleteFactoryResource"];
         options?: never;
         head?: never;
         patch?: never;
@@ -230,7 +239,8 @@ export interface paths {
         };
         /**
          * List recent runs.
-         * @description The 100 most recent runs of this factory, newest first.
+         * @description This factory's runs, newest first, 100 to a page unless `limit` says otherwise. A gated
+         *     run carries its open gates. Filters and paging are phase 11.
          */
         get: operations["listRuns"];
         put?: never;
@@ -496,7 +506,11 @@ export interface paths {
          */
         put: operations["putExecutor"];
         post?: never;
-        delete?: never;
+        /**
+         * Clear the factory's executor for a harness type.
+         * @description Removes the factory's own row, so the forge-wide default applies. Phase 11.
+         */
+        delete: operations["deleteExecutor"];
         options?: never;
         head?: never;
         patch?: never;
@@ -509,7 +523,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Read one runner endpoint.
+         * @description The endpoint, its own token's id and variable (never the token), the shared tokens that
+         *     include it, and the machines that registered for it. Planned in phase 9 and built in
+         *     phase 11 without the `kubernetes` block.
+         */
+        get: operations["getRunnerEndpoint"];
         /**
          * Configure a runner endpoint, and issue its token when asked or when it has none.
          * @description Binds the runner name to a provider. A new endpoint, one whose token was revoked, or a
@@ -521,7 +541,13 @@ export interface paths {
          */
         put: operations["putRunnerEndpoint"];
         post?: never;
-        delete?: never;
+        /**
+         * Remove a runner endpoint.
+         * @description Removes the endpoint. Its own token stops working, shared tokens lose it, and a shared
+         *     token left with no endpoint is revoked. Refused (409) while a session holds a lease on
+         *     it. Phase 11.
+         */
+        delete: operations["deleteRunnerEndpoint"];
         options?: never;
         head?: never;
         patch?: never;
@@ -748,6 +774,328 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/fleet": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The health of every factory the token sees.
+         * @description One status per factory the token sees, sorted with the ones that need attention first and
+         *     disabled ones last; the forge strip (machines online, leases, and for the admin token the
+         *     token counts); and "needs a person", newest first, across the factories. Status is
+         *     computed when asked and cached for five seconds per factory. Phase 11.
+         */
+        get: operations["getFleet"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/fleet/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Runs across the token's factories.
+         * @description Newest first, paged. A gated run carries its open gates. Phase 11.
+         */
+        get: operations["listFleetRuns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/fleet/deliveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Deliveries across the token's factories.
+         * @description Newest first, paged. Phase 11.
+         */
+        get: operations["listFleetDeliveries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/fleet/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The session queue across the token's factories.
+         * @description Ready, preparing and running sessions, oldest first. No packet and no secrets. Phase 11.
+         */
+        get: operations["listFleetSessions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/factories/{factory}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One factory's health, with seven days of series.
+         * @description The fleet row for one factory, its "needs a person" list, and daily series for the last seven days. Phase 11.
+         */
+        get: operations["getFactoryStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/factories/{factory}/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The factory's session queue.
+         * @description Ready, preparing and running sessions with run, stage, endpoint, kind and wait time, oldest first. No packet and no secrets. Phase 11.
+         */
+        get: operations["listSessions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/factories/{factory}/executors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Each harness in use, its effective argv and where it comes from.
+         * @description Every harness type the factory's workers and scorers resolve to, and every one the factory
+         *     has a row for: the effective argv, whether it comes from the factory's own row or the
+         *     forge-wide default, and who set each row. With the admin token, also every forge-wide
+         *     default. Phase 11.
+         */
+        get: operations["listExecutors"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/factories/{factory}/secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The secret names the factory uses, and whether each is set.
+         * @description Every secret name the factory's files reference, where each is named, whether it is in
+         *     the root allowlist, and whether `forge serve`'s environment has it. Values are never sent,
+         *     and only names the factory's own files reference are reported. Phase 11.
+         */
+        get: operations["listFactorySecrets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/factories/{factory}/intake": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Where senders deliver, and each automation's schedule.
+         * @description The URL for each webhook and provider, the scheme the sender signs with, whether its
+         *     secret is set, and its last delivery; and per automation its triggers, the next fire time
+         *     of each schedule, its last run, and whether it is enabled. Phase 11.
+         */
+        get: operations["getFactoryIntake"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/factories/{factory}/scores": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Scores across the factory's runs.
+         * @description Newest first, with each scorer's label counts and pass rate over the current decisions. Phase 11.
+         */
+        get: operations["listScores"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/factories/{factory}/runs/{runId}/rescore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Judge a visit or the task again.
+         * @description Marks the current decisions for the visit (or, with no `visit`, the task) superseded and
+         *     queues every applicable scorer's judge again, with the scorer in the run's snapshot. The
+         *     earlier decisions and scores stay, marked `supersededAt`. Refused (409) while a judge for
+         *     that work is still queued. Phase 11.
+         */
+        post: operations["rescoreRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/executors/{harness}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the forge-wide executor for a harness type.
+         * @description Sets the argv every factory without its own row uses for this harness type (or
+         *     `default`). A row `FORGE_EXECUTORS` set is replaced, and kept on the next restart. Phase 11.
+         */
+        put: operations["putDefaultExecutor"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/forge-links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The other forges this console watches.
+         * @description Links are addresses only; they hold no token. Phase 11.
+         */
+        get: operations["listForgeLinks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/forge-links/{link}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Add or replace a link to another forge.
+         * @description The URL is the other forge's base URL. It must be `https` unless its host is loopback.
+         *     The other forge must list this console's origin in `FORGE_CONSOLE_ORIGINS`. Phase 11.
+         */
+        put: operations["putForgeLink"];
+        post?: never;
+        /**
+         * Remove a link.
+         * @description Phase 11.
+         */
+        delete: operations["deleteForgeLink"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Writes made through the API.
+         * @description Newest first, paged: who (the token id, or `service` for the scheduler), which operation,
+         *     which factory and resource, the status code, and when. Bodies are never stored. The admin
+         *     token sees every row; an operator token sees the rows of its factories. Runner calls and
+         *     the scorer client's `scoreRun` are not recorded. Phase 11.
+         */
+        get: operations["listAuditEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -834,6 +1182,8 @@ export interface components {
             source?: string;
         };
         FactoryView: {
+            /** @description The phases this server implements. Phases 9 and 10 are planned but not built. */
+            builtPhases?: number[];
             valid: boolean;
             /** Format: int64 */
             errors: number;
@@ -896,6 +1246,10 @@ export interface components {
             worker: string;
         };
         WorkerView: {
+            /** @description With `getFactory?resolved=true`, each inherited field with its value and source. */
+            resolved?: {
+                [key: string]: components["schemas"]["ResolvedField"];
+            };
             id: string;
             resource: string;
             file: string;
@@ -971,6 +1325,10 @@ export interface components {
             source?: string;
         };
         AutomationView: {
+            /** @description With `getFactory?resolved=true`, each inherited field with its value and source. */
+            resolved?: {
+                [key: string]: components["schemas"]["ResolvedField"];
+            };
             id: string;
             resource: string;
             file: string;
@@ -992,6 +1350,10 @@ export interface components {
             source?: string;
         };
         ScorerView: {
+            /** @description With `getFactory?resolved=true`, each inherited field with its value and source. */
+            resolved?: {
+                [key: string]: components["schemas"]["ResolvedField"];
+            };
             slug: string;
             name?: string;
             resource: string;
@@ -1106,6 +1468,14 @@ export interface components {
              *     such as the factory no longer validating. Cleared once scoring goes ahead.
              */
             scoringBlocked?: string;
+            /** @description The gates a gated run waits on. In run lists only. */
+            openGates?: {
+                gate: string;
+                stage: string;
+                prompt: string;
+                /** Format: date-time */
+                openedAt: string;
+            }[];
         };
         /** @description The benchmark trial that started the run. */
         RunTrial: {
@@ -1312,9 +1682,12 @@ export interface components {
         };
         DeliveryList: {
             deliveries: components["schemas"]["DeliverySummary"][];
+            nextCursor?: string;
         };
         RunList: {
             runs: components["schemas"]["RunSummary"][];
+            /** @description Pass as `cursor` for the next page; absent on the last page. */
+            nextCursor?: string;
         };
         Snapshot: {
             /** @description SHA-256 of the snapshot the run reads. */
@@ -1391,6 +1764,11 @@ export interface components {
         };
         ScoreView: {
             /**
+             * Format: date-time
+             * @description When `rescoreRun` replaced this decision (phase 11).
+             */
+            supersededAt?: string;
+            /**
              * Format: int64
              * @description The scored visit. Absent for a task scorer's score.
              */
@@ -1408,6 +1786,11 @@ export interface components {
             createdAt: string;
         };
         ScoreDecision: {
+            /**
+             * Format: date-time
+             * @description When `rescoreRun` replaced this decision (phase 11).
+             */
+            supersededAt?: string;
             scorer: string;
             /** @enum {string} */
             target: "stage" | "worker" | "task";
@@ -2098,6 +2481,7 @@ export interface components {
             updatedAt: string;
             /** Format: date-time */
             removedAt?: string;
+            status?: components["schemas"]["FactoryHealth"];
         };
         FactoryList: {
             factories: components["schemas"]["FactoryRecord"][];
@@ -2113,6 +2497,8 @@ export interface components {
         RunnerTokenView: {
             /** @description The first 12 hex digits of the token's hash. */
             id: string;
+            /** @enum {string} */
+            kind?: "shared" | "endpoint";
             provider: string;
             tokenEnv: string;
             endpoints: components["schemas"]["EndpointRef"][];
@@ -2168,6 +2554,368 @@ export interface components {
             token: string;
             /** @description The variable the CLI reads it from (`FORGE_TOKEN`). */
             tokenEnv: string;
+        };
+        /**
+         * @description `broken`: the tree does not validate, a stage's runner has no endpoint, or a secret the
+         *     factory's files name is not set. `attention`: a gate or a ready session has waited past
+         *     its threshold, a run failed recently, scoring is blocked, or the tree is dirty.
+         * @enum {string}
+         */
+        Health: "healthy" | "attention" | "broken" | "disabled";
+        HealthReason: {
+            /** @enum {string} */
+            level: "broken" | "attention";
+            /**
+             * @description `invalid`, `unreadable`, `no-endpoint`, `secret-unset`, `gate-waiting`,
+             *     `session-waiting`, `run-failed`, `scoring-stalled` or `dirty`.
+             */
+            code: string;
+            message: string;
+        };
+        FactoryHealth: {
+            health: components["schemas"]["Health"];
+            reasons: components["schemas"]["HealthReason"][];
+        };
+        /** @description From `x-forge.status` in `factory.yaml`, with defaults 60, 10 and 24. */
+        StatusThresholds: {
+            gateMinutes: number;
+            readyMinutes: number;
+            failureHours: number;
+        };
+        FactoryStatus: {
+            factory: string;
+            displayName: string;
+            enabled: boolean;
+            health: components["schemas"]["Health"];
+            reasons: components["schemas"]["HealthReason"][];
+            runs: {
+                running: number;
+                gated: number;
+                failed24h: number;
+                done24h: number;
+            };
+            gates: {
+                open: number;
+                /** Format: date-time */
+                oldestOpenedAt?: string;
+            };
+            queue: {
+                /** @description Sessions ready and not claimed. */
+                ready: number;
+                /** Format: date-time */
+                oldestReadyAt?: string;
+            };
+            runners: {
+                machinesOnline: number;
+                endpoints: number;
+                /** @description Endpoints no online machine serves. */
+                unserved: string[];
+            };
+            intake: {
+                deliveries24h: number;
+                failed24h: number;
+                /** @description Deliveries refused before they were stored, such as for a bad signature, since the server started. */
+                refused24h: number;
+            };
+            scores: {
+                judged7d: number;
+                passed7d: number;
+                passRate?: number;
+                blockedRuns: number;
+            };
+            definition: {
+                valid: boolean;
+                errors?: number;
+                warnings?: number;
+                firstError?: components["schemas"]["Diagnostic"];
+                git?: components["schemas"]["GitStatus"];
+            };
+            lastRun?: {
+                id: string;
+                status: components["schemas"]["RunStatus"];
+                /** Format: date-time */
+                createdAt: string;
+            };
+            thresholds: components["schemas"]["StatusThresholds"];
+            /** Format: date-time */
+            computedAt: string;
+        };
+        /** @description Something that needs a person, with what to open to resolve it. */
+        NeedItem: {
+            /** @enum {string} */
+            kind: "gate" | "failed-run" | "invalid" | "refused-delivery" | "unserved-endpoint";
+            factory: string;
+            /** Format: date-time */
+            at: string;
+            title: string;
+            run?: string;
+            gate?: string;
+            stage?: string;
+            endpoint?: string;
+            source?: string;
+            sourceKind?: string;
+        };
+        ForgeInfo: {
+            /** @description `FORGE_NAME`, or the host of `FORGE_API`. */
+            name: string;
+            api: string;
+            version: string;
+            serverPhase: number;
+            builtPhases: number[];
+        };
+        Fleet: {
+            forge: components["schemas"]["ForgeInfo"];
+            admin: boolean;
+            strip: {
+                factories: number;
+                machinesOnline: number;
+                leases: number;
+                /** @description Admin only. */
+                operatorTokens?: number;
+                /** @description Admin only. */
+                sharedRunnerTokens?: number;
+            };
+            factories: components["schemas"]["FactoryStatus"][];
+            needs: components["schemas"]["NeedItem"][];
+        };
+        StatusDay: {
+            /** Format: date */
+            day: string;
+            runs: number;
+            failed: number;
+            deliveries: number;
+            judged: number;
+            passed: number;
+            longestWaitSeconds?: number;
+        };
+        FactoryStatusDetail: components["schemas"]["FactoryStatus"] & {
+            series: components["schemas"]["StatusDay"][];
+            needs: components["schemas"]["NeedItem"][];
+            forge: components["schemas"]["ForgeInfo"];
+        };
+        QueuedSession: {
+            id: string;
+            run: string;
+            factory: string;
+            /** @enum {string} */
+            kind: "stage" | "routing" | "scorer";
+            /** @description The runner endpoint the session needs. */
+            endpoint: string;
+            /** @enum {string} */
+            status: "ready" | "preparing" | "running";
+            attempt: number;
+            stage?: string;
+            worker?: string;
+            machine?: string;
+            /** @description Why the last machine that looked could not take it. */
+            error?: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            claimedAt?: string;
+            /** @description How long it waited, or has waited so far, to be claimed. */
+            waitSeconds: number;
+        };
+        QueueList: {
+            sessions: components["schemas"]["QueuedSession"][];
+        };
+        FactoryResourceDeleted: {
+            resource: string;
+            file: string;
+            report: components["schemas"]["ValidationReport"];
+        };
+        ExecutorRow: {
+            harness?: string;
+            argv: string[];
+            updatedBy: string;
+            /** Format: date-time */
+            updatedAt: string;
+            /** @description Set by `FORGE_EXECUTORS`, which a restart can set again. */
+            fromEnvironment: boolean;
+        };
+        ExecutorUse: {
+            harness: string;
+            /** @description Such as `worker implementer` or `scorer quality`. */
+            usedBy: string[];
+            /**
+             * @description Where the effective argv comes from; `none` means sessions for it fail.
+             * @enum {string}
+             */
+            source: "factory" | "default" | "none";
+            argv?: string[];
+            factoryRow?: components["schemas"]["ExecutorRow"];
+            defaultRow?: components["schemas"]["ExecutorRow"];
+        };
+        ExecutorList: {
+            executors: components["schemas"]["ExecutorUse"][];
+            /** @description Every forge-wide row. Admin only. */
+            defaults?: components["schemas"]["ExecutorRow"][];
+        };
+        SecretPlace: {
+            file: string;
+            pointer: string;
+            /** @enum {string} */
+            kind: "allowlist" | "secrets" | "harness" | "mcp" | "runSecrets" | "registry" | "webhook" | "provider";
+        };
+        SecretStatus: {
+            name: string;
+            allowlisted: boolean;
+            /** @description Whether `forge serve`'s environment has a value. The value is never sent. */
+            set: boolean;
+            places: components["schemas"]["SecretPlace"][];
+            problems: string[];
+        };
+        SecretList: {
+            secrets: components["schemas"]["SecretStatus"][];
+        };
+        LastDelivery: {
+            id: string;
+            status: components["schemas"]["DeliveryStatus"];
+            /** Format: date-time */
+            receivedAt: string;
+        };
+        IntakeWebhook: {
+            name: string;
+            url: string;
+            authMode: string;
+            signatureScheme?: string;
+            deliveryIdHeader?: string;
+            secretName: string;
+            secretSet: boolean;
+            lastDelivery?: components["schemas"]["LastDelivery"];
+        };
+        IntakeProvider: {
+            provider: string;
+            url: string;
+            /** @description The header the sender signs with. */
+            scheme: string;
+            /** @description `x-forge.providers.<provider>.secretName`, empty when unset. */
+            secretName: string;
+            secretSet: boolean;
+            lastDelivery?: components["schemas"]["LastDelivery"];
+        };
+        IntakeTrigger: {
+            provider: string;
+            event: string;
+            schedule?: string;
+            cron?: string;
+            /**
+             * Format: date-time
+             * @description In UTC. Absent for a disabled automation.
+             */
+            nextFireAt?: string;
+            webhook?: string;
+        };
+        IntakeAutomation: {
+            name: string;
+            displayName?: string;
+            file: string;
+            etag: string;
+            enabled: boolean;
+            worker?: string;
+            stage?: string;
+            triggers: components["schemas"]["IntakeTrigger"][];
+            lastRun?: {
+                id: string;
+                status: components["schemas"]["RunStatus"];
+                /** Format: date-time */
+                createdAt: string;
+            };
+        };
+        FactoryIntake: {
+            webhooks: components["schemas"]["IntakeWebhook"][];
+            providers: components["schemas"]["IntakeProvider"][];
+            automations: components["schemas"]["IntakeAutomation"][];
+        };
+        RunnerEndpointDetail: {
+            factory: string;
+            name: string;
+            provider: string;
+            shared: boolean;
+            /** Format: date-time */
+            createdAt: string;
+            tokenEnv: string;
+            hasToken: boolean;
+            tokenId?: string;
+            /** Format: date-time */
+            tokenIssuedAt?: string;
+            sharedTokens: number;
+            machines: {
+                id: string;
+                machine: string;
+                provider: string;
+                capabilities: components["schemas"]["RunnerCapabilities"];
+                /** Format: date-time */
+                lastSeenAt: string;
+                online: boolean;
+                leases: number;
+            }[];
+        };
+        ScoreRecord: {
+            run: string;
+            visit?: number;
+            stage?: string;
+            scorer: string;
+            label: string;
+            score: number;
+            passingScore: number;
+            passed: boolean;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            supersededAt?: string;
+        };
+        ScorerSummary: {
+            scorer: string;
+            judged: number;
+            passed: number;
+            passRate: number;
+            labels: {
+                [key: string]: number;
+            };
+        };
+        ScoreList: {
+            scores: components["schemas"]["ScoreRecord"][];
+            scorers: components["schemas"]["ScorerSummary"][];
+        };
+        ForgeLinkRequest: {
+            label: string;
+            /** @description The other forge's base URL, `https://host[:port]`, or `http` on loopback. */
+            url: string;
+        };
+        ForgeLink: {
+            id: string;
+            label: string;
+            url: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        ForgeLinkList: {
+            links: components["schemas"]["ForgeLink"][];
+        };
+        AuditEvent: {
+            id: number;
+            /** @description The first 12 hex digits of the token's hash, or `service`. */
+            tokenId: string;
+            operationId: string;
+            method: string;
+            path: string;
+            factory?: string;
+            resource?: string;
+            status: number;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        AuditList: {
+            events: components["schemas"]["AuditEvent"][];
+            nextCursor?: string;
+        };
+        ResolvedField: {
+            value: unknown;
+            /** @description The file the value comes from, and the key inside it when it is inherited, such as `factory.yaml workerDefaults`. */
+            from: string;
         };
     };
     responses: {
@@ -2266,6 +3014,24 @@ export interface components {
         };
     };
     parameters: {
+        /** @description Only this factory. A factory the token does not see answers 404. */
+        FactoryFilter: string;
+        /** @description Only runs in these statuses, comma-separated, such as `gated` or `failed,cancelled`. */
+        RunStatusFilter: string;
+        /** @description Only sessions in these states, comma-separated, from `ready`, `preparing` and `running`. Default all three. */
+        SessionStateFilter: string;
+        /** @description Only items at or after this time (RFC 3339). */
+        Since: string;
+        /** @description The `nextCursor` of the previous page. */
+        Cursor: string;
+        /** @description The most items to return. Default 100, at most 500. */
+        Limit: number;
+        /** @description A harness type, such as `claude-code`, or `default`. */
+        Harness: string;
+        /** @description The runner name, which is the runner file's name without `.yaml`. */
+        RunnerName: string;
+        /** @description The link's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+        LinkId: string;
         /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
         FactoryId: string;
         RunId: string;
@@ -2289,7 +3055,10 @@ export type $defs = Record<string, never>;
 export interface operations {
     listFactories: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description `true` adds each factory's health and its reasons (phase 11). */
+                status?: "true" | "false";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2385,7 +3154,10 @@ export interface operations {
     };
     listRunnerTokens: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description `all` also lists each endpoint's own token (phase 11). Default: shared tokens only. */
+                kind?: "shared" | "all";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2582,6 +3354,11 @@ export interface operations {
     getFactory: {
         parameters: {
             query?: {
+                /**
+                 * @description `true` adds `resolved` to each worker, automation and scorer: each inherited field
+                 *     with its value and the file it came from (phase 11).
+                 */
+                resolved?: "true" | "false";
                 /** @description `true` adds each file's text as `source`. */
                 source?: boolean;
             };
@@ -2723,9 +3500,76 @@ export interface operations {
             500: components["responses"]["InternalError"];
         };
     };
-    listRuns: {
+    deleteFactoryResource: {
         parameters: {
             query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+                /**
+                 * @description A spec kind and id, with each `/` percent-encoded: `factory`, `blueprint`,
+                 *     `workers%2F<name>`, `workers%2F<name>%2Fskills%2F<skill>`, `skills%2F<skill>`,
+                 *     `automations%2F<id>`, `runners%2F<name>`, `webhooks%2F<name>`, `scorers%2F<slug>`,
+                 *     `benchmarks%2F<suite>`, `benchmarks%2F<suite>%2Ftasks%2F<task>`, or `prompts%2F<path>.md`
+                 *     for a stage prompt.
+                 */
+                resource: components["parameters"]["Resource"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The file was deleted. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FactoryResourceDeleted"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description The file changed since it was read. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            421: components["responses"]["MisdirectedRequest"];
+            422: components["responses"]["Unprocessable"];
+            /** @description No If-Match was sent. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+        };
+    };
+    listRuns: {
+        parameters: {
+            query?: {
+                /** @description Only runs in these statuses, comma-separated, such as `gated` or `failed,cancelled`. */
+                status?: components["parameters"]["RunStatusFilter"];
+                /** @description Only items at or after this time (RFC 3339). */
+                since?: components["parameters"]["Since"];
+                /** @description The `nextCursor` of the previous page. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description The most items to return. Default 100, at most 500. */
+                limit?: components["parameters"]["Limit"];
+            };
             header?: never;
             path: {
                 /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
@@ -3165,6 +4009,67 @@ export interface operations {
             500: components["responses"]["InternalError"];
         };
     };
+    deleteExecutor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+                /** @description A harness type, such as `claude-code`, or `default`. */
+                harness: components["parameters"]["Harness"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The row was removed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        factory: string;
+                        harness: string;
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    getRunnerEndpoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+                /** @description The runner name, which is the runner file's name without `.yaml`. */
+                name: components["parameters"]["RunnerName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The endpoint. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerEndpointDetail"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
     putRunnerEndpoint: {
         parameters: {
             query?: never;
@@ -3202,6 +4107,36 @@ export interface operations {
             422: components["responses"]["Unprocessable"];
             500: components["responses"]["InternalError"];
             501: components["responses"]["NotImplemented"];
+        };
+    };
+    deleteRunnerEndpoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+                /** @description The runner name, which is the runner file's name without `.yaml`. */
+                name: components["parameters"]["RunnerName"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The removed endpoint. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunnerEndpointDetail"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
         };
     };
     ingestWebhook: {
@@ -3505,6 +4440,506 @@ export interface operations {
             409: components["responses"]["Conflict"];
             421: components["responses"]["MisdirectedRequest"];
             422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    getFleet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The fleet. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Fleet"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    listFleetRuns: {
+        parameters: {
+            query?: {
+                /** @description Only runs in these statuses, comma-separated, such as `gated` or `failed,cancelled`. */
+                status?: components["parameters"]["RunStatusFilter"];
+                /** @description Only this factory. A factory the token does not see answers 404. */
+                factory?: components["parameters"]["FactoryFilter"];
+                /** @description Only items at or after this time (RFC 3339). */
+                since?: components["parameters"]["Since"];
+                /** @description The `nextCursor` of the previous page. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description The most items to return. Default 100, at most 500. */
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of runs. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    listFleetDeliveries: {
+        parameters: {
+            query?: {
+                /** @description Only this factory. A factory the token does not see answers 404. */
+                factory?: components["parameters"]["FactoryFilter"];
+                /** @description Only deliveries to this webhook or provider. */
+                source?: string;
+                status?: components["schemas"]["DeliveryStatus"];
+                /** @description The `nextCursor` of the previous page. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description The most items to return. Default 100, at most 500. */
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of deliveries. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    listFleetSessions: {
+        parameters: {
+            query?: {
+                /** @description Only sessions in these states, comma-separated, from `ready`, `preparing` and `running`. Default all three. */
+                state?: components["parameters"]["SessionStateFilter"];
+                /** @description Only this factory. A factory the token does not see answers 404. */
+                factory?: components["parameters"]["FactoryFilter"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Sessions. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    getFactoryStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The status. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FactoryStatusDetail"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    listSessions: {
+        parameters: {
+            query?: {
+                /** @description Only sessions in these states, comma-separated, from `ready`, `preparing` and `running`. Default all three. */
+                state?: components["parameters"]["SessionStateFilter"];
+            };
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Sessions. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    listExecutors: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The executors. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExecutorList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    listFactorySecrets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The secrets. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecretList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    getFactoryIntake: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The intake. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FactoryIntake"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    listScores: {
+        parameters: {
+            query?: {
+                scorer?: string;
+                /** @description Only items at or after this time (RFC 3339). */
+                since?: components["parameters"]["Since"];
+                /** @description The most items to return. Default 100, at most 500. */
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scores. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScoreList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    rescoreRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+                runId: components["parameters"]["RunId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScoreRunRequest"];
+            };
+        };
+        responses: {
+            /** @description Nothing new was queued. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScoreDecisions"];
+                };
+            };
+            /** @description The judges were queued again. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScoreDecisions"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            421: components["responses"]["MisdirectedRequest"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    putDefaultExecutor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description A harness type, such as `claude-code`, or `default`. */
+                harness: components["parameters"]["Harness"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExecutorRequest"];
+            };
+        };
+        responses: {
+            /** @description The forge-wide row. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExecutorRow"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            415: components["responses"]["UnsupportedMediaType"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    listForgeLinks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The links. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForgeLinkList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    putForgeLink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The link's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                link: components["parameters"]["LinkId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForgeLinkRequest"];
+            };
+        };
+        responses: {
+            /** @description The link, replaced. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForgeLink"];
+                };
+            };
+            /** @description The link, added. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForgeLink"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            415: components["responses"]["UnsupportedMediaType"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    deleteForgeLink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The link's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                link: components["parameters"]["LinkId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The removed link. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForgeLink"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    listAuditEvents: {
+        parameters: {
+            query?: {
+                /** @description Only this factory. A factory the token does not see answers 404. */
+                factory?: components["parameters"]["FactoryFilter"];
+                /** @description Only items at or after this time (RFC 3339). */
+                since?: components["parameters"]["Since"];
+                /** @description The `nextCursor` of the previous page. */
+                cursor?: string;
+                /** @description The most items to return. Default 100, at most 500. */
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Events. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditList"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
     };

@@ -310,7 +310,7 @@ pub fn score_run(
         let existing: Option<(bool, String, Option<String>)> = tx
             .query_row(
                 "SELECT sampled, status, session_id FROM scorer_samples
-                 WHERE run_id = ?1 AND ifnull(visit_id, 0) = ?2 AND scorer = ?3",
+                 WHERE run_id = ?1 AND ifnull(visit_id, 0) = ?2 AND scorer = ?3 AND superseded_at IS NULL",
                 params![info.id, visit.as_ref().map(|v| v.id).unwrap_or(0), sc.name],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
@@ -352,6 +352,39 @@ pub fn score_run(
     }
     out.insert("decisions".into(), Value::Array(decisions));
     Ok((created, Value::Object(out)))
+}
+
+/// Marks the current decisions for a visit (by sequence number) or the task superseded, so the
+/// next `score_run` decides again. A decision whose judge is still queued is refused (409).
+pub fn supersede(tx: &Transaction, env: &Env, run: &str, visit: Option<i64>) -> R<usize> {
+    let visit_id: i64 = match visit {
+        Some(seq) => tx
+            .query_row(
+                "SELECT id FROM stage_visits WHERE run_id = ?1 AND seq = ?2",
+                params![run, seq],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| EngineError::NotFound(format!("run {run} has no visit {seq}")))?,
+        None => 0,
+    };
+    let queued: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM scorer_samples WHERE run_id = ?1 AND ifnull(visit_id, 0) = ?2
+           AND superseded_at IS NULL AND status = 'queued'",
+        params![run, visit_id],
+        |r| r.get(0),
+    )?;
+    if queued > 0 {
+        return Err(EngineError::Conflict(
+            "a judge for this work is still queued; rescore once it has answered".into(),
+        ));
+    }
+    let n = tx.execute(
+        "UPDATE scorer_samples SET superseded_at = ?3 WHERE run_id = ?1 AND ifnull(visit_id, 0) = ?2
+           AND superseded_at IS NULL",
+        params![run, visit_id, env.now],
+    )?;
+    Ok(n)
 }
 
 /// Draws once for `sc`, stores the decision, and queues the judge when it is sampled.
@@ -686,8 +719,9 @@ pub(crate) fn views(conn: &rusqlite::Connection, run: &str) -> R<(HashMap<i64, V
     {
         let mut st = conn.prepare(
             "SELECT sc.visit_id, v.seq, sc.scorer, sc.label, sc.score, sc.passing_score, sc.passed, sc.session_id,
-                    sc.created_at
+                    sc.created_at, sm.superseded_at
              FROM scores sc LEFT JOIN stage_visits v ON v.id = sc.visit_id
+             LEFT JOIN scorer_samples sm ON sm.id = sc.sample_id
              WHERE sc.run_id = ?1 ORDER BY sc.created_at, sc.rowid",
         )?;
         let rows = st.query_map([run], |r| {
@@ -700,6 +734,7 @@ pub(crate) fn views(conn: &rusqlite::Connection, run: &str) -> R<(HashMap<i64, V
             m.insert("passed".into(), Value::Bool(r.get(6)?));
             runs::put(&mut m, "sessionId", r.get::<_, Option<String>>(7)?);
             m.insert("createdAt".into(), Value::String(runs::time(r.get(8)?)));
+            runs::put(&mut m, "supersededAt", runs::opt_time(r.get(9)?));
             Ok((r.get::<_, Option<i64>>(0)?, Value::Object(m)))
         })?;
         for row in rows {
@@ -712,7 +747,7 @@ pub(crate) fn views(conn: &rusqlite::Connection, run: &str) -> R<(HashMap<i64, V
     }
     let mut st = conn.prepare(
         "SELECT sm.scorer, sm.target, v.seq, sm.sampling_rate, sm.sampled, sm.status, sm.session_id, sm.error,
-                sm.created_at
+                sm.created_at, sm.superseded_at
          FROM scorer_samples sm LEFT JOIN stage_visits v ON v.id = sm.visit_id
          WHERE sm.run_id = ?1 ORDER BY sm.created_at, sm.rowid",
     )?;
@@ -728,6 +763,7 @@ pub(crate) fn views(conn: &rusqlite::Connection, run: &str) -> R<(HashMap<i64, V
             runs::put(&mut m, "sessionId", r.get::<_, Option<String>>(6)?);
             runs::put(&mut m, "error", r.get::<_, Option<String>>(7)?);
             m.insert("createdAt".into(), Value::String(runs::time(r.get(8)?)));
+            runs::put(&mut m, "supersededAt", runs::opt_time(r.get(9)?));
             Ok(Value::Object(m))
         })?
         .collect::<Result<Vec<_>, _>>()?;
