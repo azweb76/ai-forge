@@ -42,7 +42,7 @@ export const KINDS: Record<string, Kind> = {
     noun: "worker",
     schema: "worker.schema.json",
     markdown: true,
-    help: "definitions",
+    help: "workers",
     template: () => "---\ndescription: What this worker does, in one line.\nworkerRole: custom\n---\nYou are the worker for ... Describe the task, the rules and what to hand back.\n",
     rows: (v) =>
       v.workers.map((w) => ({
@@ -60,7 +60,7 @@ export const KINDS: Record<string, Kind> = {
     label: "Skills",
     noun: "skill",
     markdown: true,
-    help: "definitions",
+    help: "skills",
     template: (name) => `---\nname: ${name}\ndescription: When to use this skill, in one line.\n---\nThe instructions of the skill.\n`,
     rows: (v) =>
       v.skills
@@ -72,7 +72,7 @@ export const KINDS: Record<string, Kind> = {
     noun: "automation",
     schema: "automation.schema.json",
     markdown: true,
-    help: "deliveries.automations",
+    help: "automations",
     template: () => "---\ndisplayName: A new automation\nenabled: false\ntriggers:\n  - provider: schedule\n    event: cron_fired\n    filter:\n      cron: \"0 6 * * 1\"\n---\nWhat the run should do when this fires.\n",
     rows: (v) =>
       v.automations.map((a) => ({
@@ -91,7 +91,7 @@ export const KINDS: Record<string, Kind> = {
     noun: "webhook",
     schema: "webhook.schema.json",
     markdown: false,
-    help: "settings.intake",
+    help: "webhooks",
     template: (name) => `authMode: signature\nsignatureScheme: hmac-sha256\nsecretName: ${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_WEBHOOK_SECRET\n`,
     rows: (v) =>
       v.webhooks.map((h) => ({
@@ -130,7 +130,7 @@ export const KINDS: Record<string, Kind> = {
     noun: "runner",
     schema: "runner.schema.json",
     markdown: false,
-    help: "runners.endpoints",
+    help: "runner-files",
     template: () => "description: A Linux container.\nplatform:\n  os: linux\n  linux:\n    dockerImage: node:22-bookworm\n",
     rows: (v) =>
       v.runners.map((r) => ({ name: r.id, resource: r.resource, file: r.file, fields: [["OS", r.os], ["Description", str(r.document.description)]] })),

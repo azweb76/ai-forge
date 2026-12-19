@@ -60,7 +60,7 @@ export FORGE_TOKEN=forge_op_...
 ./target/release/forge validate --json   # the raw ValidationReport
 ```
 
-The console is at <http://127.0.0.1:8740/console/>; sign in with the admin token or an operator token. Its Docs page serves the guides in [docs/guides](docs/guides), on building a feature in any repository from the request to the pull request, and the help buttons beside its section headings open the guide section for that page. It keeps the token in the page's memory only, so a reload asks again. Swagger UI is at `/docs` and the document is at `/openapi.json`. To replace a lost token, restart with `forge serve --rotate-admin-token` or `--rotate-host-runner-token`.
+The console is at <http://127.0.0.1:8740/console/>; sign in with the admin token or an operator token. Its Docs page serves the guides in [docs/guides](docs/guides): how Forge works, building a feature in any repository from the request to the pull request, writing a factory, runners and sandboxes, automations, scores and benchmarks, installing and securing a forge, and a CLI and settings reference, with diagrams drawn from the guides' Mermaid blocks and a search; the help buttons beside its section headings open the guide section for that page. It keeps the token in the page's memory only, so a reload asks again. Swagger UI is at `/docs` and the document is at `/openapi.json`. To replace a lost token, restart with `forge serve --rotate-admin-token` or `--rotate-host-runner-token`.
 
 The CLI picks the one factory your token can see. When it sees more than one, pass `--factory ID` or set `FORGE_FACTORY_ID`.
 

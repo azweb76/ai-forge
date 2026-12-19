@@ -1,7 +1,8 @@
 ---
 title: Point a run at any repository
 summary: Listed, deferred and required repositories, any repository by URL under a repository policy, code hosts, private repositories, and issue-driven runs.
-order: 2
+order: 10
+group: Build features
 ---
 
 # Point a run at any repository
@@ -16,6 +17,17 @@ When a run starts, Forge prepares:
 2. the `requiredRepos` of the worker that runs the stage, and of the automation that started the run;
 3. the deferred repositories the run asks for, with `--repo` or the console's checkboxes;
 4. any other repository the run names by URL or `host/owner/name`, when `x-forge.repositoryPolicy` allows it (see [Any repository, by URL](#any-repository-by-url)).
+
+```mermaid
+flowchart TD
+  listed["factory.yaml repositories<br/>not deferred"] --> run
+  required["requiredRepos of the worker<br/>and the automation"] --> run
+  deferred["Deferred repositories the run asks for<br/>--repo owner/name, console checkboxes"] --> run
+  url["Any repository by URL<br/>--repo https://..."] --> policy{"x-forge.repositoryPolicy<br/>allows it?"}
+  policy -- yes --> run
+  policy -- no --> refused["run-repository error,<br/>the run does not start"]
+  run["The run's repositories"] --> ws["Each session's workspace<br/>repos/owner/name, a fresh clone"]
+```
 
 Each one is cloned into the session's workspace at `repos/<owner>/<name>`, from its default branch. Every session gets a fresh clone, so a later stage sees the work of an earlier one only once that work is pushed. See [Push the branch and open the pull request](push-and-pull-requests.md#each-session-starts-from-a-fresh-clone).
 

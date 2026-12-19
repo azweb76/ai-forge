@@ -1,7 +1,8 @@
 ---
 title: Start a feature in a new repository
 summary: Forge cannot create a repository yet. How to create one, seed it, add it to the factory and build the first feature in it.
-order: 4
+order: 12
+group: Build features
 ---
 
 # Start a feature in a new repository

@@ -35,9 +35,9 @@ export default function Runs({ session }: { session: Session }) {
 
   return (
     <>
-      <PageTitle>
+      <HelpHeading variant="h1" topic="runs">
         Runs
-      </PageTitle>
+      </HelpHeading>
       <NewRun session={session} />
       <Panel>
         <Typography variant="h2" gutterBottom>

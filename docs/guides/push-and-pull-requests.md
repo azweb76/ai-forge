@@ -1,7 +1,8 @@
 ---
 title: Push the branch and open the pull request
 summary: Let Forge push the agent's commits and open the pull request with short-lived tokens, through a fork when needed, or let the agent do it with a token you give it.
-order: 3
+order: 11
+group: Build features
 ---
 
 # Push the branch and open the pull request
@@ -41,6 +42,27 @@ handoff:
 ```
 
 What happens:
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant S as forge serve
+  participant R as Runner
+  participant A as Agent
+  participant H as Code host
+  R->>S: Claim the implement session
+  S->>H: Mint a token for each repository
+  S-->>R: Claim, with the tokens
+  R->>H: Clone, check out forge/run
+  R->>A: Start the agent
+  A-->>R: Commits, exits 0
+  R->>H: Push forge/run (--force-with-lease)
+  R->>S: Result and diff
+  Note over S: Later, the handoff stage ends
+  S->>H: Open or update the pull request
+  H-->>S: pull_request and review events, or polling
+  S->>H: Delete the branch once merged or closed
+```
 
 1. When a session of a contributing worker is claimed, the server mints a token for each repository in the run: on a GitHub App host, an installation token limited to that repository with `contents: write`; on other hosts, the host's token. Tokens are never stored.
 2. The runner clones, then checks out the run's branch, `forge/<run>` (or `x-forge.branchPrefix` plus the run id). A later visit, such as implement again after a failed audit, gets the branch with the earlier commits.
@@ -258,6 +280,13 @@ Follow the project's CONTRIBUTING.md. Do not merge.
 The token needs to create forks and write to the fork's namespace, and to open pull requests on the upstream repository. A fine-grained token is limited to its own owner's repositories, so a cross-owner request usually needs a classic token for a bot account.
 
 ### Let Forge fork
+
+```mermaid
+flowchart LR
+  target["Target repository<br/>someone/tool"] -- "1. fork or sync" --> fork["Fork<br/>forkNamespace/tool"]
+  runner["Runner"] -- "2. push forge/run" --> fork
+  fork -- "3. pull request<br/>forkNamespace:forge/run" --> target
+```
 
 With `contribute: true`, Forge forks for you when `x-forge.repositoryPolicy.write` is `fork`, or `auto` (the default) and the host credential cannot write to the target:
 

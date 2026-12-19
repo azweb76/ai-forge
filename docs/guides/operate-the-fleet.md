@@ -1,12 +1,40 @@
 ---
 title: Watch and run the fleet
 summary: The console's Fleet page, factory health, the lists across factories, editing a factory's files, its settings, access and linked forges.
-order: 6
+order: 31
+group: Run Forge
 ---
 
 # Watch and run the fleet
 
 The console opens on **Fleet**, a view of every factory your token sees. The sidebar on the left holds the sections that span every factory: Fleet, Factories, Runs, Gates, Deliveries, Runners, Access (admin tokens only) and History. Everything that belongs to one factory lives under Factories, and the breadcrumbs at the top of the page always say which factory you are in. The factory crumb opens a menu of the other factories, to jump to the same page in another one.
+
+```mermaid
+flowchart LR
+  subgraph sidebar["Sidebar: every factory"]
+    fleet["Fleet"]
+    factories["Factories"]
+    runs["Runs"]
+    gates["Gates"]
+    deliveries["Deliveries"]
+    runners["Runners"]
+    access["Access (admin)"]
+    history["History"]
+    docs["Docs"]
+  end
+  subgraph one["Under one factory"]
+    overview["Overview"]
+    frun["Runs, Gates, Deliveries,<br/>Contributions"]
+    files["Blueprint, Workers, Skills,<br/>Automations, Webhooks,<br/>Scorers, Benchmarks, Files"]
+    frunners["Runners, Executors"]
+    settings["Settings: General, Secrets,<br/>Identity, Intake, Changes,<br/>Repositories, History"]
+  end
+  factories --> overview
+  overview --> frun
+  overview --> files
+  overview --> frunners
+  overview --> settings
+```
 
 ## Fleet and health
 

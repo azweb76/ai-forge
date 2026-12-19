@@ -516,4 +516,15 @@ test("the guides open from the nav and from a page's help button", async ({ page
   await expect(page.getByRole("heading", { name: "Docs", exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Start a feature in a new repository" }).click();
   await expect(page.getByText("Not designed yet.")).toBeVisible();
+
+  // The index's search finds a section, and a guide's diagrams draw under the console's policy.
+  await page.getByRole("link", { name: "All guides" }).click();
+  await page.getByLabel("Search the guides").fill("forkNamespace");
+  await page.getByRole("region", { name: "Search results" }).getByRole("link", { name: /Let Forge fork/ }).click();
+  await expect(page).toHaveURL(/#\/docs\/push-and-pull-requests\/let-forge-fork$/);
+  await page.getByRole("navigation", { name: "Guides" }).getByRole("link", { name: "How Forge works" }).click();
+  await expect(page.getByRole("navigation", { name: "On this page" }).getByRole("link", { name: "A run" })).toBeVisible();
+  const diagram = page.getByRole("group", { name: "Diagram" }).first();
+  await expect(diagram.locator("[data-diagram=ready] svg")).toBeVisible();
+  await expect(diagram).toContainText("forge serve");
 });

@@ -1,12 +1,25 @@
 ---
 title: Troubleshooting
 summary: What to do when a run will not start, a clone fails, a push is refused, or no pull request appears.
-order: 5
+order: 41
+group: Reference
 ---
 
 # Troubleshooting
 
 Most problems show up in one of three places: the error when the run starts, the session's log on the run page (or `forge run log SESSION_ID`), or the stage's outputs.
+
+```mermaid
+flowchart TD
+  q{"Where did it stop?"}
+  q -- "Start run answers an error" --> a["The run will not start:<br/>read the diagnostics"]
+  q -- "A session failed before the agent ran" --> b["Session log: clone, secrets,<br/>setupCommands, allowlist"]
+  q -- "The agent ran, the push failed" --> c["Session log: git's answer,<br/>token scope, allowedHosts"]
+  q -- "The run is done, no pull request" --> d["Handoff result, contribution detail"]
+  q -- "Nothing happens at all" --> e["Runners page: is a machine<br/>serving the endpoint?"]
+```
+
+**Nothing happens.** A run whose session stays `ready` is waiting for a machine. The Runners page lists each endpoint and whether a machine serves it, and the Fleet page flags a session ready for more than ten minutes. Start `forge agent` for that runner name, or, on your own machine, check that Docker is running for a Linux runner file.
 
 ## The run will not start
 
