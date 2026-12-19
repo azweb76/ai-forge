@@ -125,6 +125,7 @@ async fn serves_over_tls_and_holds_the_database() {
         ServeOptions {
             rotate_admin_token: false,
             rotate_host_runner_token: false,
+            local_runners: None,
         },
     ));
 
@@ -202,6 +203,7 @@ async fn rotation_revokes_the_old_token() {
         ServeOptions {
             rotate_admin_token: true,
             rotate_host_runner_token: false,
+            local_runners: None,
         },
     ));
     let client = reqwest::Client::new();

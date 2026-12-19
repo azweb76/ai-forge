@@ -518,9 +518,18 @@ pub async fn register_runner(state: Arc<AppState>, req: Request) -> Response {
             json!({}),
         );
     }
-    // `name` means every endpoint of that name the token is bound to; `factory/name` one.
+    // `name` means every endpoint of that name the token is bound to; `factory/name` one. The
+    // runners `forge serve` starts beside itself serve every endpoint of their provider.
     let mut pairs: Vec<(String, String)> = Vec::new();
-    for n in &r.names {
+    let local = state.is_local_runner(&hash);
+    if local {
+        pairs = endpoints
+            .iter()
+            .filter(|(_, _, p)| *p == r.provider)
+            .map(|(f, n, _)| (f.clone(), n.clone()))
+            .collect();
+    }
+    for n in r.names.iter().filter(|_| !local) {
         let hits: Vec<&(String, String, String)> = match n.split_once('/') {
             Some((f, name)) => endpoints.iter().filter(|(ef, en, _)| ef == f && en == name).collect(),
             None => endpoints.iter().filter(|(_, en, _)| en == n).collect(),
@@ -773,6 +782,7 @@ pub async fn claim_session(state: Arc<AppState>, req: Request) -> Response {
         Ok(b) => b,
         Err(r) => return r,
     };
+    let local = state.is_local_runner(&hash);
     let res = tx(&state, move |tx, env| {
         let row: Option<(String, String, String)> = tx
             .query_row(
@@ -791,8 +801,16 @@ pub async fn claim_session(state: Arc<AppState>, req: Request) -> Response {
             .into_iter()
             .filter(|p| names.contains(p))
             .collect();
-        if !tokens::hashes_equal(&machine_hash, &hash) || machine_names.is_empty() {
+        if !tokens::hashes_equal(&machine_hash, &hash) {
             return Ok(Err(()));
+        }
+        if machine_names.is_empty() {
+            // A local runner waits for a factory or runner file to serve.
+            return if local {
+                Ok(Ok(runs::ClaimOutcome::Empty))
+            } else {
+                Ok(Err(()))
+            };
         }
         Ok(Ok(runs::claim(tx, env, &machine_names, &machine_id, &provider)?))
     })

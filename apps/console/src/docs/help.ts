@@ -10,7 +10,7 @@ export const HELP = {
   "run.sessions": { target: "troubleshooting#the-session-fails-before-the-agent-starts", label: "When a session fails" },
   "factory.files": { target: "repositories#add-a-repository-to-an-existing-factory", label: "Adding a repository to the factory" },
   "blueprint": { target: "new-repository#a-blueprint-stage-for-new-projects", label: "Stages for new projects" },
-  "setup.executor": { target: "building-features#2-start-the-server-with-the-executor-and-the-secrets", label: "Executors and secrets" },
+  "setup.executor": { target: "building-features#2-start-the-server-with-the-secrets", label: "Executors and secrets" },
   "runners.endpoints": { target: "push-and-pull-requests#in-a-container", label: "Pushing from a container" },
   "deliveries.automations": { target: "repositories#runs-from-issues", label: "Runs from issues" },
   "fleet": { target: "operate-the-fleet#fleet-and-health", label: "Fleet and health" },

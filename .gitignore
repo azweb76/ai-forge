@@ -2,3 +2,4 @@
 node_modules/
 forge.sqlite
 forge.sqlite-*
+/.forge-agent/

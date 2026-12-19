@@ -44,6 +44,12 @@ make
 FORGE_FACTORY=path/to/factory ./target/release/forge serve
 ```
 
+On your own machine that one command is enough. With no other settings, `forge serve` also:
+
+- serves the working directory as the factory `default` when `FORGE_FACTORY` is unset, the database has no factory yet, and the directory holds a `factory.yaml`;
+- sets the `claude-code` executor to `claude -p --model {model}` when no executor is set and `FORGE_EXECUTORS` is empty (an operator's edit or `FORGE_EXECUTORS` replaces it);
+- runs the runners in its own process when it listens on a loopback address: a host runner for the `host` endpoint of every factory, and, when Docker is running, a docker runner for every runner file whose `platform.os` is `linux`. They may start the programs in `FORGE_RUNNER_ALLOWED_EXECUTABLES`, or else the program of each executor as it was when the server started, and they register again every 15 seconds, so a factory or runner file added later is served too. Their token is made fresh for each process and never printed. Set `FORGE_LOCAL_RUNNERS=off` (or `--local-runners off`) to run only your own `forge agent`s, or `on` to keep them on another address.
+
 On first start, `forge serve` creates `forge.sqlite`, registers the tree in `FORGE_FACTORY` as the factory `default`, and prints an admin token and a host runner token for `default`, each once. Export the admin token in another shell:
 
 ```sh
@@ -69,7 +75,7 @@ export ANTHROPIC_API_KEY=... GITHUB_TOKEN=...   # the secrets the factory names
 FORGE_FACTORY=examples/spec-driven ./target/release/forge serve
 ```
 
-In a second shell, start the runner. It runs only programs on its allowlist, and clones each repository from `FORGE_AGENT_REPO_URL` with git's own credentials:
+On a loopback address the server already runs a host runner (see above). To run your own instead, start the server with `FORGE_LOCAL_RUNNERS=off` and, in a second shell, start the runner. It runs only programs on its allowlist, and clones each repository from `FORGE_AGENT_REPO_URL` with git's own credentials:
 
 ```sh
 export FORGE_RUNNER_TOKEN=forge_rn_...
@@ -77,7 +83,7 @@ export FORGE_RUNNER_ALLOWED_EXECUTABLES=claude
 ./target/release/forge agent              # --once to take one session and stop
 ```
 
-In a third, start and steer the run:
+In another shell, start and steer the run:
 
 ```sh
 ./target/release/forge run start "Add a --verbose flag"   # --repo owner/name adds a deferred repository; --repo <URL> any repository the policy allows
@@ -121,7 +127,8 @@ A registry credential for a private image is `user:password` in the runner's env
 | `FORGE_DB` | `./forge.sqlite` | The runtime database. One `forge serve` holds it at a time. |
 | `FORGE_TLS_CERT`, `FORGE_TLS_KEY` | unset | PEM files. Set both to serve HTTPS. |
 | `FORGE_INGRESS_HOSTS` | unset | Server: more `Host` names, comma-separated `host[:port]`, that only the two intake `POST` routes answer, for a webhook sender that reaches the server through a tunnel or an ingress. Every other route refuses them (421). |
-| `FORGE_EXECUTORS` | unset | Server: harness type to argv, as JSON. Seeds executor rows an operator has not set. |
+| `FORGE_EXECUTORS` | unset | Server: harness type to argv, as JSON. Seeds executor rows an operator has not set. With none set at all, the server sets `claude-code` to `claude -p --model {model}`. |
+| `FORGE_LOCAL_RUNNERS` | `auto` | Server: run a host runner, and a docker runner when Docker is running, in the server's own process. `auto` does on a loopback `FORGE_LISTEN`; `on` or `off`. |
 | `FORGE_CONSOLE_DIR` | unset | Server: serve the console from this directory (a `next build` export) instead of the embedded one. |
 | `FORGE_CONSOLE_EMBED` | unset | Build time: the console export to embed in `forge`. Without it, `/console/` answers 503 with how to build it. |
 | `FORGE_LEASE_SECONDS` | `60` | Server: how long a claim lasts without a heartbeat. |
@@ -129,7 +136,7 @@ A registry credential for a private image is `user:password` in the runner's env
 | `FORGE_FACTORY_ID` | unset | CLI: the factory to act on, when the token sees more than one. Runner: set for the child to the session's factory. |
 | `FORGE_RUNNER_TOKEN` | unset | Runner: the token for its runner endpoints, from `forge serve` (host) or `forge runner token`. |
 | `FORGE_CA_CERT` | unset | CLI and runner: a PEM CA for a server certificate from your own CA. |
-| `FORGE_RUNNER_ALLOWED_EXECUTABLES` | unset | Runner: comma-separated programs it may run. Required. |
+| `FORGE_RUNNER_ALLOWED_EXECUTABLES` | unset | Runner: comma-separated programs it may run. Required for `forge agent`; the server's own runners default to each executor's program. |
 | `FORGE_AGENT_REPO_URL` | `https://{host}/{owner}/{name}.git` | Runner: where to clone each repository from. |
 | `FORGE_DOCKER` | `docker` | Docker runner: the Docker CLI. |
 | `FORGE_POWERSHELL` | `pwsh` | Host runner on Windows: the PowerShell that runs `setupCommands`. |
