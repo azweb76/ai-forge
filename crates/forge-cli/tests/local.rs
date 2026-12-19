@@ -1,5 +1,6 @@
 //! `forge serve` with no configuration but an executor: it serves the factory in its working
-//! directory and runs its sessions on a host runner in its own process.
+//! directory, runs its sessions on a host runner in its own process, takes `GITHUB_TOKEN` from
+//! `gh auth token`, and leaves the Claude sign-in to the harness's own login.
 #![cfg(unix)]
 
 use serde_json::Value;
@@ -15,10 +16,15 @@ const FACTORY: &str = r#"schemaVersion: "0.1"
 name: Local
 description: One stage, on the host.
 repositories: []
+secrets: [ANTHROPIC_API_KEY, GITHUB_TOKEN]
 workerDefaults:
+  secrets: [GITHUB_TOKEN]
   harness:
     type: claude-code
     model: sonnet
+    auth:
+      source: secret
+      secretName: ANTHROPIC_API_KEY
 blueprint:
   worker: greeter
   start:
@@ -33,9 +39,14 @@ blueprint:
       to: end
 "#;
 
+/// `gh auth token`, signed in.
+const GH: &str = "#!/bin/sh\ntest \"$1 $2\" = \"auth token\" && echo gho_from_gh\n";
+
 const SCRIPT: &str = r#"#!/bin/sh
 set -eu
 cat > /dev/null
+test "$(cat "$FORGE_SECRETS_DIR/GITHUB_TOKEN")" = gho_from_gh
+test ! -e "$FORGE_SECRETS_DIR/ANTHROPIC_API_KEY"
 echo "hello from $FORGE_SESSION_KIND:$FORGE_STAGE"
 echo '{"outputs":"hello"}' > .forge/result.json
 "#;
@@ -59,6 +70,9 @@ fn serve_runs_sessions_with_no_runner_of_its_own() {
     let script = root.join("fake-agent.sh");
     write(&script, SCRIPT);
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let gh = root.join("gh");
+    write(&gh, GH);
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -73,6 +87,10 @@ fn serve_runs_sessions_with_no_runner_of_its_own() {
         .env("FORGE_LISTEN", format!("127.0.0.1:{port}"))
         .env("FORGE_DB", root.join("forge.sqlite"))
         .env("FORGE_EXECUTORS", executors.to_string())
+        .env("FORGE_GH", &gh)
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GH_TOKEN")
+        .env_remove("ANTHROPIC_API_KEY")
         .env_remove("FORGE_FACTORY")
         .env_remove("FORGE_API")
         .env_remove("FORGE_LOCAL_RUNNERS")
@@ -101,6 +119,10 @@ fn serve_runs_sessions_with_no_runner_of_its_own() {
         "{log}"
     );
     assert!(log.contains("for [default/host] with the host provider"), "{log}");
+    assert!(
+        log.contains("GITHUB_TOKEN and GH_TOKEN come from `gh auth token`"),
+        "{log}"
+    );
     let token = token.expect("an admin token");
     let api = format!("http://127.0.0.1:{port}");
     let forge = |args: &[&str]| {

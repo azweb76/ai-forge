@@ -302,6 +302,8 @@ pub struct Options {
     /// each process. It reaches the `host` endpoint of every factory and the `docker` endpoint of
     /// every Linux runner file.
     pub local_runner_hash: Option<String>,
+    /// See [`runs::Env::local_login`].
+    pub local_login: bool,
 }
 
 impl Default for Options {
@@ -312,8 +314,51 @@ impl Default for Options {
             console: Console::embedded(),
             oidc: None,
             local_runner_hash: None,
+            local_login: false,
         }
     }
+}
+
+/// A token and when it was read.
+type CachedToken = (std::time::Instant, Option<String>);
+
+/// Secrets that, unset in the environment, come from a login on this machine: `GITHUB_TOKEN` and
+/// `GH_TOKEN` from `gh auth token`. A value is kept for a minute, since the fleet view asks often.
+pub fn local_secrets(env: SecretSource) -> SecretSource {
+    let cache: Mutex<Option<CachedToken>> = Mutex::default();
+    Arc::new(move |name: &str| {
+        if let Some(v) = env(name) {
+            return Some(v);
+        }
+        if !matches!(name, "GITHUB_TOKEN" | "GH_TOKEN") {
+            return None;
+        }
+        let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, v)) = c.as_ref()
+            && at.elapsed() < std::time::Duration::from_secs(60)
+        {
+            return v.clone();
+        }
+        let v = gh_auth_token();
+        *c = Some((std::time::Instant::now(), v.clone()));
+        v
+    })
+}
+
+/// The token `gh` is signed in with, or `None` when `gh` is missing or signed out.
+fn gh_auth_token() -> Option<String> {
+    let gh = std::env::var("FORGE_GH")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "gh".into());
+    let out = std::process::Command::new(gh)
+        .args(["auth", "token"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let token = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    (out.status.success() && !token.is_empty()).then_some(token)
 }
 
 /// Who called. `dispatch` puts it in the request's extensions.
@@ -395,6 +440,8 @@ pub struct AppState {
     refusals: Mutex<std::collections::VecDeque<crate::fleet::Refusal>>,
     /// See [`Options::local_runner_hash`].
     local_runner_hash: Option<String>,
+    /// See [`runs::Env::local_login`].
+    local_login: bool,
 }
 
 impl AppState {
@@ -425,6 +472,7 @@ impl AppState {
             oidc: opts.oidc.unwrap_or_else(|| Arc::new(crate::oidc::Signer::ephemeral())),
             status_cache: Mutex::new(Default::default()),
             refusals: Mutex::new(Default::default()),
+            local_login: opts.local_login,
             local_runner_hash: opts.local_runner_hash,
         }))
     }
@@ -581,6 +629,7 @@ impl AppState {
             now: self.now(),
             lease_ms: self.lease_ms,
             secret: self.secrets.as_ref(),
+            local_login: self.local_login,
         }
     }
 
@@ -1319,7 +1368,9 @@ pub struct ServeOptions {
     pub rotate_admin_token: bool,
     pub rotate_host_runner_token: bool,
     /// Start runners beside the server: called once the server listens, with what they need.
-    /// `None` starts none.
+    /// `None` starts none. With runners, the server also takes credentials from this machine's
+    /// logins: `GITHUB_TOKEN` from `gh auth token`, and Claude Code's own sign-in for a host
+    /// session whose auth secret is unset.
     pub local_runners: Option<Box<dyn FnOnce(LocalRunners) + Send>>,
 }
 
@@ -1530,6 +1581,14 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
     options.oidc = Some(Arc::new(crate::oidc::Signer::load_or_create(&key_path)?));
     let local = match opts.local_runners {
         Some(start) => {
+            options.secrets = local_secrets(options.secrets.clone());
+            options.local_login = true;
+            if std::env::var("GITHUB_TOKEN").is_err() && (options.secrets)("GITHUB_TOKEN").is_some() {
+                eprintln!("forge serve: GITHUB_TOKEN and GH_TOKEN come from `gh auth token`");
+            }
+            eprintln!(
+                "forge serve: a claude-code session on the host runner whose auth secret is unset signs in with your own Claude Code login"
+            );
             ensure_local_endpoints(&db)?;
             let token = tokens::new_runner_token();
             options.local_runner_hash = Some(tokens::hash(&token));

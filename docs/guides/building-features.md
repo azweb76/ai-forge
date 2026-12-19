@@ -63,13 +63,13 @@ secrets: [ANTHROPIC_API_KEY, GITHUB_TOKEN]
 
 `secrets` names the variables the server may hand to sessions. A worker gets only the ones it declares itself.
 
-### 2. Start the server with the secrets
+### 2. Start the server
 
 ```sh
-export ANTHROPIC_API_KEY=sk-ant-...
-export GITHUB_TOKEN=github_pat_...      # can push to your-org/your-repo and open pull requests
 FORGE_FACTORY=examples/spec-driven ./target/release/forge serve
 ```
+
+On your own machine it uses your logins: `claude` signs in as you do in Claude Code, and `GITHUB_TOKEN` comes from `gh auth token`, so run `claude` and `gh auth login` once first. The `gh` token must be able to push to your-org/your-repo and open pull requests. To use other credentials, export `ANTHROPIC_API_KEY` and `GITHUB_TOKEN` before you start the server; sessions in containers always need them.
 
 The first start prints an admin token. Sign in to the console at <http://127.0.0.1:8740/console/> with it.
 

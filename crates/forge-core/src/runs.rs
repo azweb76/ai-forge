@@ -41,6 +41,10 @@ pub struct Env<'a> {
     pub lease_ms: i64,
     /// Reads a secret value from the server's environment.
     pub secret: &'a (dyn Fn(&str) -> Option<String> + Send + Sync),
+    /// The server runs its own runners (`forge serve` on a loopback address): a `claude-code`
+    /// session on the `host` runner whose auth secret is unset runs with the Claude login of the
+    /// user who started the server.
+    pub local_login: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -2070,6 +2074,17 @@ pub fn machine_refuses(caps: &Value, runner: &str, spec: Option<&Value>) -> Opti
 /// Gives the oldest ready session for one of `names` to `machine`, whose provider is
 /// `provider`. The name `host` also serves sessions whose resolved runner is unset. The session
 /// starts in `preparing`; the runner moves it to `running` with `heartbeatSession`.
+/// The auth secret a session may run without, because its harness signs in with the login of
+/// the user who runs this server: see [`Env::local_login`].
+pub fn local_login_secret<'p>(env: &Env, provider: &str, packet: &'p Value) -> Option<&'p str> {
+    (env.local_login
+        && provider == "host"
+        && packet.pointer("/harness/type").and_then(Value::as_str) == Some("claude-code")
+        && packet.pointer("/harness/auth/source").and_then(Value::as_str) == Some("secret"))
+    .then(|| packet.pointer("/harness/auth/secretName").and_then(Value::as_str))
+    .flatten()
+}
+
 pub fn claim(
     tx: &Transaction,
     env: &Env,
@@ -2158,11 +2173,14 @@ pub fn claim(
     touch(tx, &s.run_id, env.now)?;
     let mut secrets = BTreeMap::new();
     let mut missing = Vec::new();
+    let login_secret = local_login_secret(env, provider, &s.packet);
     for name in &s.secrets {
         match (env.secret)(name) {
             Some(v) => {
                 secrets.insert(name.clone(), v);
             }
+            // The harness CLI uses its own login on this machine.
+            None if login_secret == Some(name.as_str()) => {}
             None => missing.push(name.clone()),
         }
     }

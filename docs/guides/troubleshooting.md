@@ -28,7 +28,7 @@ The same owner and name is listed on two hosts. Name the host: `--repo git.examp
 A worker's, stage's or automation's `requiredRepos` names a repository that `factory.yaml` does not list. List it, as `deferred` if it should not be in every run.
 
 **`executor-missing`: worker ... runs on the ... executor, which has no executors row.**
-Set the executor on the console's Setup page, or in `FORGE_EXECUTORS` for `forge serve`. See [Build a feature with Forge](building-features.md#2-start-the-server-with-the-secrets).
+Set the executor on the console's Setup page, or in `FORGE_EXECUTORS` for `forge serve`. See [Build a feature with Forge](building-features.md#2-start-the-server).
 
 **The answer is 501 and names an operation.**
 That operation belongs to a phase that is not built yet, such as phase 9's Kubernetes runners, or the forge is older than the console.
