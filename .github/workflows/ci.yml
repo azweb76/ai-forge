@@ -29,6 +29,24 @@ jobs:
       - name: Locked crates are at least 12 hours old
         run: make deps-age
 
+  native:
+    name: Host runner on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --workspace --locked
+      - name: Unit tests
+        run: cargo test --locked -p forge-core --lib && cargo test --locked -p forge-runner
+        shell: bash
+      - name: A host runner runs a session on this OS
+        run: cargo test --locked -p forge-cli --test host_os
+
   openapi:
     name: OpenAPI checks
     runs-on: ubuntu-latest
