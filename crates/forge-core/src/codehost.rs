@@ -808,6 +808,272 @@ impl Api<'_> {
         }
     }
 
+    // ---- repository search --------------------------------------------------------------
+
+    /// Repositories on the host for the console's picker: the ones the credential reaches (an
+    /// app's installations, or a token's own repositories), then the host's search for `query`,
+    /// then the repository `query` names exactly (`owner/name` or a URL). `fallback` is a token
+    /// to use when the host has no credential of its own (a local `forge serve` passes the
+    /// user's own GitHub login). Never fails for a search the host refuses when other results
+    /// came back: the refusal goes in `notes`.
+    pub async fn find_repositories(
+        &self,
+        query: &str,
+        limit: usize,
+        fallback: Option<String>,
+    ) -> Result<Found, String> {
+        let q = query.trim();
+        let mut found = Found {
+            credential: "none",
+            ..Found::default()
+        };
+        let kind = self.host.kind();
+        if !matches!(kind, "github" | "gitlab" | "gitea") {
+            return Err(format!(
+                "code host {} is {kind}, which Forge cannot search; type the repository's owner and name instead",
+                self.host.host
+            ));
+        }
+        let auth = &self.host.spec.auth;
+        let token = match &auth.token {
+            Some(t) => Some(self.token_cred(t)?),
+            None if auth.github_app.is_none() => fallback.map(|t| {
+                found.credential = "localLogin";
+                if kind == "gitea" {
+                    Cred::Token(t)
+                } else {
+                    Cred::Bearer(t)
+                }
+            }),
+            None => None,
+        };
+        if auth.github_app.is_some() {
+            found.credential = "githubApp";
+        } else if auth.token.is_some() {
+            found.credential = "token";
+        }
+        // What the credential reaches.
+        let mut mine: Vec<Value> = Vec::new();
+        if auth.github_app.is_some() && kind == "github" {
+            match self.installation_repos().await {
+                Ok(list) => mine = list,
+                Err(e) => found.notes.push(e),
+            }
+        } else if let Some(cred) = &token {
+            let url = match kind {
+                "github" => format!("{}/user/repos?sort=pushed&per_page=100", self.api()),
+                "gitlab" => format!(
+                    "{}/projects?membership=true&order_by=last_activity_at&per_page=100",
+                    self.api()
+                ),
+                _ => format!("{}/user/repos?limit=50", self.api()),
+            };
+            match self.ok(reqwest::Method::GET, &url, cred, None).await {
+                Ok(v) => {
+                    mine = v
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|r| self.found_repo(r))
+                        .collect()
+                }
+                Err(e) => found.notes.push(e),
+            }
+        }
+        let needle = q.to_ascii_lowercase();
+        let matches = |r: &Value| {
+            needle.is_empty()
+                || ["owner", "name", "description"].iter().any(|k| {
+                    r.get(*k)
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s.to_ascii_lowercase().contains(&needle))
+                })
+                || format!(
+                    "{}/{}",
+                    r["owner"].as_str().unwrap_or(""),
+                    r["name"].as_str().unwrap_or("")
+                )
+                .to_ascii_lowercase()
+                .contains(&needle)
+        };
+        let mut out: Vec<Value> = Vec::new();
+        let push = |out: &mut Vec<Value>, r: Value| {
+            if !out.iter().any(|o| o["owner"] == r["owner"] && o["name"] == r["name"]) {
+                out.push(r);
+            }
+        };
+        // The repository the query names exactly comes first.
+        if let Some(id) = exact(&self.host.host, q) {
+            let cred = match &token {
+                Some(c) => c.clone(),
+                None => self.api_cred(&id).await.unwrap_or(Cred::None),
+            };
+            let (st, v) = self
+                .call(reqwest::Method::GET, &self.repo_url(&id), &cred, None)
+                .await?;
+            if st == 200 {
+                if let Some(mut r) = self.found_repo(&v) {
+                    if auth.github_app.is_some() && r.get("canPush").is_none() {
+                        r["canPush"] = json!(self.installation(&id).await.ok().flatten().is_some());
+                    }
+                    push(&mut out, r);
+                }
+            } else if st != 404 {
+                found
+                    .notes
+                    .push(format!("{} answered {st}: {}", id.path(), message(&v)));
+            }
+        }
+        for r in mine.into_iter().filter(|r| matches(r)) {
+            push(&mut out, r);
+        }
+        if !q.is_empty() && out.len() < limit {
+            let cred = token.clone().unwrap_or(Cred::None);
+            let url = match kind {
+                "github" => format!(
+                    "{}/search/repositories?q={}&per_page={}",
+                    self.api(),
+                    enc(q),
+                    limit.min(50)
+                ),
+                "gitlab" => format!(
+                    "{}/projects?search={}&order_by=last_activity_at&per_page={}",
+                    self.api(),
+                    enc(q),
+                    limit.min(50)
+                ),
+                _ => format!("{}/repos/search?q={}&limit={}", self.api(), enc(q), limit.min(50)),
+            };
+            match self.ok(reqwest::Method::GET, &url, &cred, None).await {
+                Ok(v) => {
+                    let items = v
+                        .get("items")
+                        .or_else(|| v.get("data"))
+                        .and_then(Value::as_array)
+                        .or_else(|| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    for r in items.iter().filter_map(|r| self.found_repo(r)) {
+                        push(&mut out, r);
+                    }
+                }
+                Err(e) => found.notes.push(format!("search: {e}")),
+            }
+        }
+        out.truncate(limit);
+        found.repositories = out;
+        Ok(found)
+    }
+
+    /// Every repository of the app's installations (at most 10 installations of 100 each).
+    async fn installation_repos(&self) -> Result<Vec<Value>, String> {
+        let Some(jwt) = self.app_jwt()? else {
+            return Ok(Vec::new());
+        };
+        let list = self
+            .ok(
+                reqwest::Method::GET,
+                &format!("{}/app/installations?per_page=10", self.api()),
+                &jwt,
+                None,
+            )
+            .await?;
+        let mut out = Vec::new();
+        for inst in list.as_array().into_iter().flatten() {
+            let Some(id) = inst.get("id").and_then(Value::as_i64) else {
+                continue;
+            };
+            let tok = self
+                .ok(
+                    reqwest::Method::POST,
+                    &format!("{}/app/installations/{id}/access_tokens", self.api()),
+                    &jwt,
+                    Some(json!({ "permissions": { "metadata": "read" } })),
+                )
+                .await?;
+            let Some(t) = tok.get("token").and_then(Value::as_str) else {
+                continue;
+            };
+            let v = self
+                .ok(
+                    reqwest::Method::GET,
+                    &format!("{}/installation/repositories?per_page=100", self.api()),
+                    &Cred::Bearer(t.to_string()),
+                    None,
+                )
+                .await?;
+            for r in v.get("repositories").and_then(Value::as_array).into_iter().flatten() {
+                if let Some(mut r) = self.found_repo(r) {
+                    r["canPush"] = json!(true);
+                    out.push(r);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// One repository from a host's answer, as the picker shows it.
+    fn found_repo(&self, r: &Value) -> Option<Value> {
+        let s = |p: &str| r.pointer(p).and_then(Value::as_str).map(str::to_string);
+        let (owner, name, default, web, updated) = match self.host.kind() {
+            "gitlab" => (
+                s("/namespace/full_path")?,
+                s("/path")?,
+                s("/default_branch"),
+                s("/web_url"),
+                s("/last_activity_at"),
+            ),
+            _ => (
+                s("/owner/login")?,
+                s("/name")?,
+                s("/default_branch"),
+                s("/html_url"),
+                s("/pushed_at").or_else(|| s("/updated_at")),
+            ),
+        };
+        let mut v = json!({ "owner": owner, "name": name });
+        if let Some(d) = s("/description").filter(|d| !d.is_empty()) {
+            v["description"] = json!(d);
+        }
+        if let Some(d) = default {
+            v["defaultBranch"] = json!(d);
+        }
+        if let Some(w) = web {
+            v["webUrl"] = json!(w);
+        }
+        if let Some(u) = updated {
+            v["updatedAt"] = json!(u);
+        }
+        let private = match self.host.kind() {
+            "gitlab" => s("/visibility").map(|x| x != "public"),
+            _ => r.get("private").and_then(Value::as_bool),
+        };
+        v["private"] = json!(private.unwrap_or(false));
+        for (k, p) in [("fork", "/fork"), ("archived", "/archived")] {
+            if r.pointer(p).and_then(Value::as_bool) == Some(true) {
+                v[k] = json!(true);
+            }
+        }
+        let push = match self.host.kind() {
+            "gitlab" => {
+                let level = |p: &str| r.pointer(p).and_then(Value::as_i64);
+                match (
+                    level("/permissions/project_access/access_level"),
+                    level("/permissions/group_access/access_level"),
+                ) {
+                    (None, None) => None,
+                    (a, b) => Some(a.unwrap_or(0).max(b.unwrap_or(0)) >= 30),
+                }
+            }
+            _ => r.pointer("/permissions/push").and_then(Value::as_bool),
+        };
+        if let Some(p) = push {
+            v["canPush"] = json!(p);
+        }
+        Some(v)
+    }
+
     /// What `putCodeHost` reports: whether the credential works, and what it reaches.
     pub async fn check(&self) -> Value {
         let mut out = json!({ "ok": true });
@@ -895,9 +1161,103 @@ impl Api<'_> {
     }
 }
 
+/// What [`Api::find_repositories`] found.
+#[derive(Debug, Default)]
+pub struct Found {
+    pub repositories: Vec<Value>,
+    /// Why some results may be missing: a refused search, an installation that failed.
+    pub notes: Vec<String>,
+    /// `githubApp`, `token`, `localLogin` or `none`.
+    pub credential: &'static str,
+}
+
+/// The repository a search names exactly on `host`: `owner/name`, `host/owner/name` or a URL.
+pub fn exact(host: &str, q: &str) -> Option<RepoId> {
+    let q = q.trim();
+    if q.is_empty() || q.contains(char::is_whitespace) {
+        return None;
+    }
+    let id = if q.contains("://") || q.starts_with("git@") {
+        crate::hosts::parse_url(q).ok()?
+    } else if q.split('/').next() == Some(host) {
+        crate::hosts::parse_path(q).ok()?
+    } else if q.contains('/') {
+        crate::hosts::parse_path(&format!("{host}/{q}")).ok()?
+    } else {
+        return None;
+    };
+    (id.host == host).then_some(id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_names() {
+        let id = |o: &str, n: &str| RepoId {
+            host: "github.com".into(),
+            owner: o.into(),
+            name: n.into(),
+        };
+        assert_eq!(exact("github.com", "acme/tools"), Some(id("acme", "tools")));
+        assert_eq!(
+            exact("github.com", " github.com/acme/tools.git "),
+            Some(id("acme", "tools"))
+        );
+        assert_eq!(
+            exact("github.com", "https://github.com/acme/tools"),
+            Some(id("acme", "tools"))
+        );
+        assert_eq!(exact("github.com", "https://gitlab.com/acme/tools"), None);
+        assert_eq!(exact("github.com", "tools"), None);
+        assert_eq!(exact("github.com", "acme tools"), None);
+        assert_eq!(exact("github.com", ""), None);
+    }
+
+    #[test]
+    fn picker_rows() {
+        let gh = crate::hosts::builtin()
+            .into_iter()
+            .find(|h| h.host == "github.com")
+            .unwrap();
+        let none = |_: &str| None;
+        let api = Api {
+            http: &client(),
+            host: &gh,
+            secrets: &none,
+        };
+        let r = api
+            .found_repo(&json!({
+                "name": "tools", "owner": { "login": "acme" }, "private": true, "fork": false,
+                "default_branch": "trunk", "html_url": "https://github.com/acme/tools",
+                "description": "", "permissions": { "push": false }, "pushed_at": "2026-12-01T00:00:00Z"
+            }))
+            .unwrap();
+        assert_eq!(
+            r,
+            json!({ "owner": "acme", "name": "tools", "defaultBranch": "trunk", "private": true,
+                    "webUrl": "https://github.com/acme/tools", "updatedAt": "2026-12-01T00:00:00Z", "canPush": false })
+        );
+        let gl = crate::hosts::builtin()
+            .into_iter()
+            .find(|h| h.host == "gitlab.com")
+            .unwrap();
+        let api = Api {
+            http: &client(),
+            host: &gl,
+            secrets: &none,
+        };
+        let r = api
+            .found_repo(&json!({
+                "path": "p", "namespace": { "full_path": "g/sub" }, "visibility": "public",
+                "permissions": { "project_access": null, "group_access": { "access_level": 40 } }
+            }))
+            .unwrap();
+        assert_eq!(r["owner"], "g/sub");
+        assert_eq!(r["private"], false);
+        assert_eq!(r["canPush"], true);
+    }
 
     #[test]
     fn encodes() {

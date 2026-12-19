@@ -2046,6 +2046,57 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "500": { $ref: "#/components/responses/InternalError" }
+  /factories/{factory}/repository-search:
+    get:
+      operationId: searchRepositories
+      x-forge-phase: 10
+      tags: [contributions]
+      summary: Find repositories on a code host to start a run on.
+      description: |
+        The console's repository picker. Lists the repositories the host's credential reaches (a
+        GitHub App's installations, or a token's own repositories), then the host's own search for
+        `q`, with the repository `q` names exactly (`owner/name`, `host/owner/name` or a URL) first.
+        A `forge serve` that runs its own runners searches github.com as the user signed in to
+        `gh` when the host has no credential. Each repository says whether this factory may work
+        on it: listed in `factory.yaml` `repositories`, or allowed by `x-forge.repositoryPolicy`.
+        GitHub, GitLab and Gitea hosts only (422 for others). A search the host refuses is
+        reported in `notes`, not as an error. Phase 10.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+        - name: host
+          in: query
+          required: false
+          description: The code host, such as `github.com`. Defaults to the host of the factory's first `codeForges` entry.
+          schema:
+            type: string
+        - name: q
+          in: query
+          required: false
+          description: Words to search for, or a repository's `owner/name` or URL. Empty lists what the credential reaches.
+          schema:
+            type: string
+            maxLength: 256
+        - name: limit
+          in: query
+          required: false
+          description: The most repositories to return, 1 to 50 (default 30).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+      responses:
+        "200":
+          description: Repositories.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepositorySearch"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /factories/{factory}/contributions/{contributionId}:
     get:
       operationId: getContribution
@@ -5802,6 +5853,80 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/CodeHost"
+    RepositorySearch:
+      type: object
+      required: [host, kind, query, credential, forgeCanPush, policy, repositories, notes]
+      properties:
+        host:
+          type: string
+        kind:
+          type: string
+        query:
+          type: string
+        credential:
+          type: string
+          enum: [githubApp, token, localLogin, none]
+          description: What the search authenticated with. `localLogin` is the `gh` login of a local `forge serve`.
+        forgeCanPush:
+          type: boolean
+          description: Whether the host has a credential Forge pushes and opens pull requests with. Without one, only an agent that pushes with its own token can deliver a change.
+        policy:
+          type: object
+          required: [declared, allow, deny]
+          properties:
+            declared:
+              type: boolean
+              description: Whether factory.yaml has `x-forge.repositoryPolicy`. Without one, only listed repositories run.
+            allow:
+              type: array
+              items:
+                type: string
+            deny:
+              type: array
+              items:
+                type: string
+        repositories:
+          type: array
+          items:
+            $ref: "#/components/schemas/FoundRepository"
+        notes:
+          type: array
+          description: Why results may be missing, such as a search the host refused.
+          items:
+            type: string
+    FoundRepository:
+      type: object
+      required: [host, owner, name, private, allowed, reason]
+      properties:
+        host:
+          type: string
+        owner:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        defaultBranch:
+          type: string
+        webUrl:
+          type: string
+        updatedAt:
+          type: string
+        private:
+          type: boolean
+        fork:
+          type: boolean
+        archived:
+          type: boolean
+        canPush:
+          type: boolean
+          description: Whether the search's credential can push to it, when the host says.
+        allowed:
+          type: boolean
+          description: Whether `createRun` would accept it for this factory.
+        reason:
+          type: string
+          description: Why it is allowed or refused.
     RepositoryId:
       type: object
       required: [host, owner, name]

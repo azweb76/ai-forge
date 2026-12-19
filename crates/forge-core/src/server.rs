@@ -551,6 +551,12 @@ impl AppState {
         tokens::hashes_equal(&self.service_hash, &tokens::hash(token))
     }
 
+    /// Whether this `forge serve` runs its own runners on the user's own logins: see
+    /// [`runs::Env::local_login`].
+    pub fn local_login(&self) -> bool {
+        self.local_login
+    }
+
     /// Reads a secret from `forge serve`'s environment.
     pub fn secret(&self, name: &str) -> Option<String> {
         (self.secrets)(name)
@@ -788,6 +794,9 @@ pub fn handlers() -> BTreeMap<&'static str, Handler> {
     });
     m.insert("listContributions", |s, r| {
         Box::pin(crate::api_contrib::list_contributions(s, r))
+    });
+    m.insert("searchRepositories", |s, r| {
+        Box::pin(crate::api_contrib::search_repositories(s, r))
     });
     m.insert("getContribution", |s, r| {
         Box::pin(crate::api_contrib::get_contribution(s, r))

@@ -69,6 +69,8 @@ import Access from "./Access";
 import { DefinitionList, KINDS } from "./Definitions";
 import Settings, { Executors } from "./Settings";
 import Contributions, { ContributionView, hasContributions } from "./Contributions";
+import Work from "./Work";
+import RocketLaunchOutlined from "@mui/icons-material/RocketLaunchOutlined";
 import Logout from "@mui/icons-material/Logout";
 import Login from "@mui/icons-material/Login";
 
@@ -90,6 +92,7 @@ export type Session = {
 /** The sidebar: forge-wide sections, the same on every page. */
 const SECTIONS: { key: string; label: string; icon: ReactNode; admin?: boolean }[] = [
   { key: "fleet", label: "Fleet", icon: <DashboardOutlined /> },
+  { key: "work", label: "Work on a repo", icon: <RocketLaunchOutlined /> },
   { key: "factories", label: "Factories", icon: <FactoryOutlined /> },
   { key: "runs", label: "Runs", icon: <PlayArrowOutlined /> },
   { key: "gates", label: "Gates", icon: <PanToolOutlined /> },
@@ -366,6 +369,8 @@ function Page({ route }: { route: Route }) {
     case "factories":
       if (!rest[0]) return <FactoriesPage />;
       return <FactoryPage route={route} factory={rest[0]} rest={rest.slice(1)} />;
+    case "work":
+      return <Work />;
     case "runs":
       return <FleetRuns />;
     case "gates":

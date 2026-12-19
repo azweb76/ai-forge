@@ -1176,6 +1176,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/factories/{factory}/repository-search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Find repositories on a code host to start a run on.
+         * @description The console's repository picker. Lists the repositories the host's credential reaches (a
+         *     GitHub App's installations, or a token's own repositories), then the host's own search for
+         *     `q`, with the repository `q` names exactly (`owner/name`, `host/owner/name` or a URL) first.
+         *     A `forge serve` that runs its own runners searches github.com as the user signed in to
+         *     `gh` when the host has no credential. Each repository says whether this factory may work
+         *     on it: listed in `factory.yaml` `repositories`, or allowed by `x-forge.repositoryPolicy`.
+         *     GitHub, GitLab and Gitea hosts only (422 for others). A search the host refuses is
+         *     reported in `notes`, not as an error. Phase 10.
+         */
+        get: operations["searchRepositories"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/factories/{factory}/contributions/{contributionId}": {
         parameters: {
             query?: never;
@@ -3197,6 +3224,45 @@ export interface components {
         };
         CodeHostList: {
             hosts: components["schemas"]["CodeHost"][];
+        };
+        RepositorySearch: {
+            host: string;
+            kind: string;
+            query: string;
+            /**
+             * @description What the search authenticated with. `localLogin` is the `gh` login of a local `forge serve`.
+             * @enum {string}
+             */
+            credential: "githubApp" | "token" | "localLogin" | "none";
+            /** @description Whether the host has a credential Forge pushes and opens pull requests with. Without one, only an agent that pushes with its own token can deliver a change. */
+            forgeCanPush: boolean;
+            policy: {
+                /** @description Whether factory.yaml has `x-forge.repositoryPolicy`. Without one, only listed repositories run. */
+                declared: boolean;
+                allow: string[];
+                deny: string[];
+            };
+            repositories: components["schemas"]["FoundRepository"][];
+            /** @description Why results may be missing, such as a search the host refused. */
+            notes: string[];
+        };
+        FoundRepository: {
+            host: string;
+            owner: string;
+            name: string;
+            description?: string;
+            defaultBranch?: string;
+            webUrl?: string;
+            updatedAt?: string;
+            private: boolean;
+            fork?: boolean;
+            archived?: boolean;
+            /** @description Whether the search's credential can push to it, when the host says. */
+            canPush?: boolean;
+            /** @description Whether `createRun` would accept it for this factory. */
+            allowed: boolean;
+            /** @description Why it is allowed or refused. */
+            reason: string;
         };
         RepositoryId: {
             host: string;
@@ -5511,6 +5577,42 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    searchRepositories: {
+        parameters: {
+            query?: {
+                /** @description The code host, such as `github.com`. Defaults to the host of the factory's first `codeForges` entry. */
+                host?: string;
+                /** @description Words to search for, or a repository's `owner/name` or URL. Empty lists what the credential reaches. */
+                q?: string;
+                /** @description The most repositories to return, 1 to 50 (default 30). */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Repositories. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositorySearch"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            422: components["responses"]["Unprocessable"];
             500: components["responses"]["InternalError"];
         };
     };

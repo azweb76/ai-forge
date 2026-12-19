@@ -528,3 +528,69 @@ test("the guides open from the nav and from a page's help button", async ({ page
   await expect(diagram.locator("[data-diagram=ready] svg")).toBeVisible();
   await expect(diagram).toContainText("forge serve");
 });
+
+test("Work on a repo finds a repository, allows it in factory.yaml, and starts a run on it", async ({ page }) => {
+  // A fake GitHub API: the token's own repositories and a search.
+  const repo = (owner: string, name: string, description: string) => ({
+    name,
+    owner: { login: owner },
+    private: name === "gadgets",
+    default_branch: "main",
+    description,
+    html_url: `https://github.com/${owner}/${name}`,
+    permissions: { push: true },
+  });
+  const hub: Server = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://x");
+    res.setHeader("Content-Type", "application/json");
+    if (url.pathname === "/user/repos") res.end(JSON.stringify([repo("acme", "widgets", "The widgets"), repo("acme", "gadgets", "Gadgets for widgets")]));
+    else if (url.pathname === "/search/repositories") res.end(JSON.stringify({ items: [repo("someone", "gadget-kit", "A kit")] }));
+    else if (url.pathname === "/user") res.end(JSON.stringify({ login: "e2e" }));
+    else {
+      res.statusCode = 404;
+      res.end(JSON.stringify({ message: "Not Found" }));
+    }
+  });
+  await new Promise<void>((r) => hub.listen(0, "127.0.0.1", () => r()));
+  const hubUrl = `http://127.0.0.1:${(hub.address() as { port: number }).port}`;
+  const { factory, root } = e2eState();
+  const yamlPath = join(factory, "factory.yaml");
+  const original = readFileSync(yamlPath, "utf8");
+  const put = await api("/code-hosts/github.com", {
+    method: "PUT",
+    body: JSON.stringify({ kind: "github", apiUrl: hubUrl, cloneUrl: `file://${root}/srv/{owner}/{name}.git`, auth: { token: { secretName: "GITHUB_TOKEN" } } }),
+  });
+  expect(put.status).toBe(201);
+  let runId = "";
+  try {
+    await signIn(page);
+    await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Work on a repo" }).click();
+    await expect(page.getByRole("heading", { name: "Work on a repository", exact: true })).toBeVisible();
+    await page.getByLabel("Factory", { exact: true }).selectOption({ label: "default" });
+    const list = page.getByRole("list", { name: "Repositories" });
+    // An empty search lists what the token reaches, with the policy's answer.
+    await expect(list.getByRole("button", { name: /acme\/widgets/ })).toContainText("listed in factory.yaml repositories");
+    await page.getByLabel("Search github.com").fill("gadget");
+    await expect(list.getByRole("button", { name: /someone\/gadget-kit/ })).toBeVisible();
+    const gadgets = list.getByRole("button", { name: /acme\/gadgets/ });
+    await expect(gadgets).toContainText("Not allowed yet");
+    await gadgets.click();
+    // Allowing it writes factory.yaml's repository policy.
+    await page.getByRole("button", { name: "Allow this repository" }).click();
+    await expect(gadgets).toContainText("allowed by github.com/acme/gadgets");
+    expect(readFileSync(yamlPath, "utf8")).toContain("- github.com/acme/gadgets");
+    await page.getByLabel("Intent").fill("Add a gadget counter");
+    await page.getByLabel("Base branch (optional)").fill("main");
+    await page.getByRole("button", { name: "Start the run" }).click();
+    await expect(page).toHaveURL(/#\/factories\/default\/runs\/run_/);
+    runId = decodeURIComponent(page.url().split("/runs/")[1]);
+    const run = await api<{ intent: string; repositories: { host?: string; owner: string; name: string; base?: string }[] }>(`/factories/default/runs/${runId}`);
+    expect(run.body.intent).toBe("Add a gadget counter");
+    expect(run.body.repositories.find((r) => r.name === "gadgets")).toMatchObject({ host: "github.com", owner: "acme" });
+  } finally {
+    if (runId) await api(`/factories/default/runs/${runId}/cancel`, { method: "POST" });
+    await api("/code-hosts/github.com", { method: "DELETE" });
+    writeFileSync(yamlPath, original);
+    hub.close();
+  }
+});

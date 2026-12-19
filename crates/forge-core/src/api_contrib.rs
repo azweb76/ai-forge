@@ -179,3 +179,112 @@ pub async fn get_contribution(state: Arc<AppState>, req: Request) -> Response {
         Err(r) => r,
     }
 }
+
+/// `searchRepositories`: repositories on a code host for the console's picker, each with whether
+/// this factory may work on it (listed in factory.yaml, or allowed by `x-forge.repositoryPolicy`).
+pub async fn search_repositories(state: Arc<AppState>, req: Request) -> Response {
+    let ctx = factory_ctx(&req);
+    let q = query(&req, "q")
+        .map(|v| crate::intake::percent_decode(&v))
+        .unwrap_or_default();
+    if q.len() > 256 {
+        return problem(StatusCode::BAD_REQUEST, "q is longer than 256 characters", json!({}));
+    }
+    let limit: usize = query(&req, "limit")
+        .and_then(|l| l.parse().ok())
+        .unwrap_or(30)
+        .clamp(1, 50);
+    let checked = match crate::server::checked(ctx.root.clone()).await {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let factory = checked.tree.factory_value().cloned().unwrap_or(Value::Null);
+    let default_forge = factory
+        .get("codeForges")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(Value::as_str)
+        .unwrap_or("github")
+        .to_string();
+    let host_name = query(&req, "host")
+        .map(|h| crate::intake::percent_decode(&h).trim().to_ascii_lowercase())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| hosts::host_for_forge(&default_forge));
+    let f = factory.clone();
+    let h = host_name.clone();
+    let host = match tx(&state, move |tx, _| Ok(hosts::find(tx, Some(&f), &h)?)).await {
+        Ok(Some(h)) => h,
+        Ok(None) => {
+            return problem(
+                StatusCode::NOT_FOUND,
+                format!("`{host_name}` is not a known code host; add it with putCodeHost or x-forge.forgeHosts"),
+                json!({}),
+            );
+        }
+        Err(r) => return r,
+    };
+    // A local forge serve searches GitHub as the user signed in to gh, as its runs do.
+    let fallback = (state.local_login() && host.host == "github.com")
+        .then(|| state.secret("GITHUB_TOKEN").or_else(|| state.secret("GH_TOKEN")))
+        .flatten();
+    let st = state.clone();
+    let secrets = move |n: &str| st.secret(n);
+    let api = Api {
+        http: crate::contrib::http(),
+        host: &host,
+        secrets: &secrets,
+    };
+    let found = match api.find_repositories(&q, limit, fallback).await {
+        Ok(f) => f,
+        Err(e) => return problem(StatusCode::UNPROCESSABLE_ENTITY, e, json!({})),
+    };
+    let policy = hosts::Policy::of(&factory);
+    let listed: Vec<(String, String)> = factory
+        .get("repositories")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|r| {
+            hosts::host_for_forge(r.get("codeForge").and_then(Value::as_str).unwrap_or(&default_forge)) == host.host
+        })
+        .filter_map(|r| {
+            Some((
+                r.get("owner")?.as_str()?.to_string(),
+                r.get("name")?.as_str()?.to_string(),
+            ))
+        })
+        .collect();
+    let repositories: Vec<Value> = found
+        .repositories
+        .into_iter()
+        .map(|mut r| {
+            let id = hosts::RepoId {
+                host: host.host.clone(),
+                owner: r["owner"].as_str().unwrap_or("").to_string(),
+                name: r["name"].as_str().unwrap_or("").to_string(),
+            };
+            let (allowed, reason) = if listed.iter().any(|(o, n)| *o == id.owner && *n == id.name) {
+                (true, "listed in factory.yaml repositories".to_string())
+            } else {
+                match policy.decide(&id) {
+                    Ok(why) => (true, why),
+                    Err(why) => (false, why),
+                }
+            };
+            r["host"] = json!(id.host);
+            r["allowed"] = json!(allowed);
+            r["reason"] = json!(reason);
+            r
+        })
+        .collect();
+    json_ok(json!({
+        "host": host.host,
+        "kind": host.kind(),
+        "query": q,
+        "credential": found.credential,
+        "forgeCanPush": host.can_write(),
+        "policy": { "declared": policy.declared, "allow": policy.allow, "deny": policy.deny },
+        "repositories": repositories,
+        "notes": found.notes,
+    }))
+}
