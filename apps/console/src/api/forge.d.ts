@@ -1881,6 +1881,7 @@ export interface components {
             /** Format: date-time */
             openedAt: string;
             answer?: string;
+            /** @description `operator:` and the answering token's id, as listOperatorTokens shows it. */
             answeredBy?: string;
             /** Format: date-time */
             answeredAt?: string;

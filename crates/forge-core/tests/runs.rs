@@ -412,7 +412,9 @@ async fn the_spec_gate_holds_the_run_and_its_answer_routes() {
     assert_eq!(run["visits"][2]["next"], "plan");
     let g = &run["visits"][1]["gates"][0];
     assert_eq!(g["answer"], "revise: also cover --quiet");
-    assert!(g["answeredBy"].as_str().unwrap().starts_with("operator:"));
+    // The same id listOperatorTokens and the audit log show for the token.
+    let id = &forge_core::tokens::hash(TOKEN)[..12];
+    assert_eq!(g["answeredBy"], format!("operator:{id}"));
 }
 
 #[tokio::test]

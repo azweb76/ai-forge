@@ -3442,6 +3442,7 @@ components:
           type: string
         answeredBy:
           type: string
+          description: "`operator:` and the answering token's id, as listOperatorTokens shows it."
         answeredAt:
           type: string
           format: date-time
