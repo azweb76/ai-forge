@@ -11,6 +11,7 @@ import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import Typography from "@mui/material/Typography";
 import { A, DataTable, Diagnostics, Hint, Muted, Notice, Panel, SelectField, Status, Tone, at, usePoll, PageTitle } from "./ui";
+import { HelpHeading } from "./Docs";
 import PlayArrow from "@mui/icons-material/PlayArrow";
 
 type Suite = Schemas["SuiteView"];
@@ -47,9 +48,9 @@ export default function Benchmarks({ session, suite }: { session: Session; suite
   }
   return (
     <>
-      <PageTitle>
+      <HelpHeading variant="h1" topic="benchmarks">
         Benchmarks
-      </PageTitle>
+      </HelpHeading>
       <Panel>
         {error ? <Notice tone="bad">{error}</Notice> : null}
         {suites === null ? (

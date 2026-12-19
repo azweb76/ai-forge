@@ -1,22 +1,15 @@
 ---
 title: Build a feature with Forge
 summary: How a request becomes a pushed branch and a pull request, what works today, and a first run from start to finish.
-order: 1
+order: 2
+group: Start here
 ---
 
 # Build a feature with Forge
 
 Forge turns a request ("Add a `--verbose` flag") into a branch and a pull request. You describe the work once, as a run's intent. The factory's blueprint walks it through stages, such as spec, plan, implement, audit and handoff. Each stage is a session that a runner executes with an agent, in a fresh checkout of the repositories the run needs. A person answers gates along the way and merges the pull request at the end. Forge never merges.
 
-This guide set covers the whole path:
-
-| Guide | Read it when |
-| --- | --- |
-| [Build a feature with Forge](building-features.md) | You want the overall flow and a first run. |
-| [Point a run at any repository](repositories.md) | The work is in a repository the factory does not list yet, on GitHub or another host. |
-| [Push the branch and open the pull request](push-and-pull-requests.md) | You are setting up how the agent's commits leave the runner. |
-| [Start a feature in a new repository](new-repository.md) | The feature needs a repository that does not exist yet. |
-| [Troubleshooting](troubleshooting.md) | A run failed to start, to clone, or to push. |
+New to the words? [How Forge works](how-forge-works.md) explains each piece, with diagrams. Every guide is on the console's **Docs** page and in `docs/guides` in the repository.
 
 ## What works today
 
@@ -48,6 +41,33 @@ The example factory still lets the agent push with `GITHUB_TOKEN`, so it runs wi
 ## Your first feature, start to finish
 
 This walks the example factory in `examples/spec-driven`, which turns a request into a pull request against `acme/widgets`. Change `acme/widgets` to a repository you can push to.
+
+On your own machine, everything runs in one process:
+
+```mermaid
+flowchart LR
+  you["You<br/>console or forge CLI"] --> serve["forge serve<br/>127.0.0.1:8740"]
+  serve --> hostr["Host runner<br/>(in the same process)"]
+  serve --> dockr["Docker runner<br/>(when Docker runs)"]
+  hostr --> claude["claude<br/>your Claude Code login"]
+  dockr --> ctr["Container per session<br/>node:22-bookworm"]
+  claude --> gh["GitHub<br/>GITHUB_TOKEN from gh auth token"]
+  ctr --> gh
+```
+
+The example's blueprint, which the steps below walk:
+
+```mermaid
+flowchart TD
+  intake --> spec
+  spec --> freeze{{"gate: freeze"}}
+  freeze -->|approved| plan
+  freeze -->|revise| spec
+  plan --> implement --> audit
+  audit -->|passes| handoff
+  audit -->|fails| implement
+  handoff --> pr(["pull request"])
+```
 
 ### 1. Point the factory at your repository
 
