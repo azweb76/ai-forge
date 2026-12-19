@@ -169,6 +169,85 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Slack's form-encoded deliveries, a slash command or an interactive payload, as one JSON shape
+/// that reads like an Events API callback: `type` and `event.type` are `slash_command` or the
+/// interaction's own type (`block_actions`, `view_submission`, `shortcut`, `message_action`), and
+/// `event` carries `user`, `channel`, `text` and, for a slash command, `command`. The interaction
+/// itself is kept under `interaction`. `Err` is a 400 detail.
+pub fn slack_form(body: &[u8]) -> Result<Value, String> {
+    let text = std::str::from_utf8(body).map_err(|_| "the Slack form is not UTF-8".to_string())?;
+    let mut form = Map::new();
+    for pair in text.split('&').filter(|p| !p.is_empty()) {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        form.insert(percent_decode(k), json!(percent_decode(v)));
+    }
+    let f = |k: &str| form.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    if let Some(raw) = form.get("payload").and_then(Value::as_str) {
+        let i: Value =
+            serde_json::from_str(raw).map_err(|e| format!("the Slack interaction payload is not JSON: {e}"))?;
+        let s = |ptr: &str| i.pointer(ptr).and_then(Value::as_str).unwrap_or("").to_string();
+        let kind = s("/type");
+        if kind.is_empty() {
+            return Err("the Slack interaction has no type".into());
+        }
+        // The words a person chose or typed: the message, the buttons' values, the form's fields.
+        let mut words: Vec<String> = Vec::new();
+        for ptr in ["/message/text", "/callback_id"] {
+            let t = s(ptr);
+            if !t.is_empty() {
+                words.push(t);
+            }
+        }
+        for a in i.pointer("/actions").and_then(Value::as_array).into_iter().flatten() {
+            for ptr in ["/value", "/selected_option/value", "/text/text"] {
+                if let Some(t) = a.pointer(ptr).and_then(Value::as_str) {
+                    words.push(t.to_string());
+                }
+            }
+        }
+        if let Some(blocks) = i.pointer("/view/state/values").and_then(Value::as_object) {
+            for fields in blocks.values().filter_map(Value::as_object) {
+                for field in fields.values() {
+                    for ptr in ["/value", "/selected_option/value"] {
+                        if let Some(t) = field.pointer(ptr).and_then(Value::as_str) {
+                            words.push(t.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        let channel = Some(s("/channel/id"))
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| s("/container/channel_id"));
+        return Ok(json!({
+            "type": kind,
+            "trigger_id": s("/trigger_id"),
+            "event": {
+                "type": kind,
+                "user": s("/user/id"),
+                "channel": channel,
+                "text": words.join("\n"),
+            },
+            "interaction": i,
+        }));
+    }
+    if f("command").is_empty() {
+        return Err("the Slack form is neither a slash command nor an interaction".into());
+    }
+    Ok(json!({
+        "type": "slash_command",
+        "trigger_id": f("trigger_id"),
+        "team_id": f("team_id"),
+        "event": {
+            "type": "slash_command",
+            "command": f("command"),
+            "text": f("text"),
+            "user": f("user_id"),
+            "channel": f("channel_id"),
+        },
+    }))
+}
+
 /// Checks a signed delivery under `scheme`.
 pub fn check_signature(scheme: &str, secret: &str, inc: &Incoming) -> Result<(), Refused> {
     let missing = |h: &str| Refused::Credential(format!("the delivery has no {h} header"));
@@ -418,6 +497,15 @@ pub fn provider_delivery(provider: &str, headers: &HeaderMap, payload: &Value) -
                 let id = s(payload, "/event_id");
                 Ok(ProviderDelivery::Event {
                     event,
+                    supported: true,
+                    delivery_id: (!id.is_empty()).then(|| id.chars().take(200).collect()),
+                })
+            }
+            // Form-encoded deliveries, after `slack_form`.
+            kind @ ("slash_command" | "block_actions" | "view_submission" | "shortcut" | "message_action") => {
+                let id = s(payload, "/trigger_id");
+                Ok(ProviderDelivery::Event {
+                    event: kind.to_string(),
                     supported: true,
                     delivery_id: (!id.is_empty()).then(|| id.chars().take(200).collect()),
                 })
@@ -674,6 +762,7 @@ impl Event<'_> {
                     .collect(),
             ),
             ("slack", _, "user_ids") => Some(s("/event/user")),
+            ("slack", "slash_command", "commands") => Some(s("/event/command")),
             ("slack", _, "emojis") => Some(s("/event/reaction")),
             ("slack", _, "item_user_ids") => Some(s("/event/item_user")),
             // Linear: the payload's `data` is the issue, or a comment with its `issue`.

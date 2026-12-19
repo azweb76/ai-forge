@@ -77,6 +77,27 @@ pub(crate) async fn body_bytes(req: Request) -> Result<axum::body::Bytes, Respon
     })
 }
 
+/// The raw body of a request that says it is a form (`application/x-www-form-urlencoded`), up to
+/// 1 MiB. Only Slack's signed deliveries take one.
+pub(crate) async fn form_bytes(req: Request) -> Result<axum::body::Bytes, Response> {
+    axum::body::to_bytes(req.into_body(), MAX_BODY).await.map_err(|_| {
+        problem(
+            StatusCode::BAD_REQUEST,
+            "the body is too large or unreadable",
+            json!({}),
+        )
+    })
+}
+
+/// Whether `headers` say the body is a form.
+pub(crate) fn is_form(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/x-www-form-urlencoded"))
+}
+
 /// The `n`th path segment, percent-decoded.
 pub(crate) fn segment(req: &Request, n: usize) -> String {
     let raw = req.uri().path().split('/').nth(n).unwrap_or("");

@@ -39,6 +39,14 @@ const GITLAB: &str = "gitlab-hook-token";
 
 const AUTOMATIONS: &[(&str, &str)] = &[
     (
+        "automations/slack-command/automation.md",
+        "---\ntriggers:\n  - provider: slack\n    event: slash_command\n    filter:\n      commands: [/forge]\n      channel_ids: [C0FORGE]\n---\nSomeone typed a command in Slack.\n",
+    ),
+    (
+        "automations/slack-button/automation.md",
+        "---\ntriggers:\n  - provider: slack\n    event: block_actions\n    filter:\n      keywords: [approve-dry-run]\n---\nSomeone pressed a button in Slack.\n",
+    ),
+    (
         "automations/gitlab-mr/automation.md",
         "---\ntriggers:\n  - provider: gitlab\n    event: merge_request_opened\n    filter:\n      repos: [acme/widgets]\n      base_branches: [main]\n---\nA merge request asks for a review.\n",
     ),
@@ -155,6 +163,26 @@ impl Forge {
             body.as_bytes(),
         )
         .await
+    }
+
+    /// A signed Slack form: a slash command or an interaction.
+    async fn slack_form(&self, body: &str, secret: &str) -> (u16, Value) {
+        let ts = (self.state.now() / 1000).to_string();
+        let sig = format!(
+            "v0={}",
+            hex(&hmac_sha256(secret.as_bytes(), format!("v0:{ts}:{body}").as_bytes()))
+        );
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/factories/default/providers/slack/events")
+            .header("host", "127.0.0.1:8740")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("x-slack-request-timestamp", ts)
+            .header("x-slack-signature", sig)
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let (resp, v) = send_json(&self.app, req).await;
+        (resp.status().as_u16(), v)
     }
 
     async fn linear(&self, delivery: &str, payload: &Value, secret: &str) -> (u16, Value) {
@@ -335,6 +363,68 @@ async fn a_slack_mention_opens_one_run_and_the_url_check_is_answered() {
     // A wrong secret is refused and writes nothing.
     let (status, _) = f.slack(&slack_mention("dry-run", "Ev3"), "wrong").await;
     assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn a_slack_slash_command_and_a_button_press_open_runs() {
+    let f = Forge::new(&["slack"], None).await;
+    let command =
+        "token=x&team_id=T1&channel_id=C0FORGE&user_id=U1&command=%2Fforge&text=add+a+--dry-run+flag&trigger_id=tr.1";
+    let (status, out) = f.slack_form(command, "not-the-secret").await;
+    assert_eq!(status, 401, "{out:#}");
+    let (status, out) = f.slack_form(command, SLACK).await;
+    // Slack wants 200, and shows the text to the person who typed the command.
+    assert_eq!(status, 200, "{out:#}");
+    assert_eq!(out["status"], "dispatched", "{out:#}");
+    assert_eq!(out["response_type"], "ephemeral");
+    assert_eq!(out["text"], "Forge started a run for it.");
+    assert_matches_schema("ProviderEventAnswer", &out);
+    let s = f.claim().await;
+    let d = &s["packet"]["materials"]["delivery"];
+    assert_eq!(d["event"], "slash_command", "{d:#}");
+    assert_eq!(d["body"], "add a --dry-run flag", "{d:#}");
+    let (_, out) = f.slack_form(command, SLACK).await;
+    assert_eq!(out["status"], "duplicate", "{out:#}");
+    // Another command, or the same one in another channel, does not match.
+    let other = "team_id=T1&channel_id=C0FORGE&user_id=U1&command=%2Fdeploy&text=now&trigger_id=tr.2";
+    let (_, out) = f.slack_form(other, SLACK).await;
+    assert_eq!(out["status"], "no-match", "{out:#}");
+    assert_eq!(
+        out["text"],
+        "Forge took the command; no automation started a run for it."
+    );
+
+    // A button press: an interactive payload in `payload`, answered 200 with no text.
+    let press = json!({
+        "type": "block_actions",
+        "trigger_id": "tr.3",
+        "user": { "id": "U1" },
+        "channel": { "id": "C0FORGE" },
+        "message": { "text": "Ready to start?" },
+        "actions": [{ "action_id": "go", "value": "approve-dry-run" }]
+    });
+    let body = format!("payload={}", urlencode(&press.to_string()));
+    let (status, out) = f.slack_form(&body, SLACK).await;
+    assert_eq!(status, 200, "{out:#}");
+    assert_eq!(out["status"], "dispatched", "{out:#}");
+    assert!(out.get("text").is_none(), "{out:#}");
+    let s = f.claim().await;
+    let d = &s["packet"]["materials"]["delivery"];
+    assert_eq!(d["event"], "block_actions", "{d:#}");
+    assert!(d["body"].as_str().unwrap().contains("approve-dry-run"), "{d:#}");
+    // A form that is neither is a 400, once its signature checks out.
+    let (status, _) = f.slack_form("hello=there", SLACK).await;
+    assert_eq!(status, 400);
+    assert_eq!(f.runs().await.len(), 2);
+}
+
+fn urlencode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 #[tokio::test]

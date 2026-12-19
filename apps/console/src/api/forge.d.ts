@@ -614,6 +614,12 @@ export interface paths {
          *       `v0:{X-Slack-Request-Timestamp}:{body}`, at most 5 minutes old. The event is the inner
          *       `event.type`, such as `app_mention`; `event_id` is the idempotency key. A
          *       `url_verification` request is answered with its `challenge` (200) and not recorded.
+         *       Slash commands and interactive payloads come as signed `application/x-www-form-urlencoded`
+         *       forms, under the same signature (the request body below documents only JSON, since the
+         *       generated clients take one media type). A slash command is the event `slash_command`; an
+         *       interaction is its own `type` (`block_actions`, `view_submission`, `shortcut`,
+         *       `message_action`). `trigger_id` is the idempotency key. Both are answered 200, as Slack
+         *       asks, and a slash command's answer carries `text` for the person who typed it.
          *     - `linear` (phase 8): `Linear-Signature`, hex HMAC-SHA256 of the body, and
          *       `webhookTimestamp` at most 5 minutes old. The event is the payload's `type` and
          *       `action` in snake case, such as `issue_created`; `Linear-Delivery` is the idempotency
@@ -1802,6 +1808,10 @@ export interface components {
             /** @description Runs the delivery opened; for a duplicate, those the first delivery opened. */
             runs: string[];
             detail?: string;
+            /** @description `ephemeral`, on the answer to a Slack slash command. */
+            response_type?: string;
+            /** @description What Slack shows the person who typed a slash command. */
+            text?: string;
         };
         /**
          * @description `dispatched` opened at least one run. `no-match` found no enabled automation whose
@@ -4625,7 +4635,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description A Slack `url_verification` request, answered with its challenge. */
+            /** @description A Slack `url_verification` request, answered with its challenge, or a Slack slash command or interaction, accepted and recorded. */
             200: {
                 headers: {
                     [name: string]: unknown;

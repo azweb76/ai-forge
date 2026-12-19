@@ -527,7 +527,13 @@ pub async fn ingest_provider_event(state: Arc<AppState>, req: Request) -> Respon
         ));
     }
     let headers: HeaderMap = req.headers().clone();
-    let bytes = match body_bytes(req).await {
+    // Slack sends slash commands and interactions as signed forms; every other delivery is JSON.
+    let form = provider == "slack" && crate::api_runs::is_form(&headers);
+    let bytes = match if form {
+        crate::api_runs::form_bytes(req).await
+    } else {
+        body_bytes(req).await
+    } {
         Ok(b) => b,
         Err(r) => return r,
     };
@@ -591,9 +597,16 @@ pub async fn ingest_provider_event(state: Arc<AppState>, req: Request) -> Respon
     if let Err(r) = intake::check_provider(&provider, &secret, &inc) {
         return refused(&state, OP, &factory, &provider, r);
     }
-    let payload = match payload(&bytes) {
-        Ok(p) => p,
-        Err(r) => return r,
+    let payload = if form {
+        match intake::slack_form(&bytes) {
+            Ok(p) => p,
+            Err(e) => return problem(StatusCode::BAD_REQUEST, e, json!({})),
+        }
+    } else {
+        match payload(&bytes) {
+            Ok(p) => p,
+            Err(r) => return r,
+        }
     };
     let (event, supported, delivery_id) = match intake::provider_delivery(&provider, &headers, &payload) {
         Ok(intake::ProviderDelivery::Handshake(body)) => {
@@ -632,8 +645,35 @@ pub async fn ingest_provider_event(state: Arc<AppState>, req: Request) -> Respon
         checked,
         tracked,
     };
-    accept(&state, d).await
+    let slash = d.event == "slash_command";
+    let resp = accept(&state, d).await;
+    if !form || resp.status() != StatusCode::ACCEPTED {
+        return resp;
+    }
+    // Slack wants 200 within three seconds, and shows a slash command's answer to the person
+    // who typed it.
+    let body = axum::body::to_bytes(resp.into_body(), MAX_ANSWER)
+        .await
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .unwrap_or_else(|| json!({}));
+    let mut answer = body.as_object().cloned().unwrap_or_default();
+    if slash {
+        let runs = body["runs"].as_array().map(Vec::len).unwrap_or(0);
+        let text = match (body["status"].as_str(), runs) {
+            (Some("duplicate"), _) => "Forge already has this command.".to_string(),
+            (_, 0) => "Forge took the command; no automation started a run for it.".to_string(),
+            (_, 1) => "Forge started a run for it.".to_string(),
+            (_, n) => format!("Forge started {n} runs for it."),
+        };
+        answer.insert("response_type".into(), json!("ephemeral"));
+        answer.insert("text".into(), json!(text));
+    }
+    (StatusCode::OK, axum::Json(Value::Object(answer))).into_response()
 }
+
+/// The most of an intake answer re-read to answer Slack.
+const MAX_ANSWER: usize = 64 * 1024;
 
 // ---- the delivery log ----------------------------------------------------------------------
 

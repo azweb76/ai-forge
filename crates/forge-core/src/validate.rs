@@ -101,6 +101,8 @@ pub fn known_filter_keys(provider: &str) -> Option<&'static [&'static str]> {
             "keywords",
             "emojis",
             "item_user_ids",
+            // Forge's own: the slash command, such as `/forge`, for `slash_command` events.
+            "commands",
         ],
         "teams" => &["team_ids", "channel_ids", "user_ids", "keywords"],
         "azure_devops" => &[
