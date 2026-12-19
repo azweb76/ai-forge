@@ -46,6 +46,11 @@ if [ -n "${HTTPS_PROXY:-}" ]; then
   read -r status <&4
   case "$status" in *" 403 "*) echo "the proxy refused the Forge API" ;; *) echo "proxy said: $status" >&2; exit 8 ;; esac
   exec 4<&-
+  # Another service on the runner's machine answers on the gateway, beside the proxy.
+  if timeout 3 bash -c "exec 3<>/dev/tcp/${p%:*}/HOST_SERVICE_PORT" 2>/dev/null; then
+    echo "reached another service on the gateway" >&2; exit 10
+  fi
+  echo "the gateway answers only the proxy"
 fi
 r=$FORGE_RESULT
 case "$FORGE_SESSION_KIND:$FORGE_STAGE" in
@@ -392,7 +397,13 @@ fn docker_runners_here_and_over_tls_take_the_example_to_a_pull_request() {
         &factory,
     );
     // The example's linux runner, with a small image whose setup installs the fake agent.
-    let agent = AGENT.replace("API_HOST", &ip.to_string());
+    // A service on this machine listening on every address, which egress containers must not
+    // reach through the network's gateway.
+    let host_service = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
+    let agent = AGENT.replace("API_HOST", &ip.to_string()).replace(
+        "HOST_SERVICE_PORT",
+        &host_service.local_addr().unwrap().port().to_string(),
+    );
     let mut setup = String::from("cat > /usr/local/bin/fake-agent <<'AGENT'\n");
     setup.push_str(&agent);
     setup.push_str("AGENT\nchmod 755 /usr/local/bin/fake-agent\nsleep 1\n");
@@ -482,6 +493,7 @@ fn docker_runners_here_and_over_tls_take_the_example_to_a_pull_request() {
         assert!(log.contains("token is [secret:GITHUB_TOKEN]"), "{log}");
         assert!(!log.contains(GITHUB));
         assert!(log.contains("the proxy refused the Forge API"), "{log}");
+        assert!(log.contains("the gateway answers only the proxy"), "{log}");
         assert!(log.contains("forge egress: refused"), "{log}");
         assert_eq!(std::fs::read_dir(runner.workdir.join("sessions")).unwrap().count(), 0);
     }

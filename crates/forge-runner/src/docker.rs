@@ -15,6 +15,13 @@
 //! network has no route out, the proxy refuses the API's host and addresses, and the runner
 //! refuses to start when the API answers on the network's gateway (a server listening on every
 //! address of this machine).
+//!
+//! The gateway is this machine, so any other service listening on every address answers there
+//! too, and so do the other containers on the network. Before anything runs in an egress
+//! container, a short-lived helper that shares its network namespace, with `NET_ADMIN` (which the
+//! session's own container never has), loads rules that let it reach only loopback and the
+//! proxy's port on the gateway. A container whose rules fail to load is removed and the attempt
+//! fails.
 
 use crate::client::types;
 use crate::proxy::{Egress, Platform, Proxy};
@@ -33,7 +40,30 @@ pub struct Docker {
     pull_always: bool,
     network: String,
     proxy: Proxy,
+    gateway: IpAddr,
+    /// The image that loads each egress container's rules; `None` when turned off.
+    firewall: Option<String>,
 }
+
+/// The image built for the fence when `--docker-firewall-image` names none.
+pub const FIREWALL_IMAGE: &str = "forge-egress-firewall:1";
+const FIREWALL_DOCKERFILE: &str = "FROM alpine:3.20\nRUN apk add --no-cache iptables ip6tables\n";
+
+/// The IPv4 rules for an egress container: loopback (Docker's DNS), and the proxy.
+pub fn fence_v4(gateway: IpAddr, proxy_port: u16) -> String {
+    format!(
+        "*filter\n:INPUT ACCEPT [0:0]\n:FORWARD DROP [0:0]\n:OUTPUT DROP [0:0]\n\
+         -A OUTPUT -o lo -j ACCEPT\n\
+         -A OUTPUT -d {gateway}/32 -p tcp --dport {proxy_port} -j ACCEPT\n\
+         -A OUTPUT -p tcp -j REJECT --reject-with tcp-reset\n\
+         -A OUTPUT -j REJECT\n\
+         COMMIT\n"
+    )
+}
+
+/// The IPv6 rules: loopback only.
+pub const FENCE_V6: &str = "*filter\n:INPUT ACCEPT [0:0]\n:FORWARD DROP [0:0]\n:OUTPUT DROP [0:0]\n\
+     -A OUTPUT -o lo -j ACCEPT\n-A OUTPUT -j REJECT\nCOMMIT\n";
 
 /// The output of a docker command that must succeed.
 async fn docker(cli: &str, args: &[&str]) -> anyhow::Result<String> {
@@ -179,12 +209,86 @@ impl Docker {
             "forge runner: egress proxy on {} for the `{network}` network",
             proxy.addr()
         );
+        let firewall = match args.docker_firewall_image.trim() {
+            "off" => {
+                eprintln!(
+                    "forge runner: warning: --docker-firewall-image off, so egress containers can reach every \
+                     service on this machine that answers on {gateway}, and each other"
+                );
+                None
+            }
+            "" => {
+                if docker(&cli, &["image", "inspect", FIREWALL_IMAGE]).await.is_err() {
+                    eprintln!("forge runner: building {FIREWALL_IMAGE} for the egress fence");
+                    let mut cmd = tokio::process::Command::new(&cli);
+                    cmd.args(["build", "--quiet", "--tag", FIREWALL_IMAGE, "-"]);
+                    if !run_quiet(cmd, FIREWALL_DOCKERFILE.as_bytes()).await? {
+                        bail!(
+                            "could not build {FIREWALL_IMAGE}; name an image with iptables-restore in \
+                             --docker-firewall-image, or pass `off`"
+                        );
+                    }
+                }
+                Some(FIREWALL_IMAGE.to_string())
+            }
+            image => Some(image.to_string()),
+        };
         Ok(Docker {
             cli,
             pull_always: args.pull == "always",
             network,
             proxy,
+            gateway,
+            firewall,
         })
+    }
+
+    /// Loads the egress fence into `container`'s network namespace.
+    async fn fence(&self, container: &str, image: &str) -> anyhow::Result<()> {
+        let ns = format!("container:{container}");
+        let restore = |prog: &str| {
+            let mut cmd = tokio::process::Command::new(&self.cli);
+            cmd.args([
+                "run",
+                "--rm",
+                "-i",
+                "--network",
+                &ns,
+                "--cap-drop",
+                "ALL",
+                "--cap-add",
+                "NET_ADMIN",
+                "--cap-add",
+                "NET_RAW",
+                "--entrypoint",
+                prog,
+                image,
+            ]);
+            cmd
+        };
+        let v4 = fence_v4(self.gateway, self.proxy.addr().port());
+        if !run_quiet(restore("iptables-restore"), v4.as_bytes()).await? {
+            bail!("iptables-restore failed in {image}");
+        }
+        // A namespace with no IPv6 has nothing to fence; one with IPv6 must take the rules.
+        if !run_quiet(restore("ip6tables-restore"), FENCE_V6.as_bytes()).await? {
+            let v6 = docker(
+                &self.cli,
+                &[
+                    "exec",
+                    container,
+                    "sh",
+                    "-c",
+                    "cat /proc/net/if_inet6 2>/dev/null | grep -v ' lo$' || true",
+                ],
+            )
+            .await
+            .unwrap_or_default();
+            if !v6.trim().is_empty() {
+                bail!("ip6tables-restore failed in {image}, and the container has IPv6");
+            }
+        }
+        Ok(())
     }
 
     async fn pull(&self, image: &str, spec_linux: Option<&Value>, ws_parent: &Path) -> anyhow::Result<()> {
@@ -410,6 +514,11 @@ impl Docker {
         if let Err(e) = docker(&self.cli, &refs).await {
             return Outcome::failed(125, format!("could not start a container from {image}: {e:#}"));
         }
+        if let (Egress::Proxy(_), Some(image)) = (egress, &self.firewall)
+            && let Err(e) = self.fence(name, image).await
+        {
+            return Outcome::failed(125, format!("could not fence the container's network: {e:#}"));
+        }
         if let Egress::Proxy(policy) = egress {
             match self.ip(name).await {
                 Some(ip) => self.proxy.add(ip, policy.clone(), Some(log.sender())),
@@ -521,6 +630,17 @@ async fn run_quiet(mut cmd: tokio::process::Command, stdin: &[u8]) -> std::io::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fence_lets_out_only_loopback_and_the_proxy() {
+        let v4 = fence_v4("172.18.0.1".parse().unwrap(), 41234);
+        assert!(v4.contains(":OUTPUT DROP"));
+        assert!(v4.contains("-A OUTPUT -o lo -j ACCEPT"));
+        assert!(v4.contains("-A OUTPUT -d 172.18.0.1/32 -p tcp --dport 41234 -j ACCEPT"));
+        assert_eq!(v4.matches(" -j ACCEPT").count(), 2);
+        assert!(v4.ends_with("COMMIT\n"));
+        assert_eq!(FENCE_V6.matches(" -j ACCEPT").count(), 1);
+    }
 
     #[test]
     fn registries() {

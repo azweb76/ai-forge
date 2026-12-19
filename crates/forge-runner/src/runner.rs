@@ -186,6 +186,11 @@ pub struct RunnerArgs {
     /// The internal Docker network containers join when their policy allows some egress.
     #[arg(long, default_value = "forge-egress")]
     pub docker_network: String,
+    /// The image whose `iptables-restore` fences each egress container to the proxy (docker
+    /// provider). Empty: build `forge-egress-firewall` from Alpine once. `off`: no fence, so
+    /// containers can reach every service on this machine that answers on the network's gateway.
+    #[arg(long, env = "FORGE_RUNNER_DOCKER_FIREWALL_IMAGE", default_value = "")]
+    pub docker_firewall_image: String,
     /// The OS this machine runs sessions on, advertised at registration. Defaults to this
     /// machine's own. The runner refuses a session whose runner file asks for another.
     #[arg(long, value_enum)]
