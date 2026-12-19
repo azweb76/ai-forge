@@ -596,7 +596,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Receive an event from a first-party provider such as GitHub, Slack, Linear or Jira.
+         * Receive an event from a first-party provider such as GitHub, GitLab, Slack, Linear or Jira.
          * @description Authenticated by the provider's signature, not a Forge credential. Each factory has its
          *     own URL, and its secret is the value of the environment variable that `factory.yaml`
          *     names in `x-forge.providers.<provider>.secretName`. A bad or missing signature is 401
@@ -605,6 +605,11 @@ export interface paths {
          *     - `github` (phase 5): `X-Hub-Signature-256`; `X-GitHub-Delivery` is the idempotency key.
          *       `issues` with action `labeled` is the Forge event `issue_labeled`. Other events are
          *       recorded as `unsupported`. A `ping` is answered and not recorded.
+         *     - `gitlab` (phase 8): the project's secret token, unchanged, in `X-Gitlab-Token`;
+         *       `X-Gitlab-Event-UUID` is the idempotency key. Merge requests and issues are
+         *       `merge_request_<action>` and `issue_<action>` in the past tense, such as
+         *       `merge_request_opened`; comments are `note_created` and pushes `push`. Other kinds
+         *       are recorded as `unsupported`.
          *     - `slack` (phase 8): the Events API's `X-Slack-Signature` over
          *       `v0:{X-Slack-Request-Timestamp}:{body}`, at most 5 minutes old. The event is the inner
          *       `event.type`, such as `app_mention`; `event_id` is the idempotency key. A
@@ -1317,7 +1322,8 @@ export interface components {
         /**
          * @description Which phase executes a resource, and whether that phase has landed here. `active` is
          *     also false for an automation with a trigger provider that no phase executes, such as
-         *     `gitlab`; Forge executes `github`, `webhook`, `schedule`, `slack`, `linear` and `jira`.
+         *     `teams`; Forge executes `github`, `gitlab`, `webhook`, `schedule`, `slack`, `linear` and
+         *     `jira`.
          */
         Execution: {
             /** Format: int32 */
@@ -4608,7 +4614,7 @@ export interface operations {
             path: {
                 /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
                 factory: components["parameters"]["FactoryId"];
-                /** @description The provider. Phase 5 takes `github`; phase 8 adds `slack`, `linear`, and `jira`. */
+                /** @description The provider. Phase 5 takes `github`; phase 8 adds `gitlab`, `slack`, `linear`, and `jira`. */
                 provider: string;
             };
             cookie?: never;

@@ -79,7 +79,7 @@ pub fn known_filter_keys(provider: &str) -> Option<&'static [&'static str]> {
             "states",
             "contexts",
         ],
-        "gitlab" => &["repos", "actions", "base_branches", "branches"],
+        "gitlab" => &["repos", "actions", "base_branches", "branches", "keywords"],
         "linear" => &[
             "team_ids",
             "teams",
@@ -1071,10 +1071,10 @@ impl<'a> Ctx<'a> {
                 }
                 let tp = format!("/triggers/{i}/provider");
                 // Only the providers the server takes events from are checked here.
-                if !matches!(provider.as_str(), "github" | "slack" | "linear" | "jira") {
+                if !crate::intake::EVENT_PROVIDERS.contains(&provider.as_str()) {
                     continue;
                 }
-                if provider != "github" && !integrations.contains(&provider) {
+                if !matches!(provider.as_str(), "github" | "gitlab") && !integrations.contains(&provider) {
                     self.warn(
                         "provider-integration",
                         &a.file,

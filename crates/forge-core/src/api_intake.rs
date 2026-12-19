@@ -538,8 +538,9 @@ pub async fn ingest_provider_event(state: Arc<AppState>, req: Request) -> Respon
             json!({}),
         );
     };
-    // Phase 8: Slack, Linear and Jira are integrations the factory opts into.
-    if provider != "github" {
+    // Phase 8: Slack, Linear and Jira are integrations the factory opts into. GitHub and GitLab
+    // are code hosts, which need only their secret.
+    if !matches!(provider.as_str(), "github" | "gitlab") {
         let listed = checked
             .tree
             .factory_value()

@@ -18,7 +18,7 @@ pub const MAX_MATERIAL: usize = 64 * 1024;
 /// Signature schemes `authMode: signature` accepts.
 pub const SIGNATURE_SCHEMES: [&str; 5] = ["github", "sentry", "standard-webhooks", "stripe", "pagerduty"];
 /// First-party providers `ingestProviderEvent` accepts.
-pub const EVENT_PROVIDERS: [&str; 4] = ["github", "slack", "linear", "jira"];
+pub const EVENT_PROVIDERS: [&str; 5] = ["github", "gitlab", "slack", "linear", "jira"];
 
 // ---- HMAC ----------------------------------------------------------------------------------
 
@@ -266,13 +266,21 @@ pub fn check_signature(scheme: &str, secret: &str, inc: &Incoming) -> Result<(),
 }
 
 /// Checks a delivery for `ingestProviderEvent`. GitHub uses the webhook scheme of the same name;
-/// Slack, Linear and Jira each sign their own way (phase 8).
+/// GitLab sends its secret token as is; Slack, Linear and Jira each sign their own way (phase 8).
 pub fn check_provider(provider: &str, secret: &str, inc: &Incoming) -> Result<(), Refused> {
     let missing = |h: &str| Refused::Credential(format!("the delivery has no {h} header"));
     let wrong = || Refused::Credential("the signature does not match".into());
     let mac = |msg: &[u8]| hmac_sha256(secret.as_bytes(), msg);
     match provider {
         "github" => check_signature("github", secret, inc),
+        // https://docs.gitlab.com/user/project/integrations/webhooks/#create-a-webhook: the
+        // project's secret token comes back unchanged in `X-Gitlab-Token`.
+        "gitlab" => {
+            let token = inc.header("x-gitlab-token").ok_or_else(|| missing("X-Gitlab-Token"))?;
+            ct_eq(token.as_bytes(), secret.as_bytes())
+                .then_some(())
+                .ok_or_else(|| Refused::Credential("the token does not match".into()))
+        }
         // https://api.slack.com/authentication/verifying-requests-from-slack
         "slack" => {
             let ts = inc
@@ -360,6 +368,42 @@ pub fn provider_delivery(provider: &str, headers: &HeaderMap, payload: &Value) -
                 event,
                 supported,
                 delivery_id: delivery_id(headers, Some("x-github-delivery")),
+            })
+        }
+        // Events by `object_kind`. Merge requests and issues carry their action in the name, as
+        // GitHub's do: `merge_request_opened`, `issue_closed`. A comment is `note_created`.
+        "gitlab" => {
+            let kind = s(payload, "/object_kind");
+            if kind.is_empty() {
+                return Err("the GitLab delivery has no object_kind".into());
+            }
+            let action = s(payload, "/object_attributes/action");
+            let (event, supported) = match kind.as_str() {
+                "merge_request" | "issue" | "work_item" => {
+                    let past = match action.as_str() {
+                        "open" => "opened",
+                        "close" => "closed",
+                        "reopen" => "reopened",
+                        "update" => "updated",
+                        "merge" => "merged",
+                        "approved" | "approval" => "approved",
+                        "unapproved" | "unapproval" => "unapproved",
+                        "" => "updated",
+                        other => other,
+                    };
+                    let kind = if kind == "work_item" { "issue" } else { kind.as_str() };
+                    (format!("{kind}_{past}"), true)
+                }
+                "note" => ("note_created".to_string(), true),
+                "push" => ("push".to_string(), true),
+                other => (other.to_string(), false),
+            };
+            let id = delivery_id(headers, Some("x-gitlab-event-uuid"))
+                .or_else(|| delivery_id(headers, Some("idempotency-key")));
+            Ok(ProviderDelivery::Event {
+                event,
+                supported,
+                delivery_id: id,
             })
         }
         "slack" => match s(payload, "/type").as_str() {
@@ -500,6 +544,7 @@ impl Event<'_> {
         }
         let paths: &[&str] = match self.provider {
             "github" => &["/issue/title", "/pull_request/title"],
+            "gitlab" => &["/object_attributes/title", "/merge_request/title", "/issue/title"],
             "linear" => &["/data/title"],
             "jira" => &["/issue/fields/summary"],
             _ => &[
@@ -529,6 +574,10 @@ impl Event<'_> {
         };
         match self.provider {
             "github" => text("/issue/body"),
+            "gitlab" => match self.payload.pointer("/object_attributes/note") {
+                Some(_) => text("/object_attributes/note"),
+                None => text("/object_attributes/description"),
+            },
             "slack" => text("/event/text"),
             "linear" => match self.payload.pointer("/data/description") {
                 Some(_) => text("/data/description"),
@@ -570,6 +619,10 @@ impl Event<'_> {
                 Some(format!("{site}/browse/{key}"))
             }
             "slack" => None,
+            "gitlab" => p
+                .pointer("/object_attributes/url")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             _ => p
                 .pointer("/issue/html_url")
                 .or_else(|| p.pointer("/data/issue/web_url"))
@@ -599,6 +652,21 @@ impl Event<'_> {
             ("github", "issue_labeled", "states") => Some(s("/issue/state")),
             ("webhook", _, "webhook") => Some(self.webhook.map(|w| json!(w)).into_iter().collect()),
             // Slack: the channel is the message's or, for a reaction, the item's.
+            ("gitlab", _, "repos") => Some(s("/project/path_with_namespace")),
+            ("gitlab", "push", "actions") => None,
+            ("gitlab", _, "actions") => Some(s("/object_attributes/action")),
+            ("gitlab", "push", "branches") => Some(
+                p.pointer("/ref")
+                    .and_then(Value::as_str)
+                    .and_then(|r| r.strip_prefix("refs/heads/"))
+                    .map(|b| json!(b))
+                    .into_iter()
+                    .collect(),
+            ),
+            ("gitlab", e, "branches") if e.starts_with("merge_request") => Some(s("/object_attributes/source_branch")),
+            ("gitlab", e, "base_branches") if e.starts_with("merge_request") => {
+                Some(s("/object_attributes/target_branch"))
+            }
             ("slack", _, "channel_ids" | "channels") => Some(
                 s("/event/channel")
                     .into_iter()
@@ -723,7 +791,7 @@ fn check(event: &Event, key: &str, expected: &Value) -> Result<Option<Value>, St
                 "Linear's webhook payload does not list mentions, so Forge cannot filter on mentioned_user_ids".into(),
             );
         }
-        ("github" | "slack" | "linear" | "jira", "keywords") => {
+        ("github" | "gitlab" | "slack" | "linear" | "jira", "keywords") => {
             let words = wanted(expected).ok_or("keywords takes a word or a list of words")?;
             let text = event.text().to_lowercase();
             let hit = words

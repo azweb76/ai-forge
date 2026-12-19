@@ -30,11 +30,18 @@ fn secrets() -> server::SecretSource {
         "SLACK_SIGNING_SECRET" => Some(SLACK.to_string()),
         "LINEAR_WEBHOOK_SECRET" => Some(LINEAR.to_string()),
         "JIRA_WEBHOOK_SECRET" => Some(JIRA.to_string()),
+        "GITLAB_WEBHOOK_TOKEN" => Some(GITLAB.to_string()),
         _ => None,
     })
 }
 
+const GITLAB: &str = "gitlab-hook-token";
+
 const AUTOMATIONS: &[(&str, &str)] = &[
+    (
+        "automations/gitlab-mr/automation.md",
+        "---\ntriggers:\n  - provider: gitlab\n    event: merge_request_opened\n    filter:\n      repos: [acme/widgets]\n      base_branches: [main]\n---\nA merge request asks for a review.\n",
+    ),
     (
         "automations/slack-mention/automation.md",
         "---\ntriggers:\n  - provider: slack\n    event: app_mention\n    filter:\n      channel_ids: [C0FORGE]\n      keywords: [dry-run]\n---\nSomeone asked for a change in Slack.\n",
@@ -59,6 +66,8 @@ const PROVIDERS: &str = "x-forge:
       secretName: LINEAR_WEBHOOK_SECRET
     jira:
       secretName: JIRA_WEBHOOK_SECRET
+    gitlab:
+      secretName: GITLAB_WEBHOOK_TOKEN
 ";
 
 struct Forge {
@@ -155,6 +164,24 @@ impl Forge {
             "/factories/default/providers/linear/events",
             &[("linear-delivery", delivery.to_string()), ("linear-signature", sig)],
             body.as_bytes(),
+        )
+        .await
+    }
+
+    async fn gitlab(&self, delivery: &str, payload: &Value, token: &str) -> (u16, Value) {
+        let event = match payload["object_kind"].as_str().unwrap_or("") {
+            "merge_request" => "Merge Request Hook",
+            "pipeline" => "Pipeline Hook",
+            _ => "Push Hook",
+        };
+        self.post(
+            "/factories/default/providers/gitlab/events",
+            &[
+                ("x-gitlab-event", event.to_string()),
+                ("x-gitlab-event-uuid", delivery.to_string()),
+                ("x-gitlab-token", token.to_string()),
+            ],
+            payload.to_string().as_bytes(),
         )
         .await
     }
@@ -334,6 +361,57 @@ async fn a_jira_issue_opens_a_run() {
     let d = &s["packet"]["materials"]["delivery"];
     assert_eq!(d["url"], "https://acme.atlassian.net/browse/WID-3");
     assert!(d["body"].as_str().unwrap().contains("Sync writes nothing."));
+}
+
+fn gitlab_mr(target: &str) -> Value {
+    json!({
+        "object_kind": "merge_request",
+        "project": { "path_with_namespace": "acme/widgets" },
+        "object_attributes": {
+            "action": "open",
+            "title": "Add --dry-run",
+            "description": "Sync should write nothing.",
+            "source_branch": "dry-run",
+            "target_branch": target,
+            "url": "https://gitlab.com/acme/widgets/-/merge_requests/7"
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_gitlab_merge_request_opens_a_run_with_only_its_token() {
+    // A code host: no `integrations` entry is needed, only the secret token.
+    let f = Forge::new(&[], None).await;
+    let (status, out) = f.gitlab("gl-1", &gitlab_mr("main"), "not-the-token").await;
+    assert_eq!(status, 401, "{out:#}");
+    let (status, out) = f.gitlab("gl-1", &gitlab_mr("main"), GITLAB).await;
+    assert_eq!(status, 202, "{out:#}");
+    assert_eq!(out["status"], "dispatched", "{out:#}");
+    let s = f.claim().await;
+    let d = &s["packet"]["materials"]["delivery"];
+    assert_eq!(d["provider"], "gitlab", "{d:#}");
+    assert_eq!(d["event"], "merge_request_opened", "{d:#}");
+    assert_eq!(d["title"], "Add --dry-run");
+    assert_eq!(d["url"], "https://gitlab.com/acme/widgets/-/merge_requests/7");
+    assert!(d["body"].as_str().unwrap().contains("write nothing"), "{d:#}");
+    // The same delivery again is a duplicate.
+    let (_, out) = f.gitlab("gl-1", &gitlab_mr("main"), GITLAB).await;
+    assert_eq!(out["status"], "duplicate", "{out:#}");
+    // A merge request into another branch does not match the filter.
+    let (status, out) = f.gitlab("gl-2", &gitlab_mr("release"), GITLAB).await;
+    assert_eq!(status, 202, "{out:#}");
+    assert_ne!(out["status"], "dispatched", "{out:#}");
+    // A pipeline is recorded and opens nothing.
+    let (status, out) = f
+        .gitlab(
+            "gl-3",
+            &json!({ "object_kind": "pipeline", "object_attributes": {} }),
+            GITLAB,
+        )
+        .await;
+    assert_eq!(status, 202, "{out:#}");
+    assert_eq!(out["status"], "unsupported", "{out:#}");
+    assert_eq!(f.runs().await.len(), 1);
 }
 
 fn jira_issue(key: &str, labels: &[&str]) -> Value {

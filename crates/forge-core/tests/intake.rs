@@ -605,6 +605,6 @@ async fn a_delivery_reaches_only_its_own_factory() {
     let f = Forge::new().await;
     let (status, _) = f.post("/factories/other/providers/github/events", &[], b"{}").await;
     assert_eq!(status, 404);
-    let (status, _) = f.post("/factories/default/providers/gitlab/events", &[], b"{}").await;
+    let (status, _) = f.post("/factories/default/providers/teams/events", &[], b"{}").await;
     assert_eq!(status, 404);
 }

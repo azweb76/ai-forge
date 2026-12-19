@@ -21,9 +21,9 @@ pub mod phase {
 
 /// Trigger providers that phase 5 executes.
 const INTAKE_PROVIDERS: [&str; 3] = ["github", "webhook", "schedule"];
-/// Trigger providers that phase 8 adds. A trigger for any other provider (GitLab, Teams, Azure
+/// Trigger providers that phase 8 adds. A trigger for any other provider (Teams, Azure
 /// DevOps) validates, but no phase executes it, so its automation reads as inactive.
-const PROVIDER_EVENTS: [&str; 3] = ["slack", "linear", "jira"];
+const PROVIDER_EVENTS: [&str; 4] = ["gitlab", "slack", "linear", "jira"];
 
 fn execution(phase: i64) -> Value {
     json!({ "phase": phase, "active": api_doc::built(phase) })
