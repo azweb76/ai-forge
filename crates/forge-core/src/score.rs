@@ -8,8 +8,8 @@
 //!
 //! Scorer files come from the factory's tree when `scoreRun` is called. A scorer resolves its
 //! model, runner and MCP servers from the scorer file, then `scorerDefaults`, never
-//! `workerDefaults`. It has no harness, so its session uses the `default` executor. It gets only
-//! the secrets its own file declares, filtered by the root allowlist.
+//! `workerDefaults`. It has no harness, so its session uses the `default` executor. Its secrets
+//! are its own file's list, else `scorerDefaults.secrets`, filtered by the root allowlist.
 
 use crate::packet;
 use crate::resolve::{self, Agent, Resolved};
@@ -141,8 +141,9 @@ fn build<'a>(
                 EngineError::Unprocessable(msg.clone(), vec![diagnostic("scorer-model", file, "", msg)])
             })?;
         let runner = non_empty(front.get("runner")).or_else(|| non_empty(defaults.get("runner")));
-        // Only the scorer file's own secrets: a judge gets none unless its file declares them.
-        let mut secrets = strings(front.get("secrets"));
+        // The scorer file's own list replaces `scorerDefaults.secrets`, as a worker's does
+        // `workerDefaults.secrets`; with neither, a judge gets none.
+        let mut secrets = strings(front.get("secrets").or_else(|| defaults.get("secrets")));
         secrets.retain(|s| allowlist.contains(s));
         let mut seen = std::collections::HashSet::new();
         secrets.retain(|s| seen.insert(s.clone()));

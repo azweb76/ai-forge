@@ -46,7 +46,7 @@ fn scorer(factory: &Path, slug: &str, front: &str) {
     .unwrap();
 }
 
-/// The example on the host runner, with `scorerDefaults` (whose secrets a judge does not get).
+/// The example on the host runner, with `scorerDefaults`.
 fn base(factory: &Path) {
     let f = factory.join("factory.yaml");
     let text = std::fs::read_to_string(&f)
@@ -459,9 +459,8 @@ async fn the_judge_model_comes_from_scorer_defaults_not_worker_defaults() {
         judge["argv"],
         json!(["judge", "--model", "judge-model", "--result", ".forge/result.json"])
     );
-    // No secrets: the scorer file declares none, and scorerDefaults.secrets does not pass down.
-    assert_eq!(p["secrets"], json!([]));
-    assert_eq!(judge["secrets"], json!({}));
+    // The scorer file declares no secrets, so scorerDefaults.secrets applies.
+    assert_eq!(p["secrets"], json!(["GITHUB_TOKEN"]));
     assert_eq!(p["repositories"], json!([]));
 }
 
@@ -481,6 +480,34 @@ async fn a_scorer_model_and_secrets_come_from_its_own_file() {
     assert_eq!(judge["packet"]["model"], "strict-judge");
     assert_eq!(judge["packet"]["secrets"], json!(["ANTHROPIC_API_KEY"]));
     assert_eq!(judge["secrets"]["ANTHROPIC_API_KEY"], ANTHROPIC);
+}
+
+#[tokio::test]
+async fn a_scorer_without_secrets_takes_scorer_defaults_secrets() {
+    let f = Forge::with(|d| {
+        scorer(d, "review", "stages: [implement]\n");
+        scorer(d, "strict", "stages: [implement]\nsecrets: []\n");
+    })
+    .await;
+    f.to_audit("The diff.").await;
+    f.step("stage", "audit", json!({ "outputs": "PASS" })).await;
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let judge = f.claim().await.expect("a judge");
+        seen.push((
+            judge["packet"]["scorer"].as_str().unwrap().to_string(),
+            judge["packet"]["secrets"].clone(),
+        ));
+    }
+    seen.sort_by(|a, b| a.0.cmp(&b.0));
+    // The default list applies; an empty list of the scorer's own replaces it.
+    assert_eq!(
+        seen,
+        [
+            ("review".to_string(), json!(["GITHUB_TOKEN"])),
+            ("strict".to_string(), json!([])),
+        ]
+    );
 }
 
 #[tokio::test]
