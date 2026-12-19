@@ -16,6 +16,7 @@ import Typography from "@mui/material/Typography";
 import { A, DataTable, Diagnostics, Field, Hint, Muted, Notice, Panel, Status, When, at, usePoll, PageTitle } from "./ui";
 import { HelpHeading } from "./Docs";
 import PlayArrow from "@mui/icons-material/PlayArrow";
+import { workHref } from "./Work";
 
 type Repo = { owner: string; name: string; codeForge?: string; deferred?: boolean };
 
@@ -127,6 +128,12 @@ function NewRun({ session }: { session: Session }) {
       <HelpHeading variant="h2" topic="runs.start">
         Start a run
       </HelpHeading>
+      {session.phases.includes(10) ? (
+        <Hint>
+          To work on a repository this factory does not list, pick it on{" "}
+          <A href={workHref(session.factory, session.forge)}>Work on a repo</A>.
+        </Hint>
+      ) : null}
       <form onSubmit={submit}>
         <Field
           id="intent"

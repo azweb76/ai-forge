@@ -77,7 +77,22 @@ async fn hub(
             )
                 .into_response()
         }
-        ("GET", ["app", "installations"]) => ok(json!([{ "account": { "login": "acme" } }])),
+        ("GET", ["app", "installations"]) => ok(json!([{ "id": 7, "account": { "login": "acme" } }])),
+        ("GET", ["installation", "repositories"]) => {
+            assert!(
+                auth.starts_with("Bearer ghs_"),
+                "installation repositories use an installation token"
+            );
+            ok(json!({ "repositories": [found("acme", "widgets", false), found("acme", "gears", false)] }))
+        }
+        ("GET", ["user", "repos"]) => ok(json!([
+            found("acme", "tools", true),
+            found("nobody", "x", true),
+            found("acme", "secrets-vault", true),
+        ])),
+        ("GET", ["search", "repositories"]) => {
+            ok(json!({ "items": [found("other", "toolkit", false), found("acme", "tools", true)] }))
+        }
         ("GET", ["users", name]) => ok(json!({ "login": name, "type": "Organization" })),
         ("GET", ["user"]) => ok(json!({ "login": "forge-bot" })),
         ("GET", ["repos", owner, name, "contents", ..]) => {
@@ -166,7 +181,10 @@ async fn hub(
             if owner.starts_with("forge-bot") && !g.forks.iter().any(|f| f.starts_with(&full)) {
                 return not_found();
             }
-            ok(json!({ "full_name": full, "default_branch": "main", "permissions": { "push": false } }))
+            ok(
+                json!({ "full_name": full, "name": name, "owner": { "login": owner }, "default_branch": "main",
+                       "permissions": { "push": false } }),
+            )
         }
         _ => (
             StatusCode::NOT_IMPLEMENTED,
@@ -174,6 +192,12 @@ async fn hub(
         )
             .into_response(),
     }
+}
+
+/// A repository as GitHub's list and search answers give it.
+fn found(owner: &str, name: &str, push: bool) -> Value {
+    json!({ "name": name, "owner": { "login": owner }, "private": false, "default_branch": "main",
+            "html_url": format!("https://github.com/{owner}/{name}"), "permissions": { "push": push } })
 }
 
 async fn start_hub(h: Shared) -> String {
@@ -506,6 +530,125 @@ async fn code_hosts_are_listed_put_and_checked() {
     assert_eq!(st, 200, "{v:#}");
     let (st, _) = send_as(&f.app, TOKEN, "DELETE", "/code-hosts/github.com", Value::Null).await;
     assert_eq!(st, 404);
+}
+
+#[tokio::test]
+async fn the_repository_picker_lists_and_searches_with_the_policy() {
+    let f = Forge::new(None).await;
+    // No credential and not a local forge serve: nothing the credential reaches, and the
+    // host's search is asked without one.
+    let (st, v) = send_as(
+        &f.app,
+        TOKEN,
+        "PUT",
+        "/code-hosts/github.com",
+        json!({ "kind": "github", "apiUrl": f.api, "auth": {} }),
+    )
+    .await;
+    assert_eq!(st, 201, "{v:#}");
+    let (st, v) = get(&f.app, "/factories/default/repository-search").await;
+    assert_eq!(st, 200, "{v:#}");
+    assert_matches_schema("RepositorySearch", &v);
+    assert_eq!(v["credential"], "none");
+    assert_eq!(v["forgeCanPush"], false);
+    assert_eq!(v["repositories"], json!([]));
+    // A token host: the token's own repositories, each with the policy's answer.
+    let (st, v) = send_as(
+        &f.app,
+        TOKEN,
+        "PUT",
+        "/code-hosts/github.com",
+        json!({ "kind": "github", "apiUrl": f.api, "auth": { "token": { "secretName": "BOT_TOKEN" } } }),
+    )
+    .await;
+    assert_eq!(st, 200, "{v:#}");
+    let (st, v) = get(&f.app, "/factories/default/repository-search").await;
+    assert_eq!(st, 200, "{v:#}");
+    assert_matches_schema("RepositorySearch", &v);
+    assert_eq!(v["credential"], "token");
+    assert_eq!(v["forgeCanPush"], true);
+    let rows: Vec<(String, bool, String)> = v["repositories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                format!("{}/{}", r["owner"].as_str().unwrap(), r["name"].as_str().unwrap()),
+                r["allowed"].as_bool().unwrap(),
+                r["reason"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows[0],
+        ("acme/tools".into(), true, "allowed by `github.com/acme/*`".into())
+    );
+    assert!(!rows[1].1);
+    assert!(rows[1].2.contains("matches nothing"), "{rows:?}");
+    assert!(rows[2].2.contains("deny"), "{rows:?}");
+    assert!(!v.to_string().contains("ghp_bot_user_token"));
+    // A query filters the token's repositories, then adds the host's search.
+    let (_, v) = get(&f.app, "/factories/default/repository-search?q=tool").await;
+    let names: Vec<&str> = v["repositories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["tools", "toolkit"]);
+    let search = f
+        .hub
+        .lock()
+        .unwrap()
+        .calls
+        .iter()
+        .rev()
+        .find(|c| c.1.starts_with("/search/"))
+        .cloned()
+        .unwrap();
+    assert_eq!(search.1, "/search/repositories?q=tool&per_page=30");
+    assert_eq!(search.3, "Bearer ghp_bot_user_token");
+    // An exact name comes first; a listed repository says so.
+    let (_, v) = get(
+        &f.app,
+        "/factories/default/repository-search?q=https%3A%2F%2Fgithub.com%2Facme%2Fwidgets",
+    )
+    .await;
+    assert_eq!(v["repositories"][0]["name"], "widgets");
+    assert_eq!(v["repositories"][0]["reason"], "listed in factory.yaml repositories");
+    // A host Forge cannot search, and one it does not know.
+    let (st, v) = get(&f.app, "/factories/default/repository-search?host=bitbucket.org").await;
+    assert_eq!(st, 422, "{v:#}");
+    let (st, _) = get(&f.app, "/factories/default/repository-search?host=nowhere.example").await;
+    assert_eq!(st, 404);
+}
+
+#[tokio::test]
+async fn the_repository_picker_lists_an_apps_installations() {
+    let Some(key) = app_key() else {
+        eprintln!("openssl is not installed; skipping");
+        return;
+    };
+    let f = Forge::new(Some(key)).await;
+    f.put_github(json!({})).await;
+    let (st, v) = get(&f.app, "/factories/default/repository-search").await;
+    assert_eq!(st, 200, "{v:#}");
+    assert_matches_schema("RepositorySearch", &v);
+    assert_eq!(v["credential"], "githubApp");
+    let names: Vec<&str> = v["repositories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["widgets", "gears"]);
+    assert!(
+        v["repositories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["canPush"] == true && r["allowed"] == true)
+    );
 }
 
 // ---- credentials, push and pull request -----------------------------------------------------

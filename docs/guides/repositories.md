@@ -16,7 +16,7 @@ When a run starts, Forge prepares:
 1. every repository in `factory.yaml` `repositories` that is not `deferred`;
 2. the `requiredRepos` of the worker that runs the stage, and of the automation that started the run;
 3. the deferred repositories the run asks for, with `--repo` or the console's checkboxes;
-4. any other repository the run names by URL or `host/owner/name`, when `x-forge.repositoryPolicy` allows it (see [Any repository, by URL](#any-repository-by-url)).
+4. any other repository the run names by URL or `host/owner/name`, or picks on the console's **Work on a repo** page, when `x-forge.repositoryPolicy` allows it (see [Any repository, by URL](#any-repository-by-url)).
 
 ```mermaid
 flowchart TD
@@ -120,6 +120,20 @@ x-forge:
 - `--base` sets the branch the pull request targets, instead of the repository's default branch.
 
 The host must be one Forge knows: `github.com`, `gitlab.com`, `bitbucket.org`, a registered code host, or one in `x-forge.forgeHosts`.
+
+## Work on a repository from the console
+
+**Work on a repo**, in the console's sidebar, starts a run on a repository you pick:
+
+1. Choose the factory that does the work. Its workers, stages and gates run as they do for any run.
+2. Search the code host. With an empty search the list shows the repositories Forge's credential reaches: a GitHub App's installations, or a token's own repositories. Typing searches the host, and `owner/name` or a pasted URL finds that repository directly. A `forge serve` that runs its own runners searches github.com as the account `gh` is signed in to. Without any credential only public repositories are found, and the host limits how often you can search.
+3. Each repository says whether the factory may work on it: listed in `factory.yaml`, allowed by a pattern in `x-forge.repositoryPolicy`, or not allowed and why.
+4. For a repository that is not allowed yet, **Allow this repository** adds its `host/owner/name` to `x-forge.repositoryPolicy.allow` in `factory.yaml`. Forge validates the file before saving it. Commit the change, or publish it from the console, to keep it. A repository a `deny` pattern matches cannot be allowed there.
+5. Write the intent, set a base branch if the change should not start from the default branch, and start the run. The console opens the run.
+
+The run also gets the factory's listed repositories that are not `deferred`, as every run does. The page is the same as `forge run start "..." --repo <url>`.
+
+A link to the page with the factory and repository filled in is `#/work?factory=<factory>&repo=<host>/<owner>/<name>`.
 
 ## Required repositories: always with a worker
 

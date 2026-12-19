@@ -4,6 +4,7 @@ import type { DocTarget } from "./guides.generated";
  * move a page or rename a section, change only this map. A target that names no real guide
  * section fails the type check, because `DocTarget` is generated from the guides. */
 export const HELP = {
+  "work.repository": { target: "repositories#work-on-a-repository-from-the-console", label: "Working on any repository from the console" },
   "runs.start": { target: "repositories#deferred-repositories-choose-per-run", label: "Choosing repositories for a run" },
   "run.gate": { target: "building-features#5-answer-the-gate", label: "How gates work" },
   "run.visits": { target: "push-and-pull-requests#the-pattern", label: "How stages push and open the pull request" },
