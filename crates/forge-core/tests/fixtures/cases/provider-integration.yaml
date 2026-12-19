@@ -1,0 +1,14 @@
+# A Slack trigger in a factory that does not list slack under integrations never fires.
+base: full
+expect:
+  - {severity: warning, rule: provider-integration}
+  - {severity: warning, rule: provider-secret}
+patch:
+  - file: "automations/slack/automation.md"
+    write: |
+      ---
+      triggers:
+        - provider: slack
+          event: app_mention
+      ---
+      Answer the mention.

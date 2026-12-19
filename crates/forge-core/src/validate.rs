@@ -193,6 +193,8 @@ impl<'a> Ctx<'a> {
         self.workers();
         self.blueprint_rules();
         self.automations();
+        self.intake_providers();
+        self.forge_hosts();
         self.webhooks();
         self.scorers();
         self.suites();
@@ -1037,6 +1039,110 @@ impl<'a> Ctx<'a> {
                     ),
                     None => {}
                 }
+            }
+        }
+    }
+
+    /// Each provider an automation trigger names, other than `webhook` and `schedule`, needs
+    /// `x-forge.providers.<provider>.secretName`, and `slack`, `linear` and `jira` also need their
+    /// type under `integrations`; otherwise the server refuses every event from them.
+    fn intake_providers(&mut self) {
+        let t = self.tree;
+        let f = self.f;
+        let integrations: Vec<String> = f
+            .value
+            .get("integrations")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|i| s(i, "type"))
+            .collect();
+        for a in &t.automations {
+            let Some(m) = &a.data else { continue };
+            let doc = &m.front;
+            let Some(triggers) = doc.value.get("triggers").and_then(Value::as_array) else {
+                continue;
+            };
+            let mut seen: BTreeSet<String> = BTreeSet::new();
+            for (i, tr) in triggers.iter().enumerate() {
+                let Some(provider) = s(tr, "provider") else { continue };
+                if matches!(provider.as_str(), "webhook" | "schedule") || !seen.insert(provider.clone()) {
+                    continue;
+                }
+                let tp = format!("/triggers/{i}/provider");
+                // Only the providers the server takes events from are checked here.
+                if !matches!(provider.as_str(), "github" | "slack" | "linear" | "jira") {
+                    continue;
+                }
+                if provider != "github" && !integrations.contains(&provider) {
+                    self.warn(
+                        "provider-integration",
+                        &a.file,
+                        Some(doc),
+                        &tp,
+                        format!(
+                            "factory.yaml does not list `{provider}` under integrations, so the server takes no {provider} events and this trigger never fires"
+                        ),
+                    );
+                }
+                let named = f
+                    .value
+                    .pointer(&format!("/x-forge/providers/{provider}/secretName"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| !n.trim().is_empty());
+                if !named {
+                    self.warn(
+                        "provider-secret",
+                        &a.file,
+                        Some(doc),
+                        &tp,
+                        format!(
+                            "factory.yaml has no x-forge.providers.{provider}.secretName, so the server refuses every {provider} event and this trigger never fires"
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    /// `x-forge.forgeHosts` maps a host name to a kind of code host. A value that names no kind
+    /// is ignored by the server, so the host stays unknown.
+    fn forge_hosts(&mut self) {
+        let f = self.f;
+        let Some(v) = f.value.pointer("/x-forge/forgeHosts") else {
+            return;
+        };
+        let Some(map) = v.as_object() else {
+            self.err(
+                "x-forge-forge-hosts",
+                FACTORY,
+                Some(f),
+                "/x-forge/forgeHosts",
+                "x-forge.forgeHosts must map host names to a kind of code host",
+            );
+            return;
+        };
+        let kinds = crate::hosts::KINDS.join(", ");
+        for (host, kind) in map {
+            let ptr = format!("/x-forge/forgeHosts/{}", escape_pointer(host));
+            let ok = kind.as_str().is_some_and(|k| crate::hosts::KINDS.contains(&k));
+            if !ok {
+                self.err(
+                    "x-forge-forge-hosts",
+                    FACTORY,
+                    Some(f),
+                    &ptr,
+                    format!("x-forge.forgeHosts.{host} must be one of {kinds}; the server ignores any other value"),
+                );
+            }
+            if host.contains(['/', '@']) || host.trim().is_empty() {
+                self.err(
+                    "x-forge-forge-hosts",
+                    FACTORY,
+                    Some(f),
+                    &ptr,
+                    format!("`{host}` must be a bare host name, such as git.example.com"),
+                );
             }
         }
     }

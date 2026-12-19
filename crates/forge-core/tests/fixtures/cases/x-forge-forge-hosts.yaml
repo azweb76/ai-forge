@@ -1,0 +1,8 @@
+# A forgeHosts value that names no kind of code host, and a key that is a URL.
+base: minimal
+expect:
+  - {severity: error, rule: x-forge-forge-hosts}
+patch:
+  - file: factory.yaml
+    replace: "repositories: []\n"
+    with: "repositories: []\nx-forge:\n  forgeHosts:\n    git.example.com: githubb\n    https://code.example.com: gitlab\n"

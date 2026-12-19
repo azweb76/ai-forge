@@ -12,3 +12,6 @@ patch:
           event: issue_labeled
       ---
       Go.
+  - file: factory.yaml
+    replace: "repositories: []\n"
+    with: "repositories: []\nx-forge:\n  providers:\n    github:\n      secretName: GITHUB_WEBHOOK_SECRET\n"
