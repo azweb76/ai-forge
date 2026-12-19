@@ -295,9 +295,54 @@ async fn later_phase_operations_answer_501_with_their_operation_id() {
         let expected = if op.needs_credential() { 401 } else { 501 };
         assert_eq!(resp.status(), expected, "{} without a token", op.id);
     }
-    // Phase 8 landed the last operations the document defines ahead of time (the OIDC issuer),
-    // so this loop has nothing to check until a later phase documents one.
+    // The document may define no operation ahead of its phase. Serve made-up ones through the
+    // same dispatch, so the 501 answer is checked either way.
     let _ = later;
+    let state = state(dir.path());
+    let leak = |id: &str, path: &str, security: Vec<Vec<String>>| -> &'static api_doc::Operation {
+        Box::leak(Box::new(api_doc::Operation {
+            id: id.into(),
+            method: "POST".into(),
+            path: path.into(),
+            phase: 99,
+            security,
+        }))
+    };
+    let operator = leak(
+        "startFutureThing",
+        "/factories/{factory}/future-things",
+        vec![vec!["operatorToken".into()], vec!["runnerToken".into()]],
+    );
+    let app = forge_core::server::route_one(state.clone(), operator);
+    let req = authed("POST", "/factories/default/future-things")
+        .body(Body::from("{}"))
+        .unwrap();
+    let (resp, body) = send_json(&app, req).await;
+    assert_eq!(resp.status(), 501, "{body:#}");
+    assert_eq!(body["operationId"], "startFutureThing");
+    assert_eq!(body["phase"], 99);
+    assert!(
+        body["detail"].as_str().unwrap().contains("lands in phase 99"),
+        "{body:#}"
+    );
+    assert_matches_schema("Problem", &body);
+    // It still wants a credential, and a runner token is no operator's: 401 before 501.
+    let req = request("POST", "/factories/default/future-things")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&app, req).await.0.status(), 401);
+    let req = request("POST", "/factories/default/future-things")
+        .header("authorization", format!("Bearer {RUNNER_TOKEN}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&app, req).await.0.status(), 401);
+    // One that takes no credential answers 501 to anyone.
+    let open = leak("getFutureThing", "/future", vec![vec![]]);
+    let app = forge_core::server::route_one(state, open);
+    let req = request("POST", "/future").body(Body::empty()).unwrap();
+    let (resp, body) = send_json(&app, req).await;
+    assert_eq!(resp.status(), 501, "{body:#}");
+    assert_eq!(body["operationId"], "getFutureThing");
 }
 
 #[tokio::test]

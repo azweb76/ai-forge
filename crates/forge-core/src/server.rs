@@ -1197,6 +1197,18 @@ async fn console_file(State(state): State<Arc<AppState>>, req: Request) -> Respo
 
 // ---- router and serve ----------------------------------------------------------------------
 
+/// A router that serves `op` alone, through the same authentication and dispatch as [`app`].
+/// For tests of an operation the document does not define yet, such as one that has not landed.
+#[doc(hidden)]
+pub fn route_one(state: Arc<AppState>, op: &'static Operation) -> Router {
+    let method = Method::from_bytes(op.method.as_bytes()).expect("HTTP method");
+    let filter = MethodFilter::try_from(method).expect("supported HTTP method");
+    let mr = MethodRouter::new().on(filter, move |State(s): State<Arc<AppState>>, req: Request| {
+        dispatch(s, op, req)
+    });
+    Router::new().route(&op.path, mr).with_state(state)
+}
+
 pub fn app(state: Arc<AppState>) -> Router {
     let mut by_path: BTreeMap<&str, Vec<&'static Operation>> = BTreeMap::new();
     for op in api_doc::operations() {

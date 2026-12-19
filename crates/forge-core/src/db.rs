@@ -499,6 +499,48 @@ pub const EXECUTORS_ENV: &str = "FORGE_EXECUTORS";
 
 /// Moves a phase 4 database under factories. `bootstrap` is `FORGE_FACTORY`, used as the
 /// `default` factory's directory when no run records one.
+/// Migration 13: a snapshot that runs of more than one factory shared before migration 4 was
+/// filed under one of them. Each other factory gets its own copy (or its own row with the same
+/// content, when it has one), and its runs point to it.
+fn migrate_13(tx: &rusqlite::Transaction) -> Result<(), DbError> {
+    let pairs: Vec<(String, i64)> = {
+        let mut st = tx.prepare(
+            "SELECT DISTINCT r.factory_id, r.snapshot_id FROM runs r
+             JOIN factory_snapshots s ON s.id = r.snapshot_id
+             WHERE r.factory_id IS NOT NULL AND s.factory_id != r.factory_id
+             ORDER BY r.factory_id, r.snapshot_id",
+        )?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    for (factory, snapshot) in pairs {
+        let own: Option<i64> = tx
+            .query_row(
+                "SELECT o.id FROM factory_snapshots o JOIN factory_snapshots s ON s.content_hash = o.content_hash
+                 WHERE s.id = ?1 AND o.factory_id = ?2",
+                params![snapshot, factory],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let id = match own {
+            Some(id) => id,
+            None => {
+                tx.execute(
+                    "INSERT INTO factory_snapshots (factory_id, content_hash, root, git_commit, tree, created_at)
+                     SELECT ?2, content_hash, root, git_commit, tree, created_at FROM factory_snapshots WHERE id = ?1",
+                    params![snapshot, factory],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+        tx.execute(
+            "UPDATE runs SET snapshot_id = ?3 WHERE factory_id = ?1 AND snapshot_id = ?2",
+            params![factory, snapshot, id],
+        )?;
+    }
+    Ok(())
+}
+
 fn migrate_4(tx: &rusqlite::Transaction, bootstrap: Option<&Path>) -> Result<(), DbError> {
     let had_data: i64 = tx.query_row(
         "SELECT (SELECT COUNT(*) FROM operator_tokens) + (SELECT COUNT(*) FROM runner_endpoints)
@@ -554,6 +596,7 @@ fn migrate_4(tx: &rusqlite::Transaction, bootstrap: Option<&Path>) -> Result<(),
     )?;
     if let Some((first, _)) = ids.first() {
         // A snapshot belongs to the factory of the runs that use it; one with no run to the first.
+        // A snapshot that runs of several roots shared is copied for the others by migration 13.
         tx.execute(
             "INSERT INTO factory_snapshots_4 (id, factory_id, content_hash, root, git_commit, tree, created_at)
              SELECT s.id, COALESCE((SELECT r.factory_id FROM runs r WHERE r.snapshot_id = s.id LIMIT 1), ?1),
@@ -756,6 +799,10 @@ impl Db {
         if current < 12 {
             tx.execute_batch(MIGRATION_12)?;
             tx.execute("INSERT INTO schema_migrations (version) VALUES (12)", [])?;
+        }
+        if current < 13 {
+            migrate_13(&tx)?;
+            tx.execute("INSERT INTO schema_migrations (version) VALUES (13)", [])?;
         }
         let broken: Option<String> = tx
             .query_row("SELECT \"table\" FROM pragma_foreign_key_check LIMIT 1", [], |r| {

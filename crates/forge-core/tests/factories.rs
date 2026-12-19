@@ -450,6 +450,61 @@ async fn a_shared_token_serves_only_shared_endpoints() {
     assert_eq!(status, 401);
 }
 
+#[test]
+fn a_phase_4_snapshot_shared_by_two_roots_gets_a_copy_for_each_factory() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let (a, b) = (a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned());
+    let db_path = dir.path().join("forge.sqlite");
+    {
+        // Before migration 4 a snapshot was unique by content, so two roots with the same tree
+        // shared one row.
+        let conn = Db::create_phase_4(&db_path).unwrap();
+        conn.execute_batch(&format!(
+            "INSERT INTO factory_snapshots (content_hash, root, tree, created_at) VALUES ('same', '{a}', '{{}}', 1);
+             INSERT INTO runs (id, snapshot_id, factory_root, intent, status, repositories, max_stage_visits,
+                               max_attempts_per_visit, max_wall_clock_minutes, created_at, updated_at, finished_at)
+             VALUES ('run_a', 1, '{a}', 'in a', 'done', '[]', 10, 2, 60, 1, 2, 2),
+                    ('run_b', 1, '{b}', 'in b', 'done', '[]', 10, 2, 60, 3, 4, 4),
+                    ('run_b2', 1, '{b}', 'in b again', 'done', '[]', 10, 2, 60, 5, 6, 6);"
+        ))
+        .unwrap();
+    }
+    let mut db = Db::open_with(&db_path, None).unwrap();
+    assert_eq!(db.schema_version().unwrap(), 13);
+    let rows: Vec<(String, String, String, i64)> = {
+        let mut st = db
+            .conn()
+            .prepare(
+                "SELECT r.id, r.factory_id, s.factory_id, s.id FROM runs r
+                 JOIN factory_snapshots s ON s.id = r.snapshot_id ORDER BY r.id",
+            )
+            .unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(rows.len(), 3);
+    for (run, run_factory, snapshot_factory, _) in &rows {
+        assert_eq!(run_factory, snapshot_factory, "{run}: {rows:?}");
+    }
+    assert_ne!(rows[0].1, rows[1].1, "two roots became two factories: {rows:?}");
+    assert_ne!(rows[0].3, rows[1].3, "each factory has its own snapshot row: {rows:?}");
+    assert_eq!(rows[1].3, rows[2].3, "runs of one factory share its copy: {rows:?}");
+    let hashes: i64 = db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM factory_snapshots WHERE content_hash = 'same'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(hashes, 2);
+}
+
 #[tokio::test]
 async fn a_phase_4_database_keeps_its_runs_and_tokens_under_default() {
     let dir = tempfile::tempdir().unwrap();
@@ -483,7 +538,7 @@ async fn a_phase_4_database_keeps_its_runs_and_tokens_under_default() {
         .unwrap();
     }
     let db = Db::open_with(&db_path, None).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 12);
+    assert_eq!(db.schema_version().unwrap(), 13);
     assert_eq!(db.factories().unwrap().len(), 1);
     assert_eq!(
         db.executors().unwrap().len(),
