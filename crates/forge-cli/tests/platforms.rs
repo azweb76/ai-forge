@@ -80,6 +80,7 @@ fn serve(factory: &Path, db: &Path, script: &Path) -> Server {
     let executors = serde_json::json!({ "default": ["/bin/sh", script.to_str().unwrap()] });
     let mut child = Command::new(FORGE)
         .arg("serve")
+        .env("FORGE_LOCAL_RUNNERS", "off")
         .env("FORGE_LISTEN", format!("127.0.0.1:{port}"))
         .env("FORGE_FACTORY", factory)
         .env("FORGE_DB", db)

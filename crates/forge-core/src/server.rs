@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
@@ -298,6 +298,10 @@ pub struct Options {
     /// The key that signs session identity tokens (phase 8). `forge serve` keeps it in a file
     /// beside the database; tests use a key held in memory.
     pub oidc: Option<Arc<crate::oidc::Signer>>,
+    /// The hash of the token of the runners `forge serve` starts beside itself, made fresh for
+    /// each process. It reaches the `host` endpoint of every factory and the `docker` endpoint of
+    /// every Linux runner file.
+    pub local_runner_hash: Option<String>,
 }
 
 impl Default for Options {
@@ -307,6 +311,7 @@ impl Default for Options {
             secrets: Arc::new(|name: &str| std::env::var(name).ok().filter(|v| !v.is_empty())),
             console: Console::embedded(),
             oidc: None,
+            local_runner_hash: None,
         }
     }
 }
@@ -388,6 +393,8 @@ pub struct AppState {
     status_cache: Mutex<std::collections::HashMap<String, CachedStatus>>,
     /// Deliveries refused before they were stored, newest last.
     refusals: Mutex<std::collections::VecDeque<crate::fleet::Refusal>>,
+    /// See [`Options::local_runner_hash`].
+    local_runner_hash: Option<String>,
 }
 
 impl AppState {
@@ -418,6 +425,7 @@ impl AppState {
             oidc: opts.oidc.unwrap_or_else(|| Arc::new(crate::oidc::Signer::ephemeral())),
             status_cache: Mutex::new(Default::default()),
             refusals: Mutex::new(Default::default()),
+            local_runner_hash: opts.local_runner_hash,
         }))
     }
 
@@ -447,6 +455,48 @@ impl AppState {
     /// The bearer token the scheduler calls `createRun` with.
     pub fn service_token(&self) -> &str {
         &self.service_token
+    }
+
+    /// Whether `hash` is the token of the runners `forge serve` started beside itself.
+    pub fn is_local_runner(&self, hash: &str) -> bool {
+        self.local_runner_hash
+            .as_deref()
+            .is_some_and(|h| tokens::hashes_equal(h, hash))
+    }
+
+    /// The endpoints the local runners serve, as `(factory, name, provider)`: `host` in every
+    /// factory, and each Linux runner file's name as a `docker` endpoint. An endpoint an operator
+    /// gave another provider is left to that provider's runners.
+    pub fn local_endpoints(&self) -> Vec<(String, String, String)> {
+        let db = self.db();
+        let Ok(factories) = db.factories() else {
+            return Vec::new();
+        };
+        let rows = db.runner_endpoint_providers().unwrap_or_default();
+        let mut out = Vec::new();
+        for f in factories {
+            let provider_of = |name: &str| {
+                rows.iter()
+                    .find(|(rf, rn, _)| *rf == f.id && rn == name)
+                    .map(|(_, _, p)| p.as_str())
+            };
+            if provider_of(runs::HOST_RUNNER) == Some("host") {
+                out.push((f.id.clone(), runs::HOST_RUNNER.to_string(), "host".to_string()));
+            }
+            for name in local_docker_runners(Path::new(&f.source)) {
+                if provider_of(&name) == Some("docker") {
+                    out.push((f.id.clone(), name, "docker".to_string()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Adds, with no token of their own, the endpoints [`AppState::local_endpoints`] serves and
+    /// that do not exist yet.
+    pub fn ensure_local_endpoints(&self) -> anyhow::Result<()> {
+        let db = self.db();
+        ensure_local_endpoints(&db)
     }
 
     fn service_token_ok(&self, token: &str) -> bool {
@@ -835,8 +885,21 @@ async fn dispatch(state: Arc<AppState>, op: &'static Operation, mut req: Request
             Some(Caller::Service)
         } else if op.accepts("runnerToken") && handler.is_some() {
             let hash = tokens::hash(&token);
-            let endpoints = state.db().runner_endpoints_for(&hash).unwrap_or_default();
-            (!endpoints.is_empty()).then_some(Caller::Runner { hash, endpoints })
+            if state.is_local_runner(&hash) {
+                // A factory or runner file added since the last registration gets its endpoint.
+                if op.id == "registerRunner"
+                    && let Err(e) = state.ensure_local_endpoints()
+                {
+                    tracing::error!("local runner endpoints: {e:#}");
+                }
+                Some(Caller::Runner {
+                    hash,
+                    endpoints: state.local_endpoints(),
+                })
+            } else {
+                let endpoints = state.db().runner_endpoints_for(&hash).unwrap_or_default();
+                (!endpoints.is_empty()).then_some(Caller::Runner { hash, endpoints })
+            }
         } else {
             None
         };
@@ -1251,9 +1314,74 @@ pub fn oidc_key_path(db: &std::path::Path) -> PathBuf {
     db.with_file_name(name)
 }
 
+#[derive(Default)]
 pub struct ServeOptions {
     pub rotate_admin_token: bool,
     pub rotate_host_runner_token: bool,
+    /// Start runners beside the server: called once the server listens, with what they need.
+    /// `None` starts none.
+    pub local_runners: Option<Box<dyn FnOnce(LocalRunners) + Send>>,
+}
+
+/// What [`ServeOptions::local_runners`] gets: enough to start `forge agent` in this process.
+#[derive(Debug, Clone)]
+pub struct LocalRunners {
+    /// The URL to call, `FORGE_API`.
+    pub api: String,
+    /// A runner token made for this process only. The server binds it to the `host` endpoint of
+    /// every factory and the `docker` endpoint of every Linux runner file.
+    pub token: String,
+    /// The programs the runners may start: `FORGE_RUNNER_ALLOWED_EXECUTABLES`, or else the first
+    /// element of every executor's argv when the server started.
+    pub allowed: Vec<String>,
+    /// Whether any factory has a Linux runner file, which a docker runner would serve.
+    pub docker_runner_files: bool,
+    /// Where session workspaces go: `.forge-agent` beside the database.
+    pub workdir: PathBuf,
+}
+
+/// The executor `forge serve` sets when none is set and `FORGE_EXECUTORS` is empty, marked so
+/// that `FORGE_EXECUTORS` or an operator's edit replaces it.
+pub const DEFAULT_EXECUTORS_BY: &str = "forge serve (default)";
+
+/// `claude-code`: Claude Code in print mode, which reads the prompt on stdin.
+pub fn default_executors() -> Vec<(String, Vec<String>)> {
+    vec![(
+        "claude-code".to_string(),
+        ["claude", "-p", "--model", "{model}"].map(String::from).to_vec(),
+    )]
+}
+
+/// The names of `root/runners/*.yaml` files whose `platform.os` is `linux`, sorted.
+pub fn local_docker_runners(root: &Path) -> Vec<String> {
+    let Ok(dir) = std::fs::read_dir(root.join("runners")) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = dir
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let path = e.path();
+            let name = path.file_name()?.to_str()?.strip_suffix(".yaml")?.to_string();
+            if name == runs::HOST_RUNNER || !factories::id_ok(&name) {
+                return None;
+            }
+            let doc = crate::yaml::parse_document(&std::fs::read_to_string(&path).ok()?).ok()?;
+            (doc.value.pointer("/platform/os").and_then(Value::as_str) == Some("linux")).then_some(name)
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// See [`AppState::ensure_local_endpoints`].
+fn ensure_local_endpoints(db: &Db) -> anyhow::Result<()> {
+    for f in db.factories()? {
+        db.ensure_runner_endpoint(&f.id, runs::HOST_RUNNER, "host")?;
+        for name in local_docker_runners(Path::new(&f.source)) {
+            db.ensure_runner_endpoint(&f.id, &name, "docker")?;
+        }
+    }
+    Ok(())
 }
 
 const EXECUTORS_ENV: &str = crate::db::EXECUTORS_ENV;
@@ -1264,7 +1392,7 @@ pub fn seed_executors(db: &Db, executors: &[(String, Vec<String>)]) -> anyhow::R
     let mut kept = Vec::new();
     for (harness, argv) in executors {
         match db.executor_updated_by(harness)? {
-            Some(by) if by != EXECUTORS_ENV => kept.push((harness.clone(), by)),
+            Some(by) if by != EXECUTORS_ENV && by != DEFAULT_EXECUTORS_BY => kept.push((harness.clone(), by)),
             _ => db.put_executor_at(None, harness, argv, EXECUTORS_ENV, crate::db::now_ms())?,
         }
     }
@@ -1317,6 +1445,12 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
         bail!("FORGE_FACTORY {} is not a directory", dir.display());
     }
     let mut db = Db::open_with(&config.db, config.factory.as_deref())?;
+    let mut config = config;
+    // With no FORGE_FACTORY and no factory yet, a factory in the working directory is `default`.
+    if config.factory.is_none() && db.factories()?.is_empty() && Path::new("factory.yaml").is_file() {
+        eprintln!("forge serve: no FORGE_FACTORY; serving the factory in this directory as `default`");
+        config.factory = Some(PathBuf::from("."));
+    }
     if let Some(dir) = &config.factory {
         bootstrap_default(&db, dir)?;
     }
@@ -1355,12 +1489,21 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
             eprintln!("forge serve: keeping the {harness} executor set by {by}; FORGE_EXECUTORS does not replace it");
         }
     }
-    let executors = db.executors()?;
-    if executors.is_empty() {
+    if db.executors()?.is_empty() {
+        let defaults = default_executors();
+        for (harness, argv) in &defaults {
+            db.put_executor_at(None, harness, argv, DEFAULT_EXECUTORS_BY, crate::db::now_ms())?;
+        }
         eprintln!(
-            "forge serve: no forge-wide executors are set; a factory needs FORGE_EXECUTORS or putExecutor before createRun"
+            "forge serve: no executors were set; using {} (set FORGE_EXECUTORS or edit them on the console's Setup page)",
+            defaults
+                .iter()
+                .map(|(h, argv)| format!("{h} = {}", argv.join(" ")))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
     }
+    let executors = db.executors()?;
     let mut options = Options::default();
     if let Some(dir) = std::env::var_os("FORGE_CONSOLE_DIR").filter(|v| !v.is_empty()) {
         let dir = PathBuf::from(dir);
@@ -1385,6 +1528,46 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| oidc_key_path(&config.db));
     options.oidc = Some(Arc::new(crate::oidc::Signer::load_or_create(&key_path)?));
+    let local = match opts.local_runners {
+        Some(start) => {
+            ensure_local_endpoints(&db)?;
+            let token = tokens::new_runner_token();
+            options.local_runner_hash = Some(tokens::hash(&token));
+            let allowed = match std::env::var("FORGE_RUNNER_ALLOWED_EXECUTABLES")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+            {
+                Some(list) => list
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect(),
+                None => db.executor_programs()?,
+            };
+            let docker_runner_files = db
+                .factories()?
+                .iter()
+                .any(|f| !local_docker_runners(Path::new(&f.source)).is_empty());
+            let workdir = config
+                .db
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."))
+                .join(".forge-agent");
+            Some((
+                start,
+                LocalRunners {
+                    api: config.api.clone(),
+                    token,
+                    allowed,
+                    docker_runner_files,
+                    workdir,
+                },
+            ))
+        }
+        None => None,
+    };
     let factory_list = db.factories()?;
     let state = AppState::with_options(config.clone(), db, options)?;
     // A weak reference, so the database (and its lock) closes when the server stops.
@@ -1440,6 +1623,14 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
     );
 
     let handle = axum_server::Handle::new();
+    if let Some((start, info)) = local {
+        let h = handle.clone();
+        tokio::spawn(async move {
+            if h.listening().await.is_some() {
+                start(info);
+            }
+        });
+    }
     let h = handle.clone();
     tokio::spawn(async move {
         let _ = tokio::signal::ctrl_c().await;
@@ -1468,6 +1659,21 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_docker_runners_are_the_linux_runner_files() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(local_docker_runners(dir.path()).is_empty());
+        let runners = dir.path().join("runners");
+        std::fs::create_dir_all(&runners).unwrap();
+        std::fs::write(runners.join("linux.yaml"), "platform:\n  os: linux\n").unwrap();
+        std::fs::write(runners.join("arm.yaml"), "platform:\n  os: linux\n").unwrap();
+        std::fs::write(runners.join("mac.yaml"), "platform:\n  os: macos\n").unwrap();
+        std::fs::write(runners.join("host.yaml"), "platform:\n  os: linux\n").unwrap();
+        std::fs::write(runners.join("broken.yaml"), "platform: [\n").unwrap();
+        std::fs::write(runners.join("notes.md"), "os: linux\n").unwrap();
+        assert_eq!(local_docker_runners(dir.path()), ["arm", "linux"]);
+    }
 
     #[test]
     fn origins_parse_and_serialize() {

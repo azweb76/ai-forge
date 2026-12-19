@@ -51,9 +51,18 @@ enum Command {
     /// Serve the API for every factory in the database.
     ///
     /// Reads FORGE_LISTEN (default 127.0.0.1:8740), FORGE_API, FORGE_DB (default
-    /// ./forge.sqlite), FORGE_FACTORY (optional: the directory of the factory `default`),
-    /// FORGE_TLS_CERT and FORGE_TLS_KEY.
+    /// ./forge.sqlite), FORGE_FACTORY (optional: the directory of the factory `default`; with
+    /// neither it nor a factory in the database, the working directory when it holds a
+    /// factory.yaml), FORGE_TLS_CERT and FORGE_TLS_KEY.
+    ///
+    /// On a loopback address it also runs the runners a factory needs, in this process: a host
+    /// runner for the `host` endpoint of every factory, and, when Docker is running, a docker
+    /// runner for every Linux runner file. They may start the programs in
+    /// FORGE_RUNNER_ALLOWED_EXECUTABLES, or else the program of each executor.
     Serve {
+        /// Run the runners in this process: `auto` (on a loopback address), `on`, or `off`.
+        #[arg(long, env = "FORGE_LOCAL_RUNNERS", value_parser = ["auto", "on", "off"], default_value = "auto")]
+        local_runners: String,
         /// Revoke every admin token and print a new one.
         #[arg(long, alias = "rotate-operator-token")]
         rotate_admin_token: bool,
@@ -387,15 +396,26 @@ fn main() -> ExitCode {
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
         Command::Serve {
+            local_runners,
             rotate_admin_token,
             rotate_host_runner_token,
         } => {
             let config = forge_core::server::Config::from_env()?;
+            let local = match local_runners.as_str() {
+                "on" => true,
+                "off" => false,
+                _ => config.listen.ip().is_loopback(),
+            };
             forge_core::server::serve(
                 config,
                 forge_core::server::ServeOptions {
                     rotate_admin_token,
                     rotate_host_runner_token,
+                    local_runners: local.then(|| {
+                        Box::new(|r: forge_core::server::LocalRunners| {
+                            tokio::spawn(start_local_runners(r));
+                        }) as Box<dyn FnOnce(forge_core::server::LocalRunners) + Send>
+                    }),
                 },
             )
             .await?;
@@ -621,6 +641,70 @@ async fn run_command(cmd: RunCommand) -> anyhow::Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// How often a local runner registers again, to pick up new factories and runner files.
+const LOCAL_REREGISTER: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Starts the runners `forge serve` runs beside itself: `host` always, and `docker` when a
+/// factory has a Linux runner file and Docker answers. A runner that cannot start says why and
+/// leaves the server running.
+async fn start_local_runners(r: forge_core::server::LocalRunners) {
+    const PROGRAM: &str = "forge serve (local runner)";
+    if r.allowed.is_empty() {
+        eprintln!("{PROGRAM}: no executor names a program and FORGE_RUNNER_ALLOWED_EXECUTABLES is empty; not starting");
+        return;
+    }
+    eprintln!(
+        "{PROGRAM}: running sessions on this machine with [{}]; set FORGE_LOCAL_RUNNERS=off to run your own runners instead",
+        r.allowed.join(", ")
+    );
+    let host = local_runner_args(&r, "host");
+    let (token, allowed) = (r.token.clone(), r.allowed.clone());
+    tokio::spawn(async move {
+        if let Err(e) = forge_runner::run_with(host, token, allowed, Some(LOCAL_REREGISTER), PROGRAM).await {
+            eprintln!("{PROGRAM}: the host runner stopped: {e:#}");
+        }
+    });
+    if !r.docker_runner_files {
+        return;
+    }
+    let docker = local_runner_args(&r, "docker");
+    let ok = tokio::process::Command::new(&docker.docker)
+        .args(["version", "--format", "{{.Server.Version}}"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await
+        .is_ok_and(|s| s.success());
+    if !ok {
+        eprintln!(
+            "{PROGRAM}: a factory has a Linux runner file, but Docker is not running; its sessions wait for a docker runner"
+        );
+        return;
+    }
+    if let Err(e) = forge_runner::run_with(docker, r.token, r.allowed, Some(LOCAL_REREGISTER), PROGRAM).await {
+        eprintln!("{PROGRAM}: the docker runner stopped: {e:#}");
+    }
+}
+
+fn local_runner_args(r: &forge_core::server::LocalRunners, provider: &str) -> forge_runner::RunnerArgs {
+    #[derive(Parser)]
+    struct Wrap {
+        #[command(flatten)]
+        args: forge_runner::RunnerArgs,
+    }
+    let workdir = r.workdir.join(provider);
+    let mut argv: Vec<std::ffi::OsString> = vec!["forge-agent".into(), "--provider".into(), provider.into()];
+    argv.extend(["--workdir".into(), workdir.into_os_string()]);
+    if provider == "docker" {
+        // The server binds every Linux runner file to the local token; the name is not used.
+        argv.extend(["--name".into(), "local".into()]);
+    }
+    let mut args = Wrap::parse_from(argv).args;
+    args.api = r.api.clone();
+    args.token = Some(r.token.clone());
+    args
 }
 
 /// The factory a command works on: `--factory`, FORGE_FACTORY_ID, or the only one the token sees.

@@ -106,6 +106,7 @@ export default async function setup() {
       FORGE_FACTORY: factory,
       FORGE_DB: join(root, "forge.sqlite"),
       FORGE_CONSOLE_DIR: consoleDir,
+      FORGE_LOCAL_RUNNERS: "off",
       FORGE_EXECUTORS: JSON.stringify({ "claude-code": ["/bin/sh", script], default: ["/bin/sh", script] }),
       GITHUB_TOKEN: "ghp_e2e",
       ANTHROPIC_API_KEY: "sk-e2e",

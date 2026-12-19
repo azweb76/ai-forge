@@ -41,7 +41,7 @@ The example factory still lets the agent push with `GITHUB_TOKEN`, so it runs wi
 - **Factory.** A directory with `factory.yaml`, workers, stages, runners and automations. `factory.yaml` lists the repositories a run may use. The console edits these files: each kind has its own page under the factory, and Files lists them all.
 - **Run.** One request, with an intent, walked through the blueprint. Start one from the Runs page, with `forge run start`, or from an automation.
 - **Stage and session.** Each stage visit is a session. A runner claims it, clones the run's repositories into a fresh workspace at `repos/<owner>/<name>`, writes the secrets the worker declares, and starts the agent.
-- **Runner.** `forge agent` on a machine, with `--provider host` (on the machine itself) or `--provider docker` (in a fresh container per session).
+- **Runner.** `forge agent` on a machine, with `--provider host` (on the machine itself) or `--provider docker` (in a fresh container per session). On your own machine, `forge serve` runs both for you.
 - **Gate.** A question a stage asks a person, such as "freeze this spec?". The run waits on the run's page until you answer.
 - **Handoff.** The last stage. It opens the pull request and returns its URL, which the run shows.
 
@@ -63,30 +63,35 @@ secrets: [ANTHROPIC_API_KEY, GITHUB_TOKEN]
 
 `secrets` names the variables the server may hand to sessions. A worker gets only the ones it declares itself.
 
-### 2. Start the server with the executor and the secrets
+### 2. Start the server with the secrets
 
 ```sh
-export FORGE_EXECUTORS='{"claude-code": ["claude", "-p", "--model", "{model}"]}'
 export ANTHROPIC_API_KEY=sk-ant-...
 export GITHUB_TOKEN=github_pat_...      # can push to your-org/your-repo and open pull requests
 FORGE_FACTORY=examples/spec-driven ./target/release/forge serve
 ```
 
-The first start prints an admin token and a host runner token. Sign in to the console at <http://127.0.0.1:8740/console/> with the admin token.
+The first start prints an admin token. Sign in to the console at <http://127.0.0.1:8740/console/> with it.
 
-You can set the executor on the console's Setup page instead of `FORGE_EXECUTORS`.
+With no other settings, `forge serve` does what a first run needs on its own machine:
 
-### 3. Start a runner
+- It serves `FORGE_FACTORY` as the factory `default`. Without it, a first start in a directory that holds a `factory.yaml` serves that directory.
+- It sets the `claude-code` executor to `claude -p --model {model}`. Set `FORGE_EXECUTORS`, or edit it on the console's Setup page, to use another command.
+- It runs the runners in its own process: a host runner for every factory, and a docker runner for each Linux runner file, such as the example's `linux`, when Docker is running. They may start only the programs the executors name (here `claude`), or the ones in `FORGE_RUNNER_ALLOWED_EXECUTABLES`. A host runner clones with your machine's own git credentials.
 
-The example sends every stage to the `linux` runner, a container. For a first try on your own machine, delete `runner: linux` from `workerDefaults` in `factory.yaml`, and the stages run on the `host` runner:
+The docker runner builds its firewall image and pulls `node:22-bookworm` the first time a session needs them. With no Docker, delete `runner: linux` from `workerDefaults` in `factory.yaml`, and the stages run on the host runner.
+
+### 3. Runners on other machines (optional)
+
+To run sessions somewhere else, start the server with `FORGE_LOCAL_RUNNERS=off` and start `forge agent` on each machine with a runner token:
 
 ```sh
-export FORGE_RUNNER_TOKEN=forge_rn_...           # the host runner token from step 2
+export FORGE_RUNNER_TOKEN=forge_rn_...           # the host runner token forge serve printed, or forge runner token linux
 export FORGE_RUNNER_ALLOWED_EXECUTABLES=claude
-./target/release/forge agent
+./target/release/forge agent                     # add --provider docker --name linux for containers
 ```
 
-The host runner clones with your machine's own git credentials, so it can clone anything your `git clone` can. For containers, see [Push the branch and open the pull request](push-and-pull-requests.md#in-a-container).
+For containers, see [Push the branch and open the pull request](push-and-pull-requests.md#in-a-container).
 
 ### 4. Start the run
 

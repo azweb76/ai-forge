@@ -19,7 +19,7 @@ pub mod proxy;
 pub mod push;
 pub mod runner;
 
-pub use runner::{Provider, RunnerArgs, run};
+pub use runner::{Provider, RunnerArgs, run, run_with};
 
 /// Installs ring as the TLS provider. ring keeps the build free of a C toolchain; rustls marks it
 /// deprecated only because it lacks post-quantum key exchange.

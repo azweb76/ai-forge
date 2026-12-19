@@ -165,6 +165,7 @@ fn serve(root: &Path, factory: &Path, ip: std::net::IpAddr, port: u16) -> Server
     let executors = serde_json::json!({ "claude-code": ["fake-agent", "{model}", "{reasoningLevel}"] });
     let mut child = Command::new(FORGE)
         .arg("serve")
+        .env("FORGE_LOCAL_RUNNERS", "off")
         .env("FORGE_LISTEN", format!("{ip}:{port}"))
         .env("FORGE_API", &api)
         .env("FORGE_TLS_CERT", &ca)

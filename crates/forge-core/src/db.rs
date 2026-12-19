@@ -967,6 +967,43 @@ impl Db {
         )? > 0)
     }
 
+    /// Every runner endpoint, as `(factory, name, provider)`.
+    pub fn runner_endpoint_providers(&self) -> Result<Vec<(String, String, String)>, DbError> {
+        let mut st = self
+            .conn
+            .prepare("SELECT factory_id, name, provider FROM runner_endpoints ORDER BY factory_id, name")?;
+        let rows = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// Adds an endpoint with no token of its own, unless one of that name exists.
+    pub fn ensure_runner_endpoint(&self, factory: &str, name: &str, provider: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO runner_endpoints (factory_id, name, provider, shared, created_at) VALUES (?1, ?2, ?3, 0, ?4)
+             ON CONFLICT (factory_id, name) DO NOTHING",
+            params![factory, name, provider, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// The program (the first element of the argv) of every executor row, forge-wide or in a
+    /// factory, sorted and without repeats.
+    pub fn executor_programs(&self) -> Result<Vec<String>, DbError> {
+        let mut st = self.conn.prepare("SELECT argv FROM executors")?;
+        let mut out: Vec<String> = st
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+            .iter()
+            .filter_map(|a| serde_json::from_str::<Vec<String>>(a).ok()?.into_iter().next())
+            .filter(|p| !p.trim().is_empty())
+            .collect();
+        out.sort();
+        out.dedup();
+        Ok(out)
+    }
+
     /// Creates or replaces an endpoint's own token. See [`put_runner_endpoint_tx`].
     pub fn put_runner_endpoint(
         &mut self,

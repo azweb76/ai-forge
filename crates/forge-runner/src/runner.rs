@@ -274,13 +274,26 @@ pub struct Ctx {
     pub http: reqwest::Client,
 }
 
-pub async fn run(mut args: RunnerArgs, program: &str) -> anyhow::Result<std::process::ExitCode> {
+pub async fn run(args: RunnerArgs, program: &str) -> anyhow::Result<std::process::ExitCode> {
     let token = args
         .token
         .clone()
         .filter(|t| !t.trim().is_empty())
         .context("set FORGE_RUNNER_TOKEN to the runner token for every --name")?;
     let allowed = allowed_executables(std::env::var(ALLOWED_ENV).ok().as_deref())?;
+    run_with(args, token, allowed, None, program).await
+}
+
+/// Runs like [`run`], with the token and allowlist given rather than read from the environment.
+/// With `reregister`, the runner registers again at that interval, so a runner that `forge serve`
+/// starts beside itself picks up factories and runner files added while it runs.
+pub async fn run_with(
+    mut args: RunnerArgs,
+    token: String,
+    allowed: Vec<String>,
+    reregister: Option<Duration>,
+    program: &str,
+) -> anyhow::Result<std::process::ExitCode> {
     if args.names.is_empty() {
         match args.provider {
             Provider::Host => args.names.push("host".into()),
@@ -331,17 +344,20 @@ pub async fn run(mut args: RunnerArgs, program: &str) -> anyhow::Result<std::pro
         cloud: crate::cloud::Endpoints::from_env(),
         http: crate::cloud::client()?,
     };
+    let register: types::RegisterRunnerRequest = body(json!({
+        "machine": machine,
+        "names": args.names,
+        "provider": args.provider.as_str(),
+        "capabilities": ctx.platform.capabilities(),
+    }))?;
     let reg = ctx
         .client
-        .register_runner(&body(json!({
-            "machine": machine,
-            "names": args.names,
-            "provider": args.provider.as_str(),
-            "capabilities": ctx.platform.capabilities(),
-        }))?)
+        .register_runner(&register)
         .await
         .map_err(|e| describe(&ctx.api, e))?
         .into_inner();
+    let mut registered_at = std::time::Instant::now();
+    let mut serving = reg.names.clone();
     eprintln!(
         "{program}: {} registered as {} for [{}] with the {} provider on {}{}; lease {}s; running {}",
         reg.machine,
@@ -361,6 +377,21 @@ pub async fn run(mut args: RunnerArgs, program: &str) -> anyhow::Result<std::pro
     let claim: types::ClaimRequest = body(json!({ "machineId": reg.machine_id }))?;
     let idle = Duration::from_secs(args.poll_seconds.max(1));
     loop {
+        if let Some(every) = reregister
+            && registered_at.elapsed() >= every
+        {
+            registered_at = std::time::Instant::now();
+            match ctx.client.register_runner(&register).await {
+                Ok(r) => {
+                    let r = r.into_inner();
+                    if r.names != serving {
+                        eprintln!("{program}: now serving [{}]", r.names.join(", "));
+                        serving = r.names;
+                    }
+                }
+                Err(e) => eprintln!("{program}: registering again failed: {:#}", describe(&ctx.api, e)),
+            }
+        }
         let got = tokio::select! {
             r = ctx.client.claim_session(&claim) => r,
             _ = tokio::signal::ctrl_c() => return Ok(std::process::ExitCode::SUCCESS),
