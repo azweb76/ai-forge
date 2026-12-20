@@ -111,3 +111,30 @@ flowchart LR
 Start trials on the factory's **Benchmarks** page, or with `POST /factories/<factory>/benchmarks/<suite>/trials` and `{"task": "dry-run-flag", "configuration": "opus"}`. The page shows one row per configuration for each task, with the latest trial's correctness, scorer labels, stage visits and wall-clock time.
 
 Each trial records what it ran on: the factory revision, the executor argv for each harness, and the image for each runner. A row whose record differs from the others is marked, because it does not compare.
+
+## Grounding trials
+
+To test one change to the worker's context, set `x-forge: {grounding: true}`
+in a dedicated benchmark suite. Pin **every** prepared repository in the task's
+`startingRepoRefs` using a full commit ID. Every repository must be prepared
+by the factory. Give the worker and correctness judge Linux Docker runners with
+their tools preinstalled. Start the trial explicitly from **Benchmarks**.
+[Agent Readiness](agent-readiness.md) never launches a trial.
+
+Grounding sessions require Docker. Forge disables contributions and pull request
+creation, supplies no Git credentials, cloud identity or MCP servers, and limits
+network access to supported model hosts subject to existing denials. The worker
+can receive its declared model key under `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`
+or `GEMINI_API_KEY`. Use a trusted runner and clean image. Use a publicly
+readable checkout or an isolated read-only mirror. For the correctness judge,
+set `x-forge.modelHosts.default` to the model API host. List its matching key
+in both the factory's `secrets` and `scorerDefaults.secrets`. The judge gets
+only the first matching model key. Ordinary benchmarks retain their original
+access. A trial can incur model charges.
+
+Use one question about an existing symbol and another about an absent symbol.
+Keep the task, commit, budget, model and harness fixed. Change one source of
+context, then compare results with the offline evaluator documented in
+`design/phases/12-agent-readiness.md`. Count retries and failures even when
+the final answer is correct. The evaluator checks recorded evidence and
+requires separate baseline and candidate files.

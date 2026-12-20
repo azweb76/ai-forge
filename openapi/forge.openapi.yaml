@@ -2046,6 +2046,61 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
         "500": { $ref: "#/components/responses/InternalError" }
+  /factories/{factory}/agent-readiness:
+    get:
+      operationId: getAgentReadiness
+      x-forge-phase: 12
+      tags: [factory]
+      summary: Check the context available to one worker in a GitHub repository.
+      description: |
+        A fresh, read-only static assessment at a single commit. Requires a listed
+        repository or one permitted by the factory repository policy. No run,
+        model request or change to the target is made. Estimates cover worker
+        guidance, applicable skills and repository instructions, excluding the
+        task, stage-specific inputs and previous outputs.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+        - name: host
+          in: query
+          required: true
+          schema: { type: string }
+        - name: owner
+          in: query
+          required: true
+          schema: { type: string }
+        - name: name
+          in: query
+          required: true
+          schema: { type: string }
+        - name: worker
+          in: query
+          required: true
+          schema: { type: string }
+        - name: ref
+          in: query
+          description: Branch, tag or commit. Defaults to the repository HEAD.
+          schema: { type: string, maxLength: 256 }
+        - name: directory
+          in: query
+          description: Repository-relative task directory. Empty selects the root.
+          schema: { type: string, maxLength: 512 }
+        - name: budget
+          in: query
+          description: Maximum estimated startup guidance tokens.
+          schema: { type: integer, minimum: 1, maximum: 1000000, default: 4096 }
+      responses:
+        "200":
+          description: Configuration checks at the resolved commit.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadinessReport"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /factories/{factory}/repository-search:
     get:
       operationId: searchRepositories
@@ -3868,6 +3923,11 @@ components:
         content:
           type: string
           description: The whole `SKILL.md`.
+        references:
+          type: object
+          description: Relative paths and frozen Markdown content staged with this skill.
+          additionalProperties:
+            type: string
     Edge:
       type: object
       required: [stage]
@@ -3914,6 +3974,12 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Skill"
+        skillCatalog:
+          type: boolean
+          description: The prompt lists skills by description and path. The runner stages the bodies.
+        workingDirectory:
+          type: string
+          description: Session workspace subdirectory for this executor, inside its only checkout.
         result:
           type: string
           description: What to write to `result.json`.
@@ -4061,6 +4127,9 @@ components:
         - edges
         - gates
       properties:
+        grounding:
+          type: boolean
+          description: A Docker-only benchmark session without Forge publishing or Git credentials.
         kind:
           type: string
           enum: [stage, routing, scorer]
@@ -5853,6 +5922,49 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/CodeHost"
+    ReadinessReport:
+      type: object
+      required: [revision, fingerprint, worker, harness, directory, budget, tokens, status, checks]
+      properties:
+        revision:
+          type: string
+          description: Full commit SHA of the inspected tree.
+        fingerprint:
+          type: string
+          description: Identifies the repository revision, effective inputs and check version.
+        worker: { type: string }
+        harness: { type: string }
+        directory: { type: string }
+        budget: { type: integer }
+        tokens:
+          type: integer
+          description: Estimated startup tokens from the reported sources.
+        status: { type: string, enum: [pass, fail, unverified] }
+        checks:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReadinessCheck"
+    ReadinessCheck:
+      type: object
+      required: [id, title, status, required, evidence, fix, sources]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        status: { type: string, enum: [pass, fail, unverified, advisory] }
+        required: { type: boolean }
+        evidence:
+          type: array
+          items: { type: string }
+        fix: { type: string }
+        sources:
+          type: array
+          items:
+            type: object
+            required: [path, mode, tokens]
+            properties:
+              path: { type: string }
+              mode: { type: string, enum: [startup, on-demand, shadowed] }
+              tokens: { type: integer }
     RepositorySearch:
       type: object
       required: [host, kind, query, credential, forgeCanPush, policy, repositories, notes]

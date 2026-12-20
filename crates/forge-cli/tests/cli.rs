@@ -112,14 +112,14 @@ fn validate_and_inspect_call_the_api() {
     assert!(out.contains("workers/implementer  (phase 2, active)"), "{out}");
     assert!(out.contains("runners/linux  (phase 3, active)"), "{out}");
     assert!(
-        out.contains("server phase 11 (built: 1, 2, 3, 4, 5, 6, 7, 8, 10, 11)"),
+        out.contains("server phase 12 (built: 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12)"),
         "{out}"
     );
 
     let (code, out, _) = forge(&server, &["inspect", "--json"]);
     assert_eq!(code, 0);
     let view: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(view["serverPhase"], 11);
+    assert_eq!(view["serverPhase"], 12);
 }
 
 #[test]

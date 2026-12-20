@@ -252,6 +252,68 @@ pub fn inside(root: &Path, rel: &str) -> anyhow::Result<PathBuf> {
     Ok(root.join(p))
 }
 
+/// Resolves the claimed working directory after checkout (and again after setup).
+pub(crate) fn working_directory(ws: &Path, s: &types::ClaimedSession) -> anyhow::Result<PathBuf> {
+    let Some(relative) = s.packet.instructions.working_directory.as_deref() else {
+        return Ok(ws.to_path_buf());
+    };
+    let [repo] = s.repositories.as_slice() else {
+        bail!("a checkout working directory requires exactly one repository");
+    };
+    checkout_directory(ws, &repo.path, relative)
+}
+
+fn checkout_directory(ws: &Path, repo: &str, relative: &str) -> anyhow::Result<PathBuf> {
+    // The packet's relative metadata paths assume that every component contributes one real
+    // directory level. Refuse symlinks even when they point elsewhere inside the checkout.
+    if !relative.split('/').all(|part| {
+        !part.is_empty()
+            && !matches!(part, "." | "..")
+            && !part.eq_ignore_ascii_case(".git")
+            && !part.contains(['\\', ':', '\0'])
+    }) {
+        bail!("the working directory `{relative}` is not a plain checkout path");
+    }
+    let directory = inside(ws, relative)?;
+    let repo = inside(ws, repo)?;
+    if repo == ws || !directory.starts_with(&repo) {
+        bail!("the working directory `{relative}` leaves the checkout");
+    }
+    let mut at = ws.to_path_buf();
+    for part in relative.split('/') {
+        at.push(part);
+        let meta = std::fs::symlink_metadata(&at).with_context(|| format!("working directory `{relative}`"))?;
+        if !meta.is_dir() {
+            bail!("the working directory `{relative}` must consist of real directories");
+        }
+    }
+    Ok(directory)
+}
+
+fn stage_skills(forge: &Path, skills: &[types::Skill]) -> anyhow::Result<()> {
+    let dir = forge.join("skills");
+    std::fs::create_dir(&dir)?;
+    for (index, skill) in skills.iter().enumerate() {
+        let dir = dir.join(index.to_string());
+        std::fs::create_dir(&dir)?;
+        std::fs::write(dir.join("SKILL.md"), &skill.content)?;
+        for (relative, content) in &skill.references {
+            if !relative.starts_with("references/") || relative.contains(['\\', ':', '\0']) {
+                bail!("invalid skill reference path `{relative}`");
+            }
+            let file = inside(&dir, relative)?;
+            std::fs::create_dir_all(file.parent().expect("skill reference has a parent"))?;
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(file)?
+                .write_all(content.as_bytes())?;
+        }
+    }
+    Ok(())
+}
+
 pub fn secret_name_ok(n: &str) -> bool {
     !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
@@ -959,6 +1021,9 @@ impl Ctx {
                 Ok((st, pl)) => {
                     starts = st;
                     plans = pl;
+                    if let Some(directory) = &s.packet.instructions.working_directory {
+                        log.line(format!("forge runner: starting in {directory}")).await;
+                    }
                     match &self.docker {
                         None => crate::host::execute(self, &s, &ws, &lease, &log).await,
                         Some(d) => d.execute(self, &s, &ws, &lease, &log).await,
@@ -1070,6 +1135,9 @@ impl Ctx {
         }
         let forge = ws.join(".forge");
         std::fs::create_dir_all(&forge)?;
+        if !std::fs::symlink_metadata(&forge)?.is_dir() {
+            bail!("the workspace metadata directory must be a real directory");
+        }
         let mut starts = Vec::new();
         let mut plans = Vec::new();
         for r in &s.repositories {
@@ -1166,6 +1234,10 @@ impl Ctx {
                 });
             }
         }
+        working_directory(ws, s)?;
+        if s.packet.instructions.skill_catalog == Some(true) {
+            stage_skills(&forge, &s.packet.instructions.skills)?;
+        }
         std::fs::write(forge.join("packet.json"), serde_json::to_vec_pretty(&s.packet)?)?;
         std::fs::write(forge.join("prompt.md"), &s.prompt)?;
         let _ = std::fs::remove_file(forge.join("result.json"));
@@ -1226,6 +1298,52 @@ impl Ctx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkout_directory_requires_real_confined_paths_and_skills_stage_outside_it() {
+        let root = std::env::temp_dir().join(format!(
+            "forge-runner-context-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let repo = "repos/acme/widgets";
+        let checkout = root.join(repo);
+        let forge = root.join(".forge");
+        std::fs::create_dir_all(checkout.join("app")).unwrap();
+        std::fs::create_dir(&forge).unwrap();
+        assert_eq!(checkout_directory(&root, repo, repo).unwrap(), checkout);
+        assert_eq!(
+            checkout_directory(&root, repo, "repos/acme/widgets/app").unwrap(),
+            checkout.join("app")
+        );
+        assert!(checkout_directory(&root, repo, "repos/acme/widgets/../widgets").is_err());
+        assert!(checkout_directory(&root, repo, ".forge").is_err());
+        assert!(checkout_directory(&root, repo, "repos/acme/widgets/missing").is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&forge, checkout.join("metadata")).unwrap();
+            assert!(checkout_directory(&root, repo, "repos/acme/widgets/metadata").is_err());
+        }
+
+        let skill: types::Skill = serde_json::from_value(json!({
+            "name": "review",
+            "scope": "worker",
+            "content": "Review skill body",
+            "references": {"references/rules.md": "review rules"}
+        }))
+        .unwrap();
+        stage_skills(&forge, &[skill]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(forge.join("skills/0/SKILL.md")).unwrap(),
+            "Review skill body"
+        );
+        assert_eq!(
+            std::fs::read_to_string(forge.join("skills/0/references/rules.md")).unwrap(),
+            "review rules"
+        );
+        assert!(!checkout.join(".forge").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn allowlist_is_required() {

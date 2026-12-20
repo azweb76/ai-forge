@@ -68,7 +68,10 @@ test("the console lists the run, follows its log, and answers the gate", async (
   const log = page.getByTestId("session-log");
   await expect(log).toContainText("intake line 1");
   const sessions = page.getByRole("table", { name: "Sessions" });
-  await expect(sessions.getByRole("row").filter({ hasText: "intake" })).toContainText("running");
+  const intake = sessions.getByRole("row").filter({ hasText: "intake" });
+  await expect(intake).toContainText("running");
+  // Keep following intake when the next stage starts between browser polls.
+  await intake.getByRole("button", { name: /Show the log of/ }).click();
   await expect(log).not.toContainText("intake line 15");
   await expect(log).toContainText("intake line 15", { timeout: 30_000 });
 
@@ -593,4 +596,106 @@ test("Work on a repo finds a repository, allows it in factory.yaml, and starts a
     writeFileSync(yamlPath, original);
     hub.close();
   }
+});
+
+test("Agent Readiness rechecks configuration and discards reports from a changed scope", async ({ page }) => {
+  await page.route("**/factories/default/repository-search?*", (route) =>
+    route.fulfill({
+      json: {
+        host: "github.com",
+        kind: "github",
+        query: new URL(route.request().url()).searchParams.get("q") ?? "",
+        credential: "token",
+        forgeCanPush: true,
+        policy: { declared: true, allow: ["github.com/acme/widgets"], deny: [] },
+        repositories: [
+          { host: "github.com", owner: "acme", name: "widgets", private: true, defaultBranch: "main", allowed: true, reason: "listed in factory.yaml repositories" },
+        ],
+        notes: [],
+      },
+    }),
+  );
+
+  let scans = 0;
+  let finishOldScan!: () => void;
+  const oldScan = new Promise<void>((resolve) => { finishOldScan = resolve; });
+  await page.route("**/factories/default/agent-readiness?*", async (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(route.request().method()).toBe("GET");
+    expect(query.get("worker")).toBe("implementer");
+    expect(query.get("host")).toBe("github.com");
+    expect(query.get("owner")).toBe("acme");
+    expect(query.get("name")).toBe("widgets");
+    expect(query.get("budget")).toBe("4096");
+    if (query.get("directory") === "packages/api") {
+      return route.fulfill({ status: 422, json: { detail: "Could not read packages/api." } });
+    }
+    const scan = ++scans;
+    if (scan === 4) await oldScan;
+    const passed = scan % 2 === 0;
+    const revision = String(scan).repeat(40);
+    await route.fulfill({
+      json: {
+        revision,
+        fingerprint: revision,
+        worker: "implementer",
+        harness: "codex",
+        directory: "",
+        budget: 4096,
+        tokens: passed ? 801 : 5197,
+        status: passed ? "pass" : "fail",
+        checks: [
+          {
+            id: "startup-budget",
+            title: "Startup budget",
+            required: true,
+            status: passed ? "pass" : "fail",
+            evidence: [passed ? "Startup instructions fit." : "Startup instructions exceed the configured budget."],
+            fix: passed ? "" : "Move the troubleshooting guide into an on-demand file.",
+            sources: [
+              { path: "AGENTS.md", mode: "startup", tokens: passed ? 801 : 5197 },
+              { path: "docs/troubleshooting.md", mode: "on-demand", tokens: 2400 },
+            ],
+          },
+        ],
+      },
+    });
+  });
+  await signIn(page, "/console/#/work?factory=default&repo=github.com%2Facme%2Fwidgets", "Work on a repository");
+  const main = page.getByRole("main");
+  await main.getByRole("link", { name: "Check agent readiness" }).click();
+  await expect(main.getByRole("heading", { name: "Agent Readiness", exact: true })).toBeVisible();
+  await main.getByLabel("Worker", { exact: true }).selectOption("implementer");
+  await main.getByRole("button", { name: "Check readiness", exact: true }).click();
+  const results = main.getByRole("region", { name: "Configuration results" });
+  await expect(results).toContainText("Configuration failed");
+  await expect(results).toContainText("5,197 / 4,096 budget");
+  await expect(results).toContainText("Move the troubleshooting guide into an on-demand file.");
+  await expect(results.getByRole("list", { name: "Startup sources" })).toContainText("AGENTS.md");
+  await expect(results.getByRole("list", { name: "On demand sources" })).toContainText("docs/troubleshooting.md");
+
+  const recheck = main.getByRole("button", { name: "Recheck readiness" });
+  await recheck.click();
+  await expect(results).toContainText("Configuration passed");
+  const changes = results.getByRole("region", { name: "Changes since the previous check" });
+  await expect(changes).toContainText("Resolved · Startup budget");
+  await expect(changes).toContainText("4,396 fewer estimated startup tokens");
+  await expect(changes).toContainText("1".repeat(40));
+  await recheck.click();
+  await expect(changes).toContainText("Regressed · Startup budget");
+
+  try {
+    await recheck.click();
+    await expect.poll(() => scans).toBe(4);
+    await expect(main.getByRole("progressbar", { name: "Checking agent readiness" })).toBeVisible();
+    await expect(results).toBeHidden();
+    await main.getByLabel("Repository-relative directory").fill("packages/api");
+    await expect(main.getByRole("progressbar", { name: "Checking agent readiness" })).toBeHidden();
+    await main.getByRole("button", { name: "Check readiness", exact: true }).click();
+    await expect(main.getByRole("alert")).toContainText("Could not read packages/api.");
+  } finally {
+    finishOldScan();
+  }
+  await expect(results).toBeHidden();
+  await expect(main.getByRole("link", { name: "Work on this repository" })).toHaveAttribute("href", /repo=github.com%2Facme%2Fwidgets/);
 });

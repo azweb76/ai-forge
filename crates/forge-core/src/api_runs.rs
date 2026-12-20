@@ -881,7 +881,12 @@ pub async fn claim_session(state: Arc<AppState>, req: Request) -> Response {
     if !git.credentials.is_empty() {
         session["gitCredentials"] = Value::Array(git.credentials);
     }
-    let (platform, capabilities) = session_platform(c.runner_spec.as_ref());
+    let (mut platform, capabilities) = session_platform(c.runner_spec.as_ref());
+    if c.runner_spec.is_none()
+        && let Some(os @ ("macos" | "windows")) = c.host_os.as_deref()
+    {
+        platform["os"] = json!(os);
+    }
     session["platform"] = platform;
     session["capabilities"] = capabilities;
     if let Some(cloud) = c.packet.get("cloud") {
@@ -907,7 +912,8 @@ pub async fn claim_session(state: Arc<AppState>, req: Request) -> Response {
 }
 
 /// The platform and capabilities a session's runner file asks for (phase 8). A runner file with
-/// a `platform.mac` block and no `platform.os` is macOS; no runner file is linux.
+/// a `platform.mac` block and no `platform.os` is macOS. Without a file, the
+/// claim uses the registered host OS, with Linux as the legacy fallback.
 pub(crate) fn session_platform(spec: Option<&Value>) -> (Value, Value) {
     let platform = spec.and_then(|s| s.get("platform"));
     let os = platform.and_then(|p| p.get("os")).and_then(Value::as_str).unwrap_or(

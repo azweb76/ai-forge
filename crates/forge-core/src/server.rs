@@ -795,6 +795,7 @@ pub fn handlers() -> BTreeMap<&'static str, Handler> {
     m.insert("listContributions", |s, r| {
         Box::pin(crate::api_contrib::list_contributions(s, r))
     });
+    m.insert("getAgentReadiness", |s, r| Box::pin(crate::api_readiness::report(s, r)));
     m.insert("searchRepositories", |s, r| {
         Box::pin(crate::api_contrib::search_repositories(s, r))
     });

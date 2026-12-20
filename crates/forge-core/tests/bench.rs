@@ -690,3 +690,91 @@ async fn a_configuration_can_run_the_factory_at_another_git_ref() {
     );
     assert_eq!(git(&repo, &["rev-parse", "HEAD"]), v1);
 }
+
+fn enable_grounding(dir: &Path) {
+    edit(
+        &dir.join("factory.yaml"),
+        "x-forge:\n",
+        "scorerDefaults:\n  secrets: [GITHUB_TOKEN, ANTHROPIC_API_KEY]\nx-forge:\n  modelHosts:\n    default: [api.anthropic.com, github.com]\n",
+    );
+    edit(
+        &dir.join("benchmarks/implementation-bench/suite.yaml"),
+        "worker: implementer",
+        "worker: implementer\nx-forge:\n  grounding: true",
+    );
+    edit(
+        &dir.join("workers/implementer/worker.md"),
+        "workerRole: implement",
+        "workerRole: implement\nx-forge:\n  contribute: agent",
+    );
+}
+
+#[tokio::test]
+async fn grounding_rejects_a_host_runner_before_queuing_a_session() {
+    let f = Forge::with(|dir| {
+        example_on_host(dir);
+        enable_grounding(dir);
+    })
+    .await;
+    let (status, problem) = f.start_raw("dry-run-flag", "sonnet").await;
+    assert_eq!(status, 422, "{problem:#}");
+    assert!(problem.to_string().contains("grounding-runner"));
+    assert!(f.claim().await.is_none());
+}
+
+#[tokio::test]
+async fn grounding_claims_are_isolated_for_worker_and_judge() {
+    use forge_core::tokens;
+    let f = Forge::with(|dir| {
+        copy_tree(&example(), dir);
+        enable_grounding(dir);
+    })
+    .await;
+    let token = "forge_rn_docker_0987654321";
+    f.state
+        .db()
+        .put_runner_endpoint(DEFAULT, "linux", "docker", &tokens::hash(token), "TEST_TOKEN")
+        .unwrap();
+    let (status, reg) = post_as(
+        &f.app,
+        token,
+        "/runners/register",
+        json!({"machine":"isolation-test","provider":"docker","names":["linux"]}),
+    )
+    .await;
+    assert_eq!(status, 200, "{reg:#}");
+    let trial = f.start("sonnet").await;
+    for kind in ["stage", "scorer"] {
+        let (status, claim) = post_as(&f.app, token, "/sessions/claim", json!({"machineId":reg["machineId"]})).await;
+        assert_eq!(status, 200, "{claim:#}");
+        let s = &claim["session"];
+        assert_eq!(s["kind"], kind, "{claim:#}");
+        let packet = &s["packet"];
+        assert_eq!(packet["grounding"], true);
+        assert!(packet["contribute"].is_null() && packet["cloud"].is_null() && s["gitCredentials"].is_null());
+        assert!(s["secrets"]["GITHUB_TOKEN"].is_null());
+        assert!(s["secrets"]["ANTHROPIC_API_KEY"].is_string(), "{kind}");
+        assert_eq!(packet["modelHosts"], json!(["api.anthropic.com"]));
+        assert_eq!(packet["mcpServers"], json!({}));
+        assert_eq!(packet["networkPolicy"]["allowedHosts"], json!([]));
+        let result = if kind == "stage" {
+            assert_eq!(packet["repositories"][0]["revision"], SHA);
+            json!({"outputs":"Evidence from the pinned files."})
+        } else {
+            json!({"label":"pass"})
+        };
+        let (status, accepted) = post_as(
+            &f.app,
+            token,
+            &format!("/sessions/{}/result", s["sessionId"].as_str().unwrap()),
+            json!({"leaseId":s["leaseId"],"exitCode":0,"result":result}),
+        )
+        .await;
+        assert_eq!(status, 200, "{accepted:#}");
+        assert_eq!(accepted["outcome"], "accepted");
+    }
+    let run = f
+        .get(&format!("/factories/default/runs/{}", trial["run"].as_str().unwrap()))
+        .await;
+    assert!(run["pullRequest"].is_null());
+}

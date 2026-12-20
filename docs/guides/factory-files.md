@@ -256,6 +256,8 @@ These have guides of their own:
 
 | Where | Setting | What it does |
 | --- | --- | --- |
+| `factory.yaml` | `x-forge.context` | [Checkout launch and on-demand skill settings](agent-readiness.md#configure-the-runner). |
+| `suite.yaml` | `x-forge.grounding` | [Restrict a benchmark to Docker without Forge publishing](scores-and-benchmarks.md#grounding-trials). |
 | `factory.yaml` | `x-forge.budget` | `maxStageVisits` (25), `maxAttemptsPerVisit` (3), `maxWallClockMinutes` (240) per run. |
 | `factory.yaml` | `x-forge.status` | Fleet health thresholds: `gateMinutes` (60), `readyMinutes` (10), `failureHours` (24). |
 | `factory.yaml` | `x-forge.providers.<provider>.secretName` | The secret that verifies GitHub, GitLab, Slack, Linear or Jira events. |

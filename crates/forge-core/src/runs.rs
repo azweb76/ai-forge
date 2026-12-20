@@ -142,6 +142,10 @@ pub struct Trial {
 }
 
 impl Origin {
+    fn grounding(&self) -> bool {
+        self.benchmark.is_some() && self.front["grounding"] == true
+    }
+
     /// Whether an outside payload started the run.
     pub fn external(&self) -> bool {
         matches!(self.kind.as_str(), "provider" | "webhook")
@@ -598,7 +602,7 @@ fn budget(factory: &Value) -> Result<(i64, i64, i64), Vec<Diagnostic>> {
 /// ones the request names. A named repository the factory lists is prepared as listed; any other
 /// passes `x-forge.repositoryPolicy` (phase 10). Unique by host, owner and name. Each entry
 /// records its host, clone URL, write mode (`direct`, `fork` or `auto`) and why it was allowed.
-fn repositories(
+pub(crate) fn repositories(
     tx: &Transaction,
     factory_id: &str,
     factory: &Value,
@@ -987,6 +991,12 @@ pub fn create_run(
                     ));
                 }
                 required.extend(r.required_repos.clone());
+                if origin.as_ref().is_some_and(Origin::grounding) {
+                    let name = r.runner.as_deref().unwrap_or(HOST_RUNNER);
+                    if let Some(why) = provider_refuses("docker", name, snap.runners.get(name)) {
+                        diags.push(diagnostic("grounding-runner", &file, "/runner", why));
+                    }
+                }
             }
             Err(e) => diags.push(diagnostic("worker-resolve", &file, "", e)),
         }
@@ -1002,6 +1012,18 @@ pub fn create_run(
         Ok(mut r) => {
             if let Some(t) = origin.as_ref().and_then(|o| o.benchmark.as_ref()) {
                 pin(&mut r, &t.refs);
+                if origin.as_ref().is_some_and(Origin::grounding)
+                    && r.iter()
+                        .any(|repo| repo.get("revision").is_none() || repo.get("policy").is_none())
+                {
+                    diags.push(diagnostic(
+                        "grounding-repository",
+                        "factory.yaml",
+                        "/repositories",
+                        "Every grounding checkout must be prepared by this factory and pinned in startingRepoRefs."
+                            .into(),
+                    ));
+                }
             }
             r
         }
@@ -1528,7 +1550,49 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
         let msg = format!("no executors row for `{}`", resolved.executor());
         EngineError::Unprocessable(msg.clone(), vec![diagnostic("executor-missing", "", "", msg)])
     })?;
-    let argv = resolve::argv(template, &resolved);
+    let context = &ctx.snap.factory["x-forge"]["context"];
+    let working_directory = if context["repositoryRoot"] == true
+        && let Some([repo]) = ctx.run.repositories.as_array().map(Vec::as_slice)
+        && let Some(path) = repo["path"].as_str()
+    {
+        let directory = match context.get("directory") {
+            None => path.to_owned(),
+            Some(d) if d.as_str().is_some_and(plain_context_directory) => {
+                format!("{path}/{}", d.as_str().unwrap())
+            }
+            Some(_) => {
+                let msg = "x-forge.context.directory must be a plain relative checkout directory";
+                return Err(EngineError::Unprocessable(
+                    msg.into(),
+                    vec![diagnostic(
+                        "context-directory",
+                        "factory.yaml",
+                        "/x-forge/context/directory",
+                        msg.into(),
+                    )],
+                ));
+            }
+        };
+        Some(directory)
+    } else {
+        None
+    };
+    let prefix = packet::workspace_prefix(working_directory.as_deref());
+    let result_path = format!("{prefix}{}", resolve::RESULT_PATH);
+    let argv = if working_directory.is_some() {
+        let packet_path = format!("{prefix}{}", resolve::PACKET_PATH);
+        let template = template
+            .iter()
+            .map(|arg| {
+                arg.replace("{workspace}", prefix.trim_end_matches('/'))
+                    .replace("{packet}", &packet_path)
+                    .replace("{result}", &result_path)
+            })
+            .collect::<Vec<_>>();
+        resolve::argv(&template, &resolved)
+    } else {
+        resolve::argv(template, &resolved)
+    };
     let stage = if matches!(visit.mode.as_str(), "start" | "solo") {
         None
     } else {
@@ -1554,6 +1618,13 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
     };
 
     let mut instructions = Map::new();
+    if let Some(directory) = working_directory {
+        instructions.insert("workingDirectory".into(), Value::String(directory));
+    }
+    let skill_catalog = context["skillCatalog"] == true && !routing;
+    if skill_catalog {
+        instructions.insert("skillCatalog".into(), Value::Bool(true));
+    }
     let body = ctx
         .snap
         .workers
@@ -1592,6 +1663,9 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
                     m.insert("description".into(), Value::String(d.clone()));
                 }
                 m.insert("content".into(), Value::String(s.content.clone()));
+                if skill_catalog && !s.references.is_empty() {
+                    m.insert("references".into(), json!(s.references));
+                }
                 Value::Object(m)
             })
             .collect()
@@ -1599,7 +1673,13 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
     instructions.insert("skills".into(), Value::Array(skills));
     instructions.insert(
         "result".into(),
-        Value::String(packet::result_contract(kind, &visit.mode, &edges, &gates)),
+        Value::String(packet::result_contract_at(
+            kind,
+            &visit.mode,
+            &edges,
+            &gates,
+            &result_path,
+        )),
     );
 
     let mut materials = Map::new();
@@ -1633,7 +1713,6 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
             latest.retain(|x| x["stage"] != v["stage"]);
             latest.push(v);
         }
-        materials.insert("earlierOutputs".into(), Value::Array(latest));
         if visit.mode == "inline" {
             let same = earlier(
                 tx,
@@ -1641,8 +1720,10 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
                 "AND seq < ?2 AND scope = ?3 AND worker = ?4 AND mode = 'inline'",
                 &[&visit.seq, &(visit.scope as i64), &visit.worker],
             )?;
+            latest.retain(|v| !same.iter().any(|own| v["visit"] == own["visit"]));
             materials.insert("sameWorker".into(), Value::Array(same));
         }
+        materials.insert("earlierOutputs".into(), Value::Array(latest));
         materials.insert(
             "gateAnswers".into(),
             Value::Array(gate_answers(tx, &ctx.run.id, None, visit.seq)?),
@@ -1734,7 +1815,22 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
     p.insert("materials".into(), Value::Object(materials));
     p.insert("edges".into(), Value::Array(edges));
     p.insert("gates".into(), Value::Array(gates));
-    Ok((Value::Object(p), resolved.secrets.clone()))
+    let mut secrets = resolved.secrets;
+    if ctx.run.origin.as_ref().is_some_and(Origin::grounding) {
+        crate::bench::isolate(&mut p, &mut secrets);
+    }
+    Ok((Value::Object(p), secrets))
+}
+
+pub(crate) fn plain_context_directory(directory: &str) -> bool {
+    directory.len() <= 512
+        && directory.split('/').all(|part| {
+            !part.is_empty()
+                && !matches!(part, "." | "..")
+                && !part.eq_ignore_ascii_case(".git")
+                && !part.contains(['\\', ':'])
+                && !part.chars().any(char::is_control)
+        })
 }
 
 fn queue_session(tx: &Transaction, env: &Env, ctx: &mut Ctx, visit: &VisitRow, kind: &str) -> R<()> {
@@ -1950,6 +2046,8 @@ pub struct Claim {
     pub runner: String,
     /// `runners/<name>.yaml` from the run's snapshot, when the session has a runner.
     pub runner_spec: Option<Value>,
+    /// A job without a runner file has no OS requirement.
+    pub host_os: Option<String>,
 }
 
 /// What `claimSession` found.
@@ -2018,6 +2116,7 @@ pub fn provider_refuses(provider: &str, runner: &str, spec: Option<&Value>) -> O
 /// file is `spec`: another OS, architecture or macOS version, or computer use it did not
 /// register. A machine that registered no `os` is not checked here; its runner checks itself.
 pub fn machine_refuses(caps: &Value, runner: &str, spec: Option<&Value>) -> Option<String> {
+    spec?;
     let have_os = caps.get("os").and_then(Value::as_str)?;
     let platform = spec.and_then(|s| s.get("platform"));
     let os = platform.and_then(|p| p.get("os")).and_then(Value::as_str).unwrap_or(
@@ -2114,13 +2213,14 @@ pub fn claim(
             "SELECT s.id, s.runner, s.runner_spec, s.factory_id FROM sessions s
              JOIN runs r ON r.id = s.run_id JOIN factories f ON f.id = s.factory_id
              WHERE s.status = 'ready' AND f.removed_at IS NULL
+               AND (?2 = 'docker' OR ifnull(json_extract(s.packet, '$.grounding'), 0) = 0)
                AND (r.status = 'running' OR (s.kind = 'scorer' AND r.status IN ('gated', 'done')))
                AND EXISTS (SELECT 1 FROM json_each(?1) p
                            WHERE json_extract(p.value, '$[0]') = s.factory_id
                              AND json_extract(p.value, '$[1]') = COALESCE(s.runner, 'host'))
              ORDER BY s.created_at, s.rowid",
         )?;
-        st.query_map(params![Value::Array(pairs).to_string()], |r| {
+        st.query_map(params![Value::Array(pairs).to_string(), provider], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?
         .collect::<Result<_, _>>()?
@@ -2202,6 +2302,7 @@ pub fn claim(
         mcp_servers: mcp,
         runner,
         runner_spec: spec,
+        host_os: caps["os"].as_str().map(str::to_owned),
     })))
 }
 
@@ -2355,6 +2456,15 @@ fn valid_next(next: &str, edges: &[Edge]) -> bool {
 /// Stores a session's result and moves the run.
 pub fn submit_result(tx: &Transaction, env: &Env, session: &str, req: &SubmitResult) -> R<Accepted> {
     let s = live_session(tx, session, &req.lease_id)?;
+    if s.packet["grounding"] == true
+        && (!req.pushed.is_empty()
+            || req
+                .result
+                .as_ref()
+                .is_some_and(|result| !result["pullRequest"].is_null()))
+    {
+        return fail_attempt(tx, env, &s, "Grounding trials cannot submit pushes or pull requests.");
+    }
     if !req.pushed.is_empty() {
         crate::contrib::record_pushed(tx, env, &s.run_id, &req.pushed)?;
     }
@@ -2518,7 +2628,9 @@ pub fn submit_result(tx: &Transaction, env: &Env, session: &str, req: &SubmitRes
     }
     // Phase 10: a stage that declares `x-forge.openPullRequest` ends the contribution. The
     // server opens the request after this transaction commits.
-    if let Some(opr) = ctx.stage_node(&stage).pointer("/x-forge/openPullRequest").cloned() {
+    if s.packet["grounding"] != true
+        && let Some(opr) = ctx.stage_node(&stage).pointer("/x-forge/openPullRequest").cloned()
+    {
         crate::contrib::want_pull_request(tx, env, &ctx.run.id, &ctx.run.intent, &opr, &result)?;
     }
     let visit = load_visit(tx, visit.id)?;

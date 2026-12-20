@@ -590,7 +590,7 @@ pub fn check_policy(v: &Value) -> Vec<(String, String)> {
                 }
             }
             "maxOpenContributions" => {
-                if !val.as_i64().is_some_and(|n| n > 0) {
+                if val.as_i64().is_none_or(|n| n <= 0) {
                     bad.push((ptr, "maxOpenContributions must be a positive whole number".into()));
                 }
             }

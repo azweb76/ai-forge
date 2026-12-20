@@ -202,6 +202,7 @@ impl<'a> Ctx<'a> {
         self.suites();
         self.secrets_and_mcp();
         self.skills();
+        self.context();
         self.budget();
         self.status_thresholds();
         self.contributions();
@@ -344,6 +345,57 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    fn context(&mut self) {
+        let f = self.f;
+        let Some(context) = f.value.pointer("/x-forge/context") else {
+            return;
+        };
+        let Some(settings) = context.as_object() else {
+            self.err(
+                "context",
+                FACTORY,
+                Some(f),
+                "/x-forge/context",
+                "x-forge.context must be a mapping",
+            );
+            return;
+        };
+        for (key, value) in settings {
+            let pointer = format!("/x-forge/context/{key}");
+            match key.as_str() {
+                "repositoryRoot" | "skillCatalog" if !value.is_boolean() => {
+                    self.err(
+                        "context",
+                        FACTORY,
+                        Some(f),
+                        &pointer,
+                        format!("{key} must be a boolean"),
+                    );
+                }
+                "directory"
+                    if context["repositoryRoot"] != true
+                        || !value.as_str().is_some_and(crate::runs::plain_context_directory) =>
+                {
+                    self.err(
+                        "context-directory",
+                        FACTORY,
+                        Some(f),
+                        &pointer,
+                        "directory requires repositoryRoot: true and a relative directory inside the checkout",
+                    );
+                }
+                "repositoryRoot" | "skillCatalog" | "directory" => {}
+                _ => self.warn(
+                    "context",
+                    FACTORY,
+                    Some(f),
+                    &pointer,
+                    format!("Unknown context setting {key} is ignored"),
+                ),
+            }
+        }
+    }
+
     // ---- x-forge.status (phase 11) ----------------------------------------------------------
 
     /// `x-forge.status` holds the fleet health thresholds: positive whole numbers.
@@ -372,7 +424,7 @@ impl<'a> Ctx<'a> {
                     &ptr,
                     format!("x-forge.status.{k} is not a threshold the server knows; it is ignored"),
                 );
-            } else if !v.as_i64().is_some_and(|n| n > 0) {
+            } else if v.as_i64().is_none_or(|n| n <= 0) {
                 self.err(
                     "x-forge-status",
                     FACTORY,
@@ -412,7 +464,7 @@ impl<'a> Ctx<'a> {
                     &ptr,
                     format!("x-forge.budget.{k} is not a budget the server knows; it is ignored"),
                 );
-            } else if !v.as_i64().is_some_and(|n| n > 0) {
+            } else if v.as_i64().is_none_or(|n| n <= 0) {
                 self.err(
                     "x-forge-budget",
                     FACTORY,

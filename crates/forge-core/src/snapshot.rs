@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,6 +31,8 @@ pub struct Skill {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub content: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub references: BTreeMap<String, String>,
 }
 
 /// A `scorers/<slug>.md` file as the run started with it.
@@ -83,6 +86,10 @@ impl Snapshot {
             }
         }
         let mut skills = Vec::new();
+        let catalog = factory
+            .pointer("/x-forge/context/skillCatalog")
+            .and_then(Value::as_bool)
+            == Some(true);
         for s in &tree.skills {
             let content = loader::read_inside(&tree.root, &s.file)?;
             let (scope, worker) = match &s.scope {
@@ -100,6 +107,11 @@ impl Snapshot {
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 content,
+                references: if catalog {
+                    skill_references(&tree.root, &s.file)?
+                } else {
+                    BTreeMap::new()
+                },
             });
         }
         let mut runners = BTreeMap::new();
@@ -194,6 +206,73 @@ impl Snapshot {
     }
 }
 
+/// Freezes regular Markdown files under a skill's own references directory.
+fn skill_references(root: &Path, skill: &str) -> Result<BTreeMap<String, String>, String> {
+    const MAX_ENTRIES: usize = 256;
+    const MAX_DEPTH: usize = 8;
+    const MAX_BYTES: usize = 256 * 1024;
+    let skill = loader::resolve_inside(root, skill)?;
+    let parent = Path::new(&skill).parent().expect("skill file has a parent");
+    let dir = parent.join("references");
+    match fs::symlink_metadata(root.join(&dir)) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Ok(BTreeMap::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    }
+    let mut files = BTreeMap::new();
+    let mut todo = vec![(dir, 0)];
+    let mut entries = 0;
+    let mut bytes = 0;
+    while let Some((dir, depth)) = todo.pop() {
+        let entries_in_dir = fs::read_dir(root.join(&dir)).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for entry in entries_in_dir {
+            entries += 1;
+            if entries > MAX_ENTRIES || depth > MAX_DEPTH {
+                return Err(format!(
+                    "{skill}: references exceed {MAX_ENTRIES} entries or {MAX_DEPTH} levels"
+                ));
+            }
+            let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+            let file_type = entry
+                .file_type()
+                .map_err(|e| format!("{}: {e}", entry.path().display()))?;
+            let rel = dir.join(entry.file_name());
+            if file_type.is_dir() {
+                todo.push((rel, depth + 1));
+            } else if file_type.is_file()
+                && rel
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            {
+                let key = rel
+                    .strip_prefix(parent)
+                    .expect("reference belongs to this skill")
+                    .components()
+                    .map(|part| part.as_os_str().to_str().filter(|part| !part.contains(['\\', ':'])))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| format!("{}: invalid reference path", rel.display()))?
+                    .join("/");
+                let path = rel
+                    .to_str()
+                    .ok_or_else(|| format!("{}: path is not UTF-8", rel.display()))?;
+                let len = entry.metadata().map_err(|e| format!("{path}: {e}"))?.len();
+                if len > (MAX_BYTES - bytes) as u64 {
+                    return Err(format!("{skill}: references exceed {MAX_BYTES} bytes"));
+                }
+                let content = loader::read_inside(root, path)?;
+                bytes += content.len();
+                if bytes > MAX_BYTES {
+                    return Err(format!("{skill}: references exceed {MAX_BYTES} bytes"));
+                }
+                files.insert(key, content);
+            }
+        }
+    }
+    Ok(files)
+}
+
 fn normalise(path: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     for p in path.split('/') {
@@ -231,4 +310,28 @@ pub fn git_commit(root: &Path) -> Option<String> {
         .ok()
         .is_some_and(|o| o.status.success() && !o.stdout.is_empty());
     Some(if dirty { format!("{commit}-dirty") } else { commit })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skill_references_freeze_only_markdown_under_the_skill() {
+        let root = tempfile::tempdir().unwrap();
+        let skill = root.path().join("skills/review");
+        fs::create_dir_all(skill.join("references/nested")).unwrap();
+        fs::write(skill.join("SKILL.md"), "# Review").unwrap();
+        fs::write(skill.join("references/nested/rules.md"), "frozen rules").unwrap();
+        fs::write(skill.join("references/helper.sh"), "shell script").unwrap();
+        fs::write(skill.join("another.md"), "outside references").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(skill.join("another.md"), skill.join("references/link.md")).unwrap();
+        let files = skill_references(root.path(), "skills/review/SKILL.md").unwrap();
+        fs::write(skill.join("references/nested/rules.md"), "updated rules").unwrap();
+        assert_eq!(
+            files,
+            BTreeMap::from([("references/nested/rules.md".into(), "frozen rules".into())])
+        );
+    }
 }

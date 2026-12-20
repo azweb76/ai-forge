@@ -26,6 +26,7 @@ import useMediaQuery from "@mui/material/useMediaQuery";
 import { useTheme } from "@mui/material/styles";
 import ArrowDropDown from "@mui/icons-material/ArrowDropDown";
 import DashboardOutlined from "@mui/icons-material/DashboardOutlined";
+import FactCheckOutlined from "@mui/icons-material/FactCheckOutlined";
 import FactoryOutlined from "@mui/icons-material/FactoryOutlined";
 import HistoryOutlined from "@mui/icons-material/HistoryOutlined";
 import InboxOutlined from "@mui/icons-material/InboxOutlined";
@@ -70,6 +71,7 @@ import { DefinitionList, KINDS } from "./Definitions";
 import Settings, { Executors } from "./Settings";
 import Contributions, { ContributionView, hasContributions } from "./Contributions";
 import Work from "./Work";
+import AgentReadiness from "./AgentReadiness";
 import RocketLaunchOutlined from "@mui/icons-material/RocketLaunchOutlined";
 import Logout from "@mui/icons-material/Logout";
 import Login from "@mui/icons-material/Login";
@@ -93,6 +95,7 @@ export type Session = {
 const SECTIONS: { key: string; label: string; icon: ReactNode; admin?: boolean }[] = [
   { key: "fleet", label: "Fleet", icon: <DashboardOutlined /> },
   { key: "work", label: "Work on a repo", icon: <RocketLaunchOutlined /> },
+  { key: "agent-readiness", label: "Agent Readiness", icon: <FactCheckOutlined /> },
   { key: "factories", label: "Factories", icon: <FactoryOutlined /> },
   { key: "runs", label: "Runs", icon: <PlayArrowOutlined /> },
   { key: "gates", label: "Gates", icon: <PanToolOutlined /> },
@@ -151,8 +154,8 @@ export const FACTORY_PAGES: Record<string, string> = {
   setup: "Setup",
 };
 
-/** An address, split: the forge, the path segments (decoded), and `?from=`. */
-type Route = { forge: string | null; segs: string[]; from: string | null };
+/** An address split into the forge, decoded path segments, and query. */
+type Route = { forge: string | null; segs: string[]; query: string; from: string | null };
 
 export function parseHash(hash: string): Route {
   const [path, query = ""] = hash.split("?");
@@ -169,7 +172,7 @@ export function parseHash(hash: string): Route {
     segs = segs.slice(2);
   }
   const from = new URLSearchParams(query).get("from");
-  return { forge, segs, from };
+  return { forge, segs, query, from };
 }
 
 /** The phase 4b address `#/f/{factory}/{section}/...`, moved to `#/factories/{factory}/...`. The
@@ -371,6 +374,8 @@ function Page({ route }: { route: Route }) {
       return <FactoryPage route={route} factory={rest[0]} rest={rest.slice(1)} />;
     case "work":
       return <Work />;
+    case "agent-readiness":
+      return <AgentReadiness key={route.query} />;
     case "runs":
       return <FleetRuns />;
     case "gates":

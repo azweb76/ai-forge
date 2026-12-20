@@ -9,6 +9,7 @@ These guides are also served by the console's **Docs** page, where the diagrams 
 
 ## Build features
 
+- [Agent Readiness](agent-readiness.md)
 - [Point a run at any repository](repositories.md)
 - [Push the branch and open the pull request](push-and-pull-requests.md)
 - [Start a feature in a new repository](new-repository.md)

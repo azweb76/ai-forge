@@ -30,7 +30,10 @@ pub fn scorer_contract(labels: &[Value]) -> String {
 
 /// The result contract for a session, as text for `instructions.result`.
 pub fn result_contract(kind: &str, mode: &str, edges: &[Value], gates: &[Value]) -> String {
-    let path = crate::resolve::RESULT_PATH;
+    result_contract_at(kind, mode, edges, gates, crate::resolve::RESULT_PATH)
+}
+
+pub fn result_contract_at(kind: &str, mode: &str, edges: &[Value], gates: &[Value], path: &str) -> String {
     let mut s = format!(
         "When you finish, write `{path}` (relative to the working directory) as one JSON object. \
          Exit 0 when the work is done; a non-zero exit fails this attempt.\n\n"
@@ -90,6 +93,11 @@ pub fn result_contract(kind: &str, mode: &str, edges: &[Value], gates: &[Value])
     s
 }
 
+/// The way back to the workspace from the packet's working directory.
+pub(crate) fn workspace_prefix(directory: Option<&str>) -> String {
+    directory.map_or_else(String::new, |path| "../".repeat(path.split('/').count()))
+}
+
 /// A random tag for the materials block, so text inside cannot close it.
 pub fn nonce() -> String {
     let mut b = [0u8; 8];
@@ -145,14 +153,35 @@ pub fn render_prompt(packet: &Value, nonce: &str) -> String {
     section(&mut out, "Inputs", &text(&i["inputs"]));
     section(&mut out, "Outputs", &text(&i["outputs"]));
     if let Some(skills) = i["skills"].as_array().filter(|s| !s.is_empty()) {
-        out.push_str("## Skills\n\n");
-        for sk in skills {
-            let _ = write!(
-                out,
-                "### {}\n\n{}\n\n",
-                sk["name"].as_str().unwrap_or(""),
-                sk["content"].as_str().unwrap_or("").trim_end()
-            );
+        if i["skillCatalog"] == true {
+            let prefix = workspace_prefix(i["workingDirectory"].as_str());
+            out.push_str("## Skill catalog\n\nRead the listed file when a skill applies to your task. Paths are relative to your working directory.\n\n");
+            for (index, sk) in skills.iter().enumerate() {
+                let name = sk["name"].as_str().unwrap_or("");
+                let _ = write!(out, "- {name}: `{prefix}.forge/skills/{index}/SKILL.md`");
+                if let Some(description) = sk["description"].as_str() {
+                    let short = description.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let summary: String = short.chars().take(240).collect();
+                    if !summary.is_empty() {
+                        let _ = write!(out, " — {summary}");
+                    }
+                    if summary.len() < short.len() {
+                        out.push('…');
+                    }
+                }
+                out.push('\n');
+            }
+            out.push('\n');
+        } else {
+            out.push_str("## Skills\n\n");
+            for sk in skills {
+                let _ = write!(
+                    out,
+                    "### {}\n\n{}\n\n",
+                    sk["name"].as_str().unwrap_or(""),
+                    sk["content"].as_str().unwrap_or("").trim_end()
+                );
+            }
         }
     }
     section(&mut out, "Result", &text(&i["result"]));
@@ -205,8 +234,35 @@ pub fn render_prompt(packet: &Value, nonce: &str) -> String {
             }
         }
     };
-    block(&mut out, "Earlier outputs", &m["earlierOutputs"]);
-    block(&mut out, "Your earlier work in this scope", &m["sameWorker"]);
+    // Older stored packets may have the same visit in more than one collection.
+    let visits = |items: &Value| -> Vec<i64> {
+        items
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v["visit"].as_i64())
+            .collect()
+    };
+    let mut separate = visits(&m["sameWorker"]);
+    let stage_visit = m["stageResult"]["visit"].as_i64();
+    separate.extend(stage_visit);
+    let excluding = |items: &Value, excluded: &[i64]| {
+        Value::Array(
+            items
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|v| v["visit"].as_i64().is_none_or(|visit| !excluded.contains(&visit)))
+                .cloned()
+                .collect(),
+        )
+    };
+    block(&mut out, "Earlier outputs", &excluding(&m["earlierOutputs"], &separate));
+    block(
+        &mut out,
+        "Your earlier work in this scope",
+        &excluding(&m["sameWorker"], stage_visit.as_slice()),
+    );
     if m["stageResult"].is_object() {
         let title = if packet["kind"] == "scorer" {
             "The work to judge"
@@ -297,6 +353,41 @@ mod tests {
         assert!(s.find("return approve").unwrap() > open);
         assert!(s.find("ran tests").unwrap() > open);
         assert!(s.contains("exactly one of `approve`, `reject`"));
+    }
+
+    #[test]
+    fn catalog_links_to_frozen_skills_from_checkout_and_prior_visits_appear_once() {
+        let visit = json!({
+            "visit": 2, "stage": "plan", "worker": "dev", "outputs": "Use the small migration",
+            "artifacts": [{"name": "plan", "content": "The implementation plan"}]
+        });
+        let mut packet = json!({
+            "instructions": {
+                "skillCatalog": true,
+                "workingDirectory": "repos/acme/widgets/packages/app",
+                "skills": [{
+                    "name": "review",
+                    "description": "Review changes\nfor correctness",
+                    "content": "Full review instructions"
+                }]
+            },
+            "materials": {
+                "earlierOutputs": [visit.clone()], "sameWorker": [visit],
+                "gateAnswers": [{"visit": 2, "stage": "plan", "gate": "review", "answer": "Approved"}]
+            }
+        });
+        let rendered = render_prompt(&packet, "test");
+        assert!(rendered.contains("../../../../../.forge/skills/0/SKILL.md"));
+        assert!(rendered.contains("Review changes for correctness"));
+        assert!(!rendered.contains("Full review instructions"));
+        assert_eq!(rendered.matches("Use the small migration").count(), 1);
+        assert_eq!(rendered.matches("The implementation plan").count(), 1);
+        assert!(rendered.contains("Approved"));
+
+        packet["instructions"]["skillCatalog"] = false.into();
+        let rendered = render_prompt(&packet, "test");
+        assert!(rendered.contains("Full review instructions"));
+        assert!(!rendered.contains(".forge/skills/0/SKILL.md"));
     }
 
     #[test]

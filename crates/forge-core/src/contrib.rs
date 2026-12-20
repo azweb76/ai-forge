@@ -199,6 +199,9 @@ pub async fn session_credentials(
     packet: &Value,
 ) -> Result<SessionGit, String> {
     let mut out = SessionGit::default();
+    if packet["grounding"] == true {
+        return Ok(out);
+    }
     let mode = packet
         .pointer("/contribute/mode")
         .and_then(Value::as_str)

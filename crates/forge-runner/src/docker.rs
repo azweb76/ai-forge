@@ -25,7 +25,9 @@
 
 use crate::client::types;
 use crate::proxy::{Egress, Platform, Proxy};
-use crate::runner::{Ctx, Lease, Log, Outcome, RunnerArgs, exited, kind, model, run_logged, runner_name, until_lost};
+use crate::runner::{
+    Ctx, Lease, Log, Outcome, RunnerArgs, exited, kind, model, run_logged, runner_name, until_lost, working_directory,
+};
 use anyhow::{Context, bail};
 use serde_json::{Map, Value, json};
 use std::net::{IpAddr, SocketAddr};
@@ -34,6 +36,10 @@ use std::process::Stdio;
 
 pub const WORKSPACE: &str = "/workspace";
 pub const SECRETS: &str = "/forge/secrets";
+
+fn container_directory(relative: Option<&str>) -> String {
+    relative.map_or_else(|| WORKSPACE.into(), |path| format!("{WORKSPACE}/{path}"))
+}
 
 pub struct Docker {
     cli: String,
@@ -468,7 +474,7 @@ impl Docker {
         gid: u32,
         lease: &Lease,
         log: &Log,
-        placement: Map<String, Value>,
+        mut placement: Map<String, Value>,
     ) -> Outcome {
         let mut args: Vec<String> = vec![
             "run".into(),
@@ -562,6 +568,14 @@ impl Docker {
             }
         }
 
+        if let Err(e) = working_directory(ws, s) {
+            return Outcome::failed(127, format!("{e:#}"));
+        }
+        let relative = s.packet.instructions.working_directory.as_deref();
+        if let Some(relative) = relative {
+            placement.insert("workingDirectory".into(), json!(relative));
+        }
+        let cwd = container_directory(relative);
         if !lease.running(Some(placement)).await {
             return Outcome::lost();
         }
@@ -589,7 +603,7 @@ impl Docker {
             env.push(("HOME".into(), "/tmp".into()));
         }
         let mut cmd = tokio::process::Command::new(&self.cli);
-        cmd.args(["exec", "-i", "-u", &user, "-w", WORKSPACE]);
+        cmd.args(["exec", "-i", "-u", &user, "-w", &cwd]);
         for (k, v) in &env {
             cmd.arg("--env").arg(format!("{k}={v}"));
         }
@@ -630,6 +644,15 @@ async fn run_quiet(mut cmd: tokio::process::Command, stdin: &[u8]) -> std::io::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn docker_agent_cwd_stays_under_its_workspace_mount() {
+        assert_eq!(container_directory(None), "/workspace");
+        assert_eq!(
+            container_directory(Some("repos/acme/widgets/app")),
+            "/workspace/repos/acme/widgets/app"
+        );
+    }
 
     #[test]
     fn the_fence_lets_out_only_loopback_and_the_proxy() {

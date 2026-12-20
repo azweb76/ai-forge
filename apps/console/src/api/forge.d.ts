@@ -1176,6 +1176,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/factories/{factory}/agent-readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Check the context available to one worker in a GitHub repository.
+         * @description A fresh, read-only static assessment at a single commit. Requires a listed
+         *     repository or one permitted by the factory repository policy. No run,
+         *     model request or change to the target is made. Estimates cover worker
+         *     guidance, applicable skills and repository instructions, excluding the
+         *     task, stage-specific inputs and previous outputs.
+         */
+        get: operations["getAgentReadiness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/factories/{factory}/repository-search": {
         parameters: {
             query?: never;
@@ -2150,6 +2174,10 @@ export interface components {
             description?: string;
             /** @description The whole `SKILL.md`. */
             content: string;
+            /** @description Relative paths and frozen Markdown content staged with this skill. */
+            references?: {
+                [key: string]: string;
+            };
         };
         Edge: {
             /** @description A stage in the same scope, or `end`. */
@@ -2176,6 +2204,10 @@ export interface components {
             /** @description The stage's declared outputs. */
             outputs?: string;
             skills: components["schemas"]["Skill"][];
+            /** @description The prompt lists skills by description and path. The runner stages the bodies. */
+            skillCatalog?: boolean;
+            /** @description Session workspace subdirectory for this executor, inside its only checkout. */
+            workingDirectory?: string;
             /** @description What to write to `result.json`. */
             result: string;
             /** @description For a scorer session, the scorer's body. */
@@ -2248,6 +2280,8 @@ export interface components {
             };
         };
         Packet: {
+            /** @description A Docker-only benchmark session without Forge publishing or Git credentials. */
+            grounding?: boolean;
             /** @enum {string} */
             kind: "stage" | "routing" | "scorer";
             run: string;
@@ -3224,6 +3258,36 @@ export interface components {
         };
         CodeHostList: {
             hosts: components["schemas"]["CodeHost"][];
+        };
+        ReadinessReport: {
+            /** @description Full commit SHA of the inspected tree. */
+            revision: string;
+            /** @description Identifies the repository revision, effective inputs and check version. */
+            fingerprint: string;
+            worker: string;
+            harness: string;
+            directory: string;
+            budget: number;
+            /** @description Estimated startup tokens from the reported sources. */
+            tokens: number;
+            /** @enum {string} */
+            status: "pass" | "fail" | "unverified";
+            checks: components["schemas"]["ReadinessCheck"][];
+        };
+        ReadinessCheck: {
+            id: string;
+            title: string;
+            /** @enum {string} */
+            status: "pass" | "fail" | "unverified" | "advisory";
+            required: boolean;
+            evidence: string[];
+            fix: string;
+            sources: {
+                path: string;
+                /** @enum {string} */
+                mode: "startup" | "on-demand" | "shadowed";
+                tokens: number;
+            }[];
         };
         RepositorySearch: {
             host: string;
@@ -5577,6 +5641,46 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+        };
+    };
+    getAgentReadiness: {
+        parameters: {
+            query: {
+                host: string;
+                owner: string;
+                name: string;
+                worker: string;
+                /** @description Branch, tag or commit. Defaults to the repository HEAD. */
+                ref?: string;
+                /** @description Repository-relative task directory. Empty selects the root. */
+                directory?: string;
+                /** @description Maximum estimated startup guidance tokens. */
+                budget?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configuration checks at the resolved commit. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadinessReport"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            422: components["responses"]["Unprocessable"];
             500: components["responses"]["InternalError"];
         };
     };

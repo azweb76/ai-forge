@@ -28,6 +28,53 @@ pub const CORRECTNESS: &str = "forge:correctness";
 /// The configuration name of a trial in a suite that declares no configurations.
 pub const DEFAULT_CONFIGURATION: &str = "default";
 
+fn model_api(key: &str) -> Option<&'static str> {
+    match key {
+        "ANTHROPIC_API_KEY" => Some("api.anthropic.com"),
+        "OPENAI_API_KEY" => Some("api.openai.com"),
+        "GEMINI_API_KEY" => Some("generativelanguage.googleapis.com"),
+        _ => None,
+    }
+}
+
+/// Apply the same constraints to every worker and judge of an opt-in grounding
+/// trial. The runner receives no git credential, cloud identity or MCP config.
+/// The normal runner network policy still applies to denied model hosts.
+pub(crate) fn isolate(packet: &mut Map<String, Value>, secrets: &mut Vec<String>) {
+    packet.insert("grounding".into(), json!(true));
+    packet.remove("contribute");
+    packet.remove("cloud");
+    packet.insert("mcpServers".into(), json!({}));
+    let mut policy = json!({"allowedHosts":[]});
+    if let Some(denied) = packet.get("networkPolicy").and_then(|p| p.get("deniedHosts")) {
+        policy["deniedHosts"] = denied.clone();
+    }
+    packet.insert("networkPolicy".into(), policy);
+    if let Some(hosts) = packet.get_mut("modelHosts").and_then(Value::as_array_mut) {
+        hosts.retain(|h| {
+            matches!(
+                h.as_str(),
+                Some("api.anthropic.com" | "api.openai.com" | "generativelanguage.googleapis.com")
+            )
+        });
+    }
+    let auth = packet
+        .get("harness")
+        .and_then(|h| h.pointer("/auth/secretName"))
+        .and_then(Value::as_str);
+    let judge = packet.get("scorer").and_then(Value::as_str) == Some(CORRECTNESS);
+    secrets.retain(|s| {
+        (judge || Some(s.as_str()) == auth)
+            && model_api(s).is_some_and(|host| {
+                packet
+                    .get("modelHosts")
+                    .and_then(Value::as_array)
+                    .is_some_and(|hosts| hosts.iter().any(|h| h == host))
+            })
+    });
+    packet.insert("secrets".into(), json!(secrets));
+}
+
 /// The `createBenchmarkTrial` request body.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -228,7 +275,7 @@ pub fn plan(checked: &Checked, suite: &str, req: &TrialRequest) -> R<Plan> {
         },
     };
 
-    let front = if let Some(w) = text(&doc, "worker") {
+    let mut front = if let Some(w) = text(&doc, "worker") {
         json!({ "worker": w })
     } else if let Some(st) = text(&doc, "stage") {
         json!({ "stage": st })
@@ -248,6 +295,24 @@ pub fn plan(checked: &Checked, suite: &str, req: &TrialRequest) -> R<Plan> {
         overrides.insert(w, Value::Object(m));
     }
     let refs = starting_refs(&factory, &tdoc, &task.file)?;
+    if let Some(option) = doc.pointer("/x-forge/grounding") {
+        if !option.is_boolean() {
+            return Err(EngineError::BadRequest("x-forge.grounding must be a boolean".into()));
+        }
+        if option == true {
+            if refs.is_empty()
+                || refs.iter().any(|r| {
+                    let sha = r["ref"].as_str().unwrap_or_default();
+                    !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+            {
+                return Err(EngineError::BadRequest(
+                    "Grounding trials require full commit IDs in startingRepoRefs.".into(),
+                ));
+            }
+            front["grounding"] = json!(true);
+        }
+    }
 
     let cs = doc.get("correctnessScorer").cloned().unwrap_or(json!({}));
     let defaults = factory.get("scorerDefaults").cloned().unwrap_or(json!({}));
@@ -268,7 +333,7 @@ pub fn plan(checked: &Checked, suite: &str, req: &TrialRequest) -> R<Plan> {
             .and_then(|x| x.data.as_ref())
             .map(|d| d.value.clone())
     });
-    let judge = json!({
+    let mut judge = json!({
         "model": model,
         "runner": runner,
         "runnerSpec": runner_spec,
@@ -278,6 +343,22 @@ pub fn plan(checked: &Checked, suite: &str, req: &TrialRequest) -> R<Plan> {
         "criteria": text(&tdoc, "successCriteria").unwrap_or_default(),
         "file": file,
     });
+    // The correctness judge has no harness auth. Only an explicitly declared
+    // model key for its configured API can reach this opt-in judge.
+    if front["grounding"] == true
+        && let Some(allowed) = factory["secrets"].as_array()
+        && let Some(names) = defaults["secrets"].as_array()
+        && let Some(hosts) = judge["modelHosts"].as_array()
+        && let Some(key) = names.iter().find(|name| {
+            allowed.contains(name)
+                && name
+                    .as_str()
+                    .and_then(model_api)
+                    .is_some_and(|api| hosts.iter().any(|h| h == api))
+        })
+    {
+        judge["modelSecret"] = key.clone();
+    }
     Ok(Plan {
         suite: suite.to_string(),
         suite_name: text(&doc, "name").unwrap_or_else(|| suite.to_string()),
@@ -345,6 +426,17 @@ pub fn create(
         schedule: None,
     };
     let run = runs::create_run(tx, env, factory, checked, &request, Some(origin))?;
+    if plan.front["grounding"] == true {
+        // Fail before committing the run if the trial or its judge needs a
+        // host runner. A host executor can inherit the operator's git login.
+        let judge = plan.judge["runner"].as_str().unwrap_or(runs::HOST_RUNNER);
+        if let Some(why) = runs::provider_refuses("docker", judge, plan.judge.get("runnerSpec")) {
+            return Err(EngineError::Unprocessable(
+                format!("Grounding judge needs Docker. {why}"),
+                vec![],
+            ));
+        }
+    }
     if let Some(c) = &factory_commit {
         // A tree checked out from a ref is not a git checkout itself; the snapshot keeps its commit.
         tx.execute(
@@ -423,7 +515,7 @@ pub(crate) fn judge(conn: &Connection, run: &str) -> R<Option<Scorer>> {
             worker: CORRECTNESS.into(),
             agent: Agent::Model(j["model"].as_str().unwrap_or_default().to_string()),
             runner: j["runner"].as_str().map(str::to_string),
-            secrets: Vec::new(),
+            secrets: j["modelSecret"].as_str().map(str::to_owned).into_iter().collect(),
             mcp_servers: j["mcpServers"].as_object().cloned().unwrap_or_default(),
             network_policy: j.get("networkPolicy").filter(|v| v.is_object()).cloned(),
             required_repos: Vec::new(),

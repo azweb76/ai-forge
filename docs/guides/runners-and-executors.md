@@ -63,7 +63,7 @@ A lease lasts `FORGE_LEASE_SECONDS` (60) without a heartbeat. When a runner dies
 
 ## What the agent finds
 
-The runner starts the executor's argv in the workspace, with no shell. The prompt arrives on stdin.
+By default the runner starts the executor's argv in the workspace with no shell. [Context settings](agent-readiness.md#configure-the-runner) can start it inside a single checkout and stage skills on demand. The prompt arrives on stdin.
 
 ```text
 <workspace>/

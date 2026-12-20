@@ -13,9 +13,11 @@
 //! session asked for computer use on a machine that registered it.
 
 use crate::client::types;
-use crate::runner::{ALLOWED_ENV, Ctx, Lease, Log, Os, Outcome, exited, kind, model, run_logged, runner_name};
-use serde_json::Value;
-use std::path::Path;
+use crate::runner::{
+    ALLOWED_ENV, Ctx, Lease, Log, Os, Outcome, exited, kind, model, run_logged, runner_name, working_directory,
+};
+use serde_json::{Map, Value, json};
+use std::path::{Path, PathBuf};
 
 /// The PowerShell script for `setupCommands`: stop at the first error, and at the first native
 /// command that exits non-zero.
@@ -99,9 +101,20 @@ pub async fn execute(ctx: &Ctx, s: &types::ClaimedSession, ws: &Path, lease: &Le
     if let Some(o) = setup(ctx, s, ws, lease, log).await {
         return o;
     }
+    let cwd = match working_directory(ws, s) {
+        Ok(cwd) => cwd,
+        Err(e) => return Outcome::failed(127, format!("{e:#}")),
+    };
+    let metadata_path = |relative| {
+        if cwd == ws {
+            PathBuf::from(relative)
+        } else {
+            ws.join(relative)
+        }
+    };
     let mut cmd = tokio::process::Command::new(&s.argv[0]);
     cmd.args(&s.argv[1..])
-        .current_dir(ws)
+        .current_dir(&cwd)
         .env_remove("FORGE_RUNNER_TOKEN")
         .env_remove("FORGE_TOKEN")
         .env_remove(ALLOWED_ENV)
@@ -114,9 +127,9 @@ pub async fn execute(ctx: &Ctx, s: &types::ClaimedSession, ws: &Path, lease: &Le
         .env("FORGE_MODEL", model(&s.packet))
         .env("FORGE_RUNNER", runner_name(s))
         .env("FORGE_WORKSPACE", ws)
-        .env("FORGE_PACKET", ".forge/packet.json")
-        .env("FORGE_PROMPT", ".forge/prompt.md")
-        .env("FORGE_RESULT", ".forge/result.json")
+        .env("FORGE_PACKET", metadata_path(".forge/packet.json"))
+        .env("FORGE_PROMPT", metadata_path(".forge/prompt.md"))
+        .env("FORGE_RESULT", metadata_path(".forge/result.json"))
         .env("FORGE_SECRETS_DIR", ws.join(".forge/secrets"))
         .env("FORGE_OS", ctx.platform.os.as_str());
     if s.capabilities.as_ref().and_then(|c| c.computer_use).unwrap_or(false) {
@@ -127,7 +140,13 @@ pub async fn execute(ctx: &Ctx, s: &types::ClaimedSession, ws: &Path, lease: &Le
     for (k, v) in crate::cloud::env(&names, |n| dir.join(n).display().to_string()) {
         cmd.env(k, v);
     }
-    if !lease.running(None).await {
+    let placement = s
+        .packet
+        .instructions
+        .working_directory
+        .as_ref()
+        .map(|relative| Map::from_iter([("workingDirectory".into(), json!(relative))]));
+    if !lease.running(placement).await {
         return Outcome::lost();
     }
     match run_logged(cmd, Some(s.prompt.clone().into_bytes()), log, lease.lost.clone()).await {
