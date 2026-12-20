@@ -9,7 +9,10 @@ group: Build features
 
 Open **Agent Readiness** in the console or **Check agent readiness** beside an
 allowed repository in **Work on a repo**. Select a factory, repository and
-worker. Leave the ref blank to follow the default branch. A task directory is
+worker. Use [the repository picker](repositories.md#work-on-a-repository-from-the-console)
+to approve a repository for this factory. Approval explicitly saves the factory
+policy. The readiness check itself remains read-only.
+Leave the ref blank to follow the default branch. A task directory is
 relative to the checkout. No intent, run, model request or GitHub write is needed.
 
 ## Get to a pass

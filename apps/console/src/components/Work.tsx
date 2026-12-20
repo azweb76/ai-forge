@@ -1,19 +1,18 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import YAML from "yaml";
-import { describe, putResource, type Client, type Schemas } from "@/api/client";
+import { type Schemas } from "@/api/client";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import PlayArrow from "@mui/icons-material/PlayArrow";
-import PlaylistAddOutlined from "@mui/icons-material/PlaylistAddOutlined";
 import OpenInNew from "@mui/icons-material/OpenInNew";
 import { A, Diagnostics, Field, Hint, Muted, Notice, PageTitle, Panel, atForge } from "./ui";
 import { hasContributions } from "./Contributions";
 
-import { Reason, RepoScope, repoScopeHref, type Found, type Target } from "./RepoScope";
+import { Reason } from "./RepositoryPicker";
+import { RepoScope, repoScopeHref, type Found, type Target } from "./RepoScope";
 
 export function workHref(factory?: string, forge?: string | null, repo?: string): string {
   return repoScopeHref("work", factory, forge, repo);
@@ -33,23 +32,18 @@ export default function Work() {
         unsupported="This forge's server does not have phase 10, so its runs cannot target other repositories."
         factoryHint="The factory selects the workers, stages, gates, and repositories available for the run."
         heading="1. Choose the repository"
-        includeSource
       >
-        {({ target, repo, github, view, loadView }) => {
+        {({ target, repo, github, view }) => {
           if (!repo) return null;
           const path = `${repo.host}/${repo.owner}/${repo.name}`;
           return (
             <>
-              {repo.allowed && github && target.forge.phases.includes(12) ? (
+              {github && target.forge.phases.includes(12) ? (
                 <Box sx={{ mb: 2 }}>
                   <A href={repoScopeHref("agent-readiness", target.factory, target.forge.id, path)}>Check agent readiness</A>
                 </Box>
               ) : null}
-              {repo.allowed ? (
-                <StartWork target={target} repo={repo} view={view} />
-              ) : (
-                <AllowRepository api={target.forge.api} forge={target.forge.id} factory={target.factory} repo={repo} view={view} onAllowed={loadView} />
-              )}
+              <StartWork key={path} target={target} repo={repo} view={view} />
             </>
           );
         }}
@@ -145,82 +139,6 @@ function StartWork({ target, repo, view }: { target: Target; repo: Found; view: 
           Start the run
         </Button>
       </form>
-    </Panel>
-  );
-}
-
-/** The repository is not allowed: say why, and offer to add it to the factory's allow list. */
-function AllowRepository({
-  api,
-  forge,
-  factory,
-  repo,
-  view,
-  onAllowed,
-}: {
-  api: Client;
-  forge: string | null;
-  factory: string;
-  repo: Found;
-  view: Schemas["FactoryView"] | null;
-  onAllowed: () => Promise<void>;
-}) {
-  const path = `${repo.host}/${repo.owner}/${repo.name}`;
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<Schemas["Problem"] | null>(null);
-  const denied = /deny/.test(repo.reason);
-
-  async function allow() {
-    if (!view?.factory?.source) return;
-    setBusy(true);
-    setProblem(null);
-    // Edit the parsed document so comments and the rest of the file stay as they are.
-    const d = YAML.parseDocument(view.factory.source);
-    const list = d.getIn(["x-forge", "repositoryPolicy", "allow"]);
-    if (YAML.isSeq(list)) list.add(path);
-    else d.setIn(["x-forge", "repositoryPolicy", "allow"], d.createNode([path]));
-    const r = await putResource(api, factory, "factory", d.toString(), view.factory.etag ?? null);
-    setBusy(false);
-    if (r.ok) await onAllowed();
-    else
-      setProblem(
-        r.status === 412
-          ? { type: "about:blank", title: "", status: 412, detail: "factory.yaml changed since this page loaded. Pick the repository again." }
-          : r.problem,
-      );
-  }
-
-  return (
-    <Panel label="Not allowed">
-      <Typography variant="h2" gutterBottom>
-        2. Allow {repo.owner}/{repo.name} in {factory}
-      </Typography>
-      <Notice tone="warn">This factory may not work on it: <Reason text={repo.reason} />.</Notice>
-      {denied ? (
-        <Hint sx={{ mt: 1.5 }}>
-          A deny pattern wins over every allow pattern. Change <code>x-forge.repositoryPolicy.deny</code> in factory.yaml under the
-          factory&apos;s <A href={atForge(forge, factory, "/files")}>Files</A> if this repository should be reachable.
-        </Hint>
-      ) : (
-        <>
-          <Hint sx={{ mt: 1.5 }}>
-            Add <code>{path}</code> to <code>x-forge.repositoryPolicy.allow</code> in the factory&apos;s factory.yaml. Forge
-            validates the file before it saves it, and every run of this factory may then work on this repository. Commit the
-            change, or publish it from the console, to keep it.
-          </Hint>
-          <Button startIcon={<PlaylistAddOutlined />} variant="outlined" onClick={allow} disabled={busy || !view?.factory?.source}>
-            Allow this repository
-          </Button>
-        </>
-      )}
-      {problem ? (
-        <Box sx={{ mt: 1.5 }}>
-          <Notice tone="bad">
-            {problem.detail ?? "factory.yaml was not saved."}
-            <Diagnostics items={problem.diagnostics} />
-          </Notice>
-        </Box>
-      ) : null}
     </Panel>
   );
 }

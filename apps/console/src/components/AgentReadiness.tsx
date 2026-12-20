@@ -11,7 +11,7 @@ import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import FactCheckOutlined from "@mui/icons-material/FactCheckOutlined";
 import { A, Field, Hint, Notice, PageTitle, Panel, SelectField } from "./ui";
-import { Reason, RepoScope, repoScopeHref, type Found, type Target } from "./RepoScope";
+import { RepoScope, repoScopeHref, type Found, type Target } from "./RepoScope";
 
 type Report = Schemas["ReadinessReport"];
 type Check = Schemas["ReadinessCheck"];
@@ -48,21 +48,15 @@ export default function AgentReadiness() {
           const path = `${repo.host}/${repo.owner}/${repo.name}`;
           return (
             <>
-              {repo.allowed ? (
-                <ReadinessScope
-                  key={path}
-                  target={target}
-                  repo={repo}
-                  workers={view?.workers.map((worker) => worker.id)}
-                  viewError={viewError}
-                  retryWorkers={() => void loadView()}
-                  history={history.current}
-                />
-              ) : (
-                <Panel label="Repository access">
-                  <Notice tone="warn">This factory cannot assess {repo.owner}/{repo.name}. <Reason text={repo.reason} /></Notice>
-                </Panel>
-              )}
+              <ReadinessScope
+                key={path}
+                target={target}
+                repo={repo}
+                workers={view?.workers.map((worker) => worker.id)}
+                viewError={viewError}
+                retryWorkers={() => void loadView()}
+                history={history.current}
+              />
               <A href={repoScopeHref("work", target.factory, target.forge.id, path)}>Work on this repository</A>
             </>
           );

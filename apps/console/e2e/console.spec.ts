@@ -16,6 +16,7 @@ import { createHmac } from "node:crypto";
 import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
+import { parse } from "yaml";
 import { api, e2eState, repoRoot } from "./env";
 
 test.describe.configure({ mode: "serial" });
@@ -570,18 +571,22 @@ test("Work on a repo finds a repository, allows it in factory.yaml, and starts a
     await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Work on a repo" }).click();
     await expect(page.getByRole("heading", { name: "Work on a repository", exact: true })).toBeVisible();
     await page.getByLabel("Factory", { exact: true }).selectOption({ label: "default" });
-    const list = page.getByRole("list", { name: "Repositories" });
+    await page.getByRole("button", { name: "Choose repository", exact: true }).click();
+    const chooser = page.getByRole("dialog", { name: "Choose repository" });
+    const list = chooser.getByRole("list", { name: "Repositories" });
     // An empty search lists what the token reaches, with the policy's answer.
     await expect(list.getByRole("button", { name: /acme\/widgets/ })).toContainText("listed in factory.yaml repositories");
-    await page.getByLabel("Search github.com").fill("gadget");
+    await chooser.getByLabel("Search github.com").fill("gadget");
     await expect(list.getByRole("button", { name: /someone\/gadget-kit/ })).toBeVisible();
     const gadgets = list.getByRole("button", { name: /acme\/gadgets/ });
-    await expect(gadgets).toContainText("Not allowed yet");
+    await expect(gadgets).toContainText("Needs approval");
     await gadgets.click();
     // Allowing it writes factory.yaml's repository policy.
-    await page.getByRole("button", { name: "Allow this repository" }).click();
-    await expect(gadgets).toContainText("allowed by github.com/acme/gadgets");
-    expect(readFileSync(yamlPath, "utf8")).toContain("- github.com/acme/gadgets");
+    await chooser.getByRole("button", { name: "Allow this repository" }).click();
+    await expect(chooser).toBeHidden();
+    const saved = parse(readFileSync(yamlPath, "utf8"));
+    const previousAllow = parse(original)["x-forge"]?.repositoryPolicy?.allow ?? [];
+    expect(saved["x-forge"].repositoryPolicy.allow).toEqual([...previousAllow, "github.com/acme/gadgets"]);
     await page.getByLabel("Intent").fill("Add a gadget counter");
     await page.getByLabel("Base branch (optional)").fill("main");
     await page.getByRole("button", { name: "Start the run" }).click();
@@ -596,6 +601,129 @@ test("Work on a repo finds a repository, allows it in factory.yaml, and starts a
     writeFileSync(yamlPath, original);
     hub.close();
   }
+});
+
+test("Agent Readiness changes repositories with explicit approval and keeps the previous choice on dismissal", async ({ page }) => {
+  const widgets = "github.com/acme/widgets";
+  const gadgets = "github.com/acme/gadgets";
+  const deny = ["github.com/acme/blocked"];
+  const source = [
+    "x-forge:",
+    "  repositoryPolicy:",
+    "    allow:",
+    `      - ${widgets}`,
+    "    deny:",
+    `      - ${deny[0]}`,
+  ].join("\n");
+  const etag = '"factory-e2e"';
+  const writes: string[] = [];
+  let saved = false;
+  const searchesAfterSave: string[] = [];
+
+  await page.route("**/factories/default/tree?source=true", (route) =>
+    route.fulfill({ json: { factory: { source, etag } } }),
+  );
+  await page.route("**/factories/default/tree/factory", async (route) => {
+    expect(route.request().method()).toBe("PUT");
+    expect(route.request().headers()["if-match"]).toBe(etag);
+    const { content } = route.request().postDataJSON();
+    writes.push(content);
+    if (writes.length === 1) {
+      await route.fulfill({ status: 422, json: { detail: "The factory file could not be saved." } });
+      return;
+    }
+    saved = true;
+    await route.fulfill({ json: { etag: '"factory-saved"' } });
+  });
+  await page.route("**/factories/default/repository-search?*", (route) => {
+    const query = new URL(route.request().url()).searchParams.get("q") ?? "";
+    if (saved) {
+      searchesAfterSave.push(query);
+      if (query === "acme/gadgets" && searchesAfterSave.filter((value) => value === query).length === 1) {
+        return route.fulfill({ status: 503, json: { detail: "Repository access could not be checked." } });
+      }
+    }
+    return route.fulfill({
+      json: {
+        host: "github.com",
+        kind: "github",
+        query,
+        credential: "token",
+        forgeCanPush: true,
+        policy: { declared: true, allow: saved ? [widgets, gadgets] : [widgets], deny },
+        repositories: [
+          { name: "widgets", allowed: true, reason: `allowed by ${widgets}` },
+          { name: "gadgets", allowed: saved, reason: saved ? `allowed by ${gadgets}` : "no allow pattern matches" },
+          { name: "blocked", allowed: false, reason: `denied by ${deny[0]} in x-forge.repositoryPolicy.deny` },
+        ].map((repo) => ({ host: "github.com", owner: "acme", private: true, defaultBranch: "main", ...repo }))
+          .filter((repo) => !query || `${repo.owner}/${repo.name}`.includes(query)),
+        notes: [],
+      },
+    });
+  });
+
+  await signIn(page, "/console/#/agent-readiness?factory=default", "Agent Readiness");
+  const dialog = page.getByRole("dialog", { name: "Choose repository" });
+  const repositories = dialog.getByRole("list", { name: "Repositories" });
+  const assessment = page.getByRole("region", { name: "Assessment scope" });
+  const change = page.getByRole("button", { name: "Change repository", exact: true });
+  const allow = dialog.getByRole("button", { name: "Allow this repository" });
+  const gadgetRow = repositories.getByRole("button", { name: /acme\/gadgets/ });
+
+  await page.getByRole("button", { name: "Choose repository", exact: true }).click();
+  await expect(repositories.getByRole("button", { name: /acme\/widgets/ })).toBeVisible();
+  const search = dialog.getByLabel("Search github.com");
+  await search.press("ArrowDown");
+  await search.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(assessment).toContainText(widgets);
+
+  await change.click();
+  const blocked = repositories.getByRole("button", { name: /acme\/blocked/ });
+  await expect(blocked).toContainText("Blocked by policy");
+  await blocked.click();
+  await expect(dialog.getByRole("link", { name: "Review deny rules" })).toBeVisible();
+  await expect(allow).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(assessment).toContainText(widgets);
+  await expect(change).toBeFocused();
+
+  await change.click();
+  await expect(gadgetRow).toContainText("Needs approval");
+  await gadgetRow.press("Enter");
+  await expect(allow).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(assessment).toContainText(widgets);
+  expect(writes).toEqual([]);
+
+  await change.click();
+  await gadgetRow.click();
+  await allow.click();
+  await expect(dialog.getByRole("alert")).toContainText("The factory file could not be saved.");
+  await expect(allow).toBeEnabled();
+  expect(writes).toHaveLength(1);
+  await allow.click();
+  const recheck = dialog.getByRole("button", { name: "Recheck access" });
+  await expect(dialog.getByRole("alert")).toContainText("Repository access could not be checked.");
+  await expect(recheck).toBeEnabled();
+  expect(writes).toHaveLength(2);
+  await recheck.click();
+  await expect(dialog).toBeHidden();
+  await expect(assessment).toContainText(gadgets);
+  expect(searchesAfterSave.filter((query) => query === "acme/gadgets")).toHaveLength(2);
+  expect(writes).toHaveLength(2);
+  for (const content of writes) {
+    expect(parse(content)["x-forge"].repositoryPolicy).toEqual({ allow: [widgets, gadgets], deny });
+  }
+
+  await change.click();
+  const recent = dialog.getByRole("list", { name: "Recent" });
+  await recent.getByRole("button", { name: /acme\/widgets/ }).press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(assessment).toContainText(widgets);
+  expect(writes).toHaveLength(2);
 });
 
 test("Agent Readiness rechecks configuration and discards reports from a changed scope", async ({ page }) => {
@@ -698,4 +826,38 @@ test("Agent Readiness rechecks configuration and discards reports from a changed
   }
   await expect(results).toBeHidden();
   await expect(main.getByRole("link", { name: "Work on this repository" })).toHaveAttribute("href", /repo=github.com%2Facme%2Fwidgets/);
+});
+
+test("the repository dialog keeps approval visible on a phone and distinguishes GitHub access errors", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.route("**/factories/default/repository-search?*", (route) => {
+    const query = new URL(route.request().url()).searchParams.get("q") ?? "";
+    const denied = query === "private";
+    return route.fulfill({
+      json: {
+        host: "github.com", kind: "github", query, credential: "token", forgeCanPush: false,
+        policy: { declared: true, allow: [], deny: [] },
+        notes: denied ? ["github.com answered 403: access denied"] : [],
+        repositories: denied ? [] : Array.from({ length: 30 }, (_, i) => ({
+          host: "github.com", owner: "acme", name: `project-${i}`, private: false, allowed: false,
+          reason: "No allow pattern matches",
+        })),
+      },
+    });
+  });
+  await signIn(page, "/console/#/work?factory=default", "Work on a repository");
+  await page.getByRole("button", { name: "Choose repository", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Choose repository" });
+  const search = dialog.getByLabel("Search github.com");
+  await expect(search).toBeFocused();
+  await search.fill("private");
+  await expect(dialog).toContainText("403");
+  await expect(dialog).toContainText("GitHub App");
+  await expect(dialog.getByRole("button", { name: "Allow this repository" })).toHaveCount(0);
+  await search.clear();
+  await dialog.getByRole("button", { name: /acme\/project-29/ }).click();
+  await expect(dialog.getByRole("button", { name: "Allow this repository" })).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeInViewport({ ratio: 1 });
+  await expect(dialog).toHaveJSProperty("scrollLeft", 0);
+  expect(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
 });

@@ -123,13 +123,25 @@ The host must be one Forge knows: `github.com`, `gitlab.com`, `bitbucket.org`, a
 
 ## Work on a repository from the console
 
-**Work on a repo**, in the console's sidebar, starts a run on a repository you pick:
+**Work on a repo** and [Agent Readiness](agent-readiness.md) share a repository picker.
 
-1. Choose the factory that does the work. Its workers, stages and gates run as they do for any run.
-2. Search the code host. With an empty search the list shows the repositories Forge's credential reaches: a GitHub App's installations, or a token's own repositories. Typing searches the host, and `owner/name` or a pasted URL finds that repository directly. A `forge serve` that runs its own runners searches github.com as the account `gh` is signed in to. Without any credential only public repositories are found, and the host limits how often you can search.
-3. Each repository says whether the factory may work on it: listed in `factory.yaml`, allowed by a pattern in `x-forge.repositoryPolicy`, or not allowed and why.
-4. For a repository that is not allowed yet, **Allow this repository** adds its `host/owner/name` to `x-forge.repositoryPolicy.allow` in `factory.yaml`. Forge validates the file before saving it. Commit the change, or publish it from the console, to keep it. A repository a `deny` pattern matches cannot be allowed there.
-5. Write the intent, set a base branch if the change should not start from the default branch, and start the run. The console opens the run.
+1. Choose a factory and open **Choose repository**. Search by name, enter
+   `owner/name` or paste a repository URL. With an empty search, recent
+   choices for this factory appear first among the current results.
+2. Click a result or use the arrow keys and Enter. **Allowed** repositories
+   are ready to use. Escape or **Cancel** keeps your previous selection.
+3. For **Needs approval**, confirm the repository and factory, then choose
+   **Allow this repository**. Forge saves the exact `host/owner/name` in
+   `x-forge.repositoryPolicy.allow` in `factory.yaml` and verifies access.
+   This applies to all runs of the selected factory. Commit or publish the
+   file separately to keep the change. A failed save leaves the selection
+   available for retry.
+4. For **Blocked by policy**, use **Review deny rules**. A deny pattern takes
+   precedence over a new allow entry. If a private repository is missing,
+   check the code host connection and GitHub App or token permissions.
+5. On **Work on a repo**, enter the intent, optionally select a base branch
+   and start the run. On **Agent Readiness**, select a worker and check the
+   configuration without starting a run.
 
 The run also gets the factory's listed repositories that are not `deferred`, as every run does. The page is the same as `forge run start "..." --repo <url>`.
 
