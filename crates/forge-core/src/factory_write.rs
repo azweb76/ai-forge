@@ -144,7 +144,7 @@ fn io(e: impl std::fmt::Display) -> WriteError {
 }
 
 /// Reads the file at `rel` without following symlinks. `None` when it does not exist.
-fn read_current(root: &Path, rel: &str) -> Result<Option<Vec<u8>>, WriteError> {
+pub(crate) fn read_current(root: &Path, rel: &str) -> Result<Option<Vec<u8>>, WriteError> {
     let mut at = root.to_path_buf();
     let parts: Vec<&str> = rel.split('/').collect();
     for (i, part) in parts.iter().enumerate() {
@@ -323,6 +323,11 @@ fn stage(root: &Path) -> Result<Staged, WriteError> {
         dir: std::env::temp_dir().join(unique("forge-stage-")),
     };
     fs::create_dir_all(&staged.dir).map_err(io)?;
+    copy_for_validation(root, &staged.dir, true)?;
+    Ok(staged)
+}
+
+pub(crate) fn copy_for_validation(root: &Path, destination: &Path, skip_git: bool) -> Result<(), WriteError> {
     let mut entries = 0usize;
     let mut stack = vec![PathBuf::new()];
     while let Some(rel) = stack.pop() {
@@ -335,12 +340,12 @@ fn stage(root: &Path) -> Result<Staged, WriteError> {
                 ));
             }
             let name = e.file_name();
-            if name == ".git" {
+            if skip_git && name == ".git" {
                 continue;
             }
             let from = e.path();
             let r = rel.join(&name);
-            let to = staged.dir.join(&r);
+            let to = destination.join(&r);
             let ft = e.file_type().map_err(io)?;
             if ft.is_dir() {
                 fs::create_dir(&to).map_err(io)?;
@@ -353,12 +358,12 @@ fn stage(root: &Path) -> Result<Staged, WriteError> {
             }
         }
     }
-    Ok(staged)
+    Ok(())
 }
 
 /// Writes `bytes` at `rel` under `root`, creating directories. With `atomic`, through a
 /// temporary file in the same directory and a rename.
-fn write_at(root: &Path, rel: &str, bytes: &[u8], atomic: bool) -> Result<(), WriteError> {
+pub(crate) fn write_at(root: &Path, rel: &str, bytes: &[u8], atomic: bool) -> Result<(), WriteError> {
     let path = root.join(rel);
     let dir = path.parent().expect("a file under the root");
     // Directories are created one by one so none of them is a symlink.

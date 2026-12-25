@@ -1,6 +1,43 @@
 // Generated from openapi/forge.openapi.yaml by scripts/gen-api.mjs. Do not edit.
 
 export interface paths {
+    "/factory-drafts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Generate and validate an AI factory draft.
+         * @description A new factory requires an admin token. Updates require an operator for the target factory.
+         */
+        post: operations["generateFactoryDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/factory-drafts/{draft}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply a reviewed draft to a managed factory or create the reviewed factory. */
+        post: operations["applyFactoryDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/factories": {
         parameters: {
             query?: never;
@@ -2388,14 +2425,6 @@ export interface components {
                 [key: string]: unknown;
             }[];
         };
-        ProviderChallenge: {
-            challenge: string;
-        };
-        /**
-         * @description `IngestResult` for a delivery (202), or `ProviderChallenge` for Slack's
-         *     `url_verification` (200).
-         */
-        ProviderEventAnswer: components["schemas"]["IngestResult"] | components["schemas"]["ProviderChallenge"];
         /** @description The platform the session's runner file asks for (phase 8). */
         SessionPlatform: {
             /** @enum {string} */
@@ -2683,6 +2712,30 @@ export interface components {
             outcome: "accepted" | "retry" | "failed";
             detail?: string;
             runStatus: components["schemas"]["RunStatus"];
+        };
+        FactoryDraftRequest: {
+            factory: string;
+            /** @description The display name for a new factory. Omit for updates. */
+            name?: string;
+            intent: string;
+            /** @description An exact factory or worker skill resource to edit. */
+            scope?: string;
+            /** @description A draft to revise against the same factory revision. */
+            previousDraft?: string;
+        };
+        FactoryDraft: {
+            id: string;
+            factory: string;
+            /** @enum {string} */
+            mode: "apply" | "patch";
+            valid: boolean;
+            diagnostics: components["schemas"]["Diagnostic"][];
+            patch: string;
+            stages: components["schemas"]["StageView"][];
+            skills: {
+                resource: string;
+                workers: string[];
+            }[];
         };
         FactoryResourceRequest: {
             /** @description The file's new text (for `blueprint`, the mapping without its key). */
@@ -3477,6 +3530,33 @@ export interface components {
         };
     };
     responses: {
+        /** @description The factory's source, registration, or files prevent publishing this draft. */
+        FactoryDraftConflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description The factory changed after drafting. Generate and review a new draft. */
+        FactoryDraftStale: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description The authoring model is unconfigured or did not return a usable proposal. */
+        AuthoringModelUnavailable: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
         /** @description No credential, or a credential this operation does not accept. */
         Unauthorized: {
             headers: {
@@ -3622,6 +3702,74 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    generateFactoryDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FactoryDraftRequest"];
+            };
+        };
+        responses: {
+            /** @description The draft, including its exact patch and validation results. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FactoryDraft"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["FactoryDraftConflict"];
+            412: components["responses"]["FactoryDraftStale"];
+            415: components["responses"]["UnsupportedMediaType"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
+            502: components["responses"]["AuthoringModelUnavailable"];
+            503: components["responses"]["AuthoringModelUnavailable"];
+        };
+    };
+    applyFactoryDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The active factory. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        factory: string;
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["FactoryDraftConflict"];
+            412: components["responses"]["FactoryDraftStale"];
+            421: components["responses"]["MisdirectedRequest"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+        };
+    };
     listFactories: {
         parameters: {
             query?: {

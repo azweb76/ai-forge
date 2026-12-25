@@ -446,6 +446,7 @@ pub struct AppState {
     /// See [`runs::Env::local_login`].
     local_login: bool,
     pub(crate) predefined_factory_defaults: bool,
+    pub(crate) authoring: crate::api_authoring::Drafts,
 }
 
 impl AppState {
@@ -479,6 +480,7 @@ impl AppState {
             local_login: opts.local_login,
             predefined_factory_defaults: opts.predefined_factory_defaults,
             local_runner_hash: opts.local_runner_hash,
+            authoring: Default::default(),
         }))
     }
 
@@ -698,6 +700,8 @@ pub type Handler = fn(Arc<AppState>, Request) -> HandlerFuture;
 /// Handlers by `operationId`. An operation in the document without an entry here returns 501.
 pub fn handlers() -> BTreeMap<&'static str, Handler> {
     let mut m: BTreeMap<&'static str, Handler> = BTreeMap::new();
+    m.insert("generateFactoryDraft", |s, r| Box::pin(crate::api_authoring::generate(s, r)));
+    m.insert("applyFactoryDraft", |s, r| Box::pin(crate::api_authoring::apply(s, r)));
     m.insert("validateFactory", |s, r| Box::pin(validate_factory(s, r)));
     m.insert("getFactory", |s, r| Box::pin(get_factory(s, r)));
     m.insert("listRuns", |s, r| Box::pin(api_runs::list_runs(s, r)));
@@ -945,6 +949,13 @@ async fn get_factory(_state: Arc<AppState>, req: Request) -> Response {
 /// Authenticates, then runs the handler for `op` or answers 501.
 async fn dispatch(state: Arc<AppState>, op: &'static Operation, mut req: Request) -> Response {
     let handler = handlers().get(op.id.as_str()).copied();
+    // A run must validate and snapshot one revision. Gate answers work on an existing
+    // snapshot and can call the scoring route internally, so they don't take a second guard.
+    let _factory_reader = if op.path.starts_with("/factories") && op.id != "answerGate" {
+        Some(state.authoring.publishing.clone().read_owned().await)
+    } else {
+        None
+    };
     if op.needs_credential() {
         let Some(token) = bearer(req.headers()).map(str::to_string) else {
             return unauthorized(op, "this operation requires a bearer token");

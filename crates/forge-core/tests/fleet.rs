@@ -191,7 +191,7 @@ async fn the_fleet_lists_every_factory_with_health_and_an_operator_sees_only_its
     let fleet = f.fleet().await;
     assert_eq!(fleet["admin"], true);
     assert_eq!(fleet["factories"].as_array().unwrap().len(), 2);
-    assert_eq!(fleet["forge"]["serverPhase"], 12);
+    assert_eq!(fleet["forge"]["serverPhase"], 13);
     assert!(fleet["forge"]["builtPhases"].as_array().unwrap().contains(&json!(12)));
     assert!(fleet["forge"]["builtPhases"].as_array().unwrap().contains(&json!(11)));
     assert!(fleet["forge"]["builtPhases"].as_array().unwrap().contains(&json!(10)));
