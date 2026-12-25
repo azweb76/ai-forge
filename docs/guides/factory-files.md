@@ -17,16 +17,6 @@ Use the help icons next to fields for descriptions, their exact YAML field paths
 
 The console saves to the factory directory shown on the overview. Forge validates the change against the whole tree and checks whether the file changed on disk since you opened it. If deleting a resource or saving an edit would break an existing reference, Forge keeps the file and reports the dependent fields.
 
-## Draft factory changes with AI
-
-From **Setup** or **Factories**, choose **Create with AI** to draft a new factory from the Local starter. Existing factories have **Edit with AI** on their overview. For a single skill, open **Skills** and choose **Draft skill with AI**, then enter its name and select factory-wide scope or an individual worker. Use an existing name and scope to update a skill.
-
-Describe the change, review the file diff and validation results, and enter a refinement if needed. **Apply draft** saves a reviewed revision for a managed factory. On an imported factory, **Download patch** exports the reviewed diff. From that factory's root, run `git apply --check /path/to/factory-draft.patch`, then `git apply /path/to/factory-draft.patch` when ready. If the base files changed, generate and review a fresh draft. Runs keep the configuration they started with.
-
-The authoring model can draft blueprints, workers, stage prompts and `SKILL.md` files. Choose repositories and change runtime settings in the existing factory editors. A draft expires after one hour or when Forge restarts.
-
-Configure the server with `FORGE_AUTHORING_URL` (the full Chat Completions endpoint URL), `FORGE_AUTHORING_MODEL` (the model name), and `FORGE_AUTHORING_TOKEN` if the endpoint requires bearer authentication. Use a JSON-mode endpoint over HTTPS or loopback HTTP. The selected endpoint receives the request, the blueprint, relevant skill and prompt text, and worker descriptions and roles.
-
 ## The tree
 
 ```mermaid

@@ -19,7 +19,6 @@ This repository holds the design, split by phase. The shared decisions are in [d
 | 10. Contributions | [design/phases/10-contributions.md](design/phases/10-contributions.md) | Contribute to any repository: scoped git credentials, Forge-managed push and pull requests, forks. Needs phases 3 and 8. |
 | 11. Fleet console | [design/phases/11-fleet-console.md](design/phases/11-fleet-console.md) | One page for every factory's health, structured editors, factory settings, access, and several forges in one console |
 | 12. Agent Readiness | [Phased plan](design/phases/12-agent-readiness.md) | [Check a GitHub repository for a worker](docs/guides/agent-readiness.md), reduce startup context and compare rechecks |
-| 13. Factory authoring | [Design and scope](design/phases/13-factory-authoring.md) | Draft, validate and review AI changes to factories and skills. Apply a managed factory revision or export a patch. |
 
 The schemas follow Open Factory Spec v0.2.0 at commit `131a6e0` of `warpdotdev/open-factory-spec`. Where that spec is silent or ambiguous, [design/spec-gaps.md](design/spec-gaps.md) records Forge's interpretation. The HTTP contract is OpenAPI 3.2.1.
 
@@ -29,7 +28,7 @@ The schemas follow Open Factory Spec v0.2.0 at commit `131a6e0` of `warpdotdev/o
 design/overview.md          shared architecture, auth, runs, persistence
 design/security.md          threat model, secrets, untrusted input
 design/spec-gaps.md         Open Factory Spec gaps and Forge's interpretation
-design/phases/01-read.md    through 13-factory-authoring.md
+design/phases/01-read.md    through 12-agent-readiness.md
 docs/guides/                how-to guides, also served by the console's Docs page
 ```
 

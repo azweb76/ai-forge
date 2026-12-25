@@ -21,7 +21,6 @@ import SaveOutlined from "@mui/icons-material/SaveOutlined";
 import PlayArrow from "@mui/icons-material/PlayArrow";
 import DeleteOutlined from "@mui/icons-material/DeleteOutlined";
 import Add from "@mui/icons-material/Add";
-import FactoryDraft from "./FactoryDraft";
 
 /** Factory settings and operational status. */
 export function settingsTabs(): [string, string][] {
@@ -505,12 +504,7 @@ function Danger({ session, onRemoved }: { session: Session; onRemoved: () => Pro
   );
 }
 
-export function AddFactory({ api, forge = null, onAdded, authoring = false }: {
-  api: Client;
-  forge?: string | null;
-  onAdded: () => Promise<void>;
-  authoring?: boolean;
-}) {
+export function AddFactory({ api, forge = null, onAdded }: { api: Client; forge?: string | null; onAdded: () => Promise<void> }) {
   const [id, setId] = useState("");
   const [source, setSource] = useState("");
   const [importExisting, setImportExisting] = useState(false);
@@ -540,45 +534,37 @@ export function AddFactory({ api, forge = null, onAdded, authoring = false }: {
   }
 
   return (
-    <>
-      <form onSubmit={submit}>
-        <Typography variant="h3" sx={{ mt: 3, mb: 1 }}>
-          Add a factory
-        </Typography>
-        <Hint>
-          Forge creates <code>factories/{id.trim() || "factory-id"}</code> beside its database. Setup saves the Local starter files there.
-        </Hint>
-        <FormControlLabel
-          control={<Checkbox checked={importExisting} onChange={(event) => setImportExisting(event.target.checked)} />}
-          label="Import an existing directory instead"
-        />
-        <Field
-          id="factory-id"
-          label="Factory id"
-          value={id}
-          onChange={(e) => setId(e.target.value)}
-          placeholder="payments"
-          slotProps={{ htmlInput: { spellCheck: false } }}
-        />
-        {importExisting ? <Field
-          id="factory-source"
-          label="Directory on the server"
-          value={source}
-          onChange={(e) => setSource(e.target.value)}
-          placeholder="/srv/factories/payments"
-          slotProps={{ htmlInput: { spellCheck: false } }}
-        /> : null}
-        {error ? <Notice tone="bad">{error}</Notice> : null}
-        <Button startIcon={<Add />} variant="contained" type="submit" disabled={busy || !id.trim() || (importExisting && !source.trim())} sx={{ mt: 1 }}>
-          Add factory
-        </Button>
-      </form>
-      {authoring ? (
-        <FactoryDraft api={api} onApplied={async (factory) => {
-          await onAdded();
-          window.location.hash = atForge(forge, factory, "");
-        }} />
-      ) : null}
-    </>
+    <form onSubmit={submit}>
+      <Typography variant="h3" sx={{ mt: 3, mb: 1 }}>
+        Add a factory
+      </Typography>
+      <Hint>
+        Forge creates <code>factories/{id.trim() || "factory-id"}</code> beside its database. Setup saves the Local starter files there.
+      </Hint>
+      <FormControlLabel
+        control={<Checkbox checked={importExisting} onChange={(event) => setImportExisting(event.target.checked)} />}
+        label="Import an existing directory instead"
+      />
+      <Field
+        id="factory-id"
+        label="Factory id"
+        value={id}
+        onChange={(e) => setId(e.target.value)}
+        placeholder="payments"
+        slotProps={{ htmlInput: { spellCheck: false } }}
+      />
+      {importExisting ? <Field
+        id="factory-source"
+        label="Directory on the server"
+        value={source}
+        onChange={(e) => setSource(e.target.value)}
+        placeholder="/srv/factories/payments"
+        slotProps={{ htmlInput: { spellCheck: false } }}
+      /> : null}
+      {error ? <Notice tone="bad">{error}</Notice> : null}
+      <Button startIcon={<Add />} variant="contained" type="submit" disabled={busy || !id.trim() || (importExisting && !source.trim())} sx={{ mt: 1 }}>
+        Add factory
+      </Button>
+    </form>
   );
 }

@@ -21,13 +21,6 @@ A packet has two parts: `instructions` (worker prompt, stage prompt, skills, rub
 
 A scorer judge never receives secrets unless its scorer file declares them. Its answer must be one of the declared labels, and anything else is rejected.
 
-## Factory authoring
-
-- The model receives text and returns a bounded proposal. Only a Forge operator can apply it. Creation requires an admin token.
-- The configured endpoint receives authoring context. Existing factory files and earlier proposal text are data for the authoring model. Worker runtime fields, environment secret values, and repository credentials are excluded from that context.
-- Forge resolves paths, constrains editable fields, validates the candidate tree and pins the reviewed patch to the base revision. The draft is private to its creating credential and expires.
-- The managed factory revision is exchanged as a directory. Imported directories receive patch exports. Approved skill and prompt edits become trusted instructions for subsequent runs.
-
 ## Secrets
 
 - A session receives only the secrets that its resolved worker, automation, or scorer declares, never the factory's whole list.

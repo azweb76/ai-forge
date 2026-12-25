@@ -4,7 +4,6 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { describe, type Schemas } from "@/api/client";
 import type { Session } from "./App";
 import { AddFactory, settingsTabs } from "./Settings";
-import FactoryDraft from "./FactoryDraft";
 import { hasContributions } from "./Contributions";
 import { ForgeSignIn } from "./App";
 import Box from "@mui/material/Box";
@@ -333,7 +332,7 @@ export function FactoriesPage() {
               </TableBody>
             </DataTable>
           )}
-          {f.state === "ok" && f.admin && f.api ? <AddFactory api={f.api} forge={f.id} onAdded={() => refresh(f.id)} authoring={f.phases.includes(13)} /> : null}
+          {f.state === "ok" && f.admin && f.api ? <AddFactory api={f.api} forge={f.id} onAdded={() => refresh(f.id)} /> : null}
         </Panel>
       ))}
     </>
@@ -398,12 +397,6 @@ export function FactoryOverview({ session }: { session: Session }) {
           <A href={atForge(session.forge, session.factory, "/configuration")}>Configure factory</A>
           <A href={atForge(session.forge, session.factory, "/configuration/repositories")}>Edit repositories</A>
         </Stack>
-        {session.phases.includes(13) && !detail?.definition.firstError?.message.includes("no factory.yaml") ? (
-          <FactoryDraft key={session.factory} api={session.api} factory={session.factory} onApplied={async () => {
-            const { data } = await session.api.GET("/factories/{factory}/status", { params: { path: { factory: session.factory } } });
-            if (data) setDetail(data);
-          }} />
-        ) : null}
       </Panel>
       {error ? <Notice tone="bad">{error}</Notice> : null}
       {detail && !detail.definition.valid && detail.definition.firstError?.message.includes("no factory.yaml") ? (
