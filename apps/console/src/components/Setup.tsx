@@ -53,7 +53,7 @@ export default function Setup({
       {view.factory ? (
         <EditFactory key={section} session={session} view={view} onDone={load} rootFields={selected?.fields} />
       ) : <NewFactory session={session} onDone={load} />}
-      {session.admin && !configuration ? <Panel><AddFactory api={session.api} forge={session.forge} onAdded={onFactoriesChanged} /></Panel> : null}
+      {session.admin && !configuration ? <Panel><AddFactory api={session.api} forge={session.forge} onAdded={onFactoriesChanged} authoring={session.phases.includes(13)} /></Panel> : null}
     </>
   );
 }

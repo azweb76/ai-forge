@@ -17,6 +17,7 @@ import { A, DataTable, Hint, Muted, Notice, Panel, SelectField, Tone, at } from 
 import { HelpHeading } from "./Docs";
 import type { HelpTopic } from "@/docs/help";
 import Add from "@mui/icons-material/Add";
+import FactoryDraft from "./FactoryDraft";
 
 type View = Schemas["FactoryView"];
 
@@ -233,6 +234,10 @@ export function DefinitionList({ session, kind }: { session: Session; kind: stri
             </DataTable>
           )}
           {kind === "prompts" ? <Hint>Stage prompts appear here once a blueprint stage references their file.</Hint> : null}
+          {kind === "skills" && view && session.phases.includes(13) ? (
+            <FactoryDraft key={session.factory} api={session.api} factory={session.factory}
+              workers={view.workers.map((worker) => worker.id)} onApplied={load} />
+          ) : null}
           <NewResource session={session} noun={k.noun} path={`/${kind}`} prompt={kind === "prompts"}
             workers={kind === "skills" ? view?.workers.map((worker) => worker.id) : undefined} />
         </Panel>
