@@ -39,8 +39,6 @@ triggers:
       webhook: sentry
       payload:
         action: created
-x-forge:
-  untrustedIntake: true
 ---
 Sentry reported an error. Decide whether it points to a defect in acme/widgets that a code change
 should fix. If it does, restate the fix as one change request; if not, say why and end the run.
@@ -55,9 +53,6 @@ The alert itself is in the materials, as data.
 | `model`, `harness`, `runner`, `secrets`, `mcpServers` | Override the target worker's settings for this automation's runs. |
 | `requiredRepos` | Repositories added to every run it starts. |
 | `enabled` | `false` keeps the file but dispatches nothing. The console's **Settings → Intake** has an on/off switch too. |
-| `x-forge.untrustedIntake` | Seal the first stage that does work: only the model API is reachable, repositories are read-only, no cloud identity. |
-| `x-forge.runSecrets` | The only secrets any session of the run may get. Without it, a delivery's run gets the target worker's secrets. |
-| `x-forge.repository: delivery` | Work in the repository the event names. See [Runs from issues](repositories.md#runs-from-issues). |
 
 The delivery itself (provider, event, title, URL, the filter values that matched, and the body, cut at 64 KiB) reaches the agent in the packet's materials, marked as data. An instruction in an issue body is not followed.
 
@@ -93,31 +88,7 @@ deliveryIdHeader: Request-ID # optional: the sender's id, to drop redeliveries
 
 ## From GitHub, GitLab, Slack, Linear and Jira
 
-1. Name the provider's signing secret in `factory.yaml`, and set it in the server's environment:
-
-   ```yaml
-   integrations:            # Slack, Linear and Jira only; GitHub and GitLab need none
-     - type: slack
-   x-forge:
-     providers:
-       github:
-         secretName: GITHUB_WEBHOOK_SECRET
-       slack:
-         secretName: SLACK_SIGNING_SECRET
-   ```
-
-2. Point the provider's webhook or app events at `FORGE_API/factories/<factory>/providers/<provider>/events`.
-3. Write an automation with that `provider` and one of its events.
-
-| Provider | Events | Filter keys |
-| --- | --- | --- |
-| `github` | `issue_labeled` | `repos`, `labels`, `authors`, `assignees`, `states`, `skip_bots`, `keywords`, `mentioned` |
-| `gitlab` | `merge_request_opened` (and other past-tense actions), `issue_closed` (and others), `note_created`, `push` | `repos`, `actions`, `branches`, `base_branches`, `keywords` |
-| `slack` | `app_mention`, `message`, `reaction_added`, `slash_command`, `block_actions`, `view_submission`, `shortcut`, `message_action` | `channel_ids`, `user_ids`, `emojis`, `item_user_ids`, `commands`, `keywords` |
-| `linear` | `issue_created`, `comment_updated` and other type and action pairs | `team_ids`, `teams`, `project_ids`, `labels`, `state_ids`, `assignee_ids`, `creator_ids`, `issue_ids`, `keywords` |
-| `jira` | `issue_created` and other `webhookEvent` names without `jira:` | `project_keys`, `labels`, `status_ids`, `keywords` |
-
-Filter keys combine with AND; a list or `in: [...]` matches any of its values, compared without case. An unknown key is a validation warning and the trigger does not dispatch. Other GitHub events are recorded as `unsupported` and start nothing, and the server also uses `pull_request` and `pull_request_review` events to follow its own pull requests. Slack's URL check is answered for you, and a slash command is told in one line whether a run started.
+Use an authenticated factory webhook to receive an approved integration’s event. Configure the webhook and match its identifier under the automation’s standard `triggers` field. Direct provider endpoints have been retired.
 
 ## Deliveries
 
@@ -134,9 +105,4 @@ Senders must reach `FORGE_API`. When they come through a tunnel or an ingress un
 
 ## Keep events from steering the agent
 
-Anyone who can open an issue or send a webhook can put words in front of your agent. Forge limits what those words can do:
-
-- The event is materials, not instructions.
-- The run's sessions get only `x-forge.runSecrets`, or the target worker's own secrets.
-- `x-forge.untrustedIntake: true` seals the first stage that works: no network but the model API, read-only repository access, no cloud identity. Put a triage stage there, and let a later, unsealed stage do the work once the request is restated in the factory's own words.
-- A gate with no `when` before implementation makes a person read the request first.
+An event is untrusted input. Forge limits the first stage of a webhook run to the model endpoint and keeps checkout access read-only. The factory repository list determines which repositories the run can use.

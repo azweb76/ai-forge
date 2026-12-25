@@ -142,10 +142,6 @@ pub struct Trial {
 }
 
 impl Origin {
-    fn grounding(&self) -> bool {
-        self.benchmark.is_some() && self.front["grounding"] == true
-    }
-
     /// Whether an outside payload started the run.
     pub fn external(&self) -> bool {
         matches!(self.kind.as_str(), "provider" | "webhook")
@@ -153,20 +149,6 @@ impl Origin {
 
     pub fn stage(&self) -> Option<&str> {
         self.front.get("stage").and_then(Value::as_str)
-    }
-
-    /// `x-forge.untrustedIntake: true` forces `networkPolicy: {}` for the first stage.
-    pub fn untrusted_intake(&self) -> bool {
-        self.front
-            .pointer("/x-forge/untrustedIntake")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-    }
-
-    /// `x-forge.runSecrets`: the secrets a delivery's run may hold, in place of the target
-    /// worker's list.
-    pub fn run_secrets(&self) -> Option<Vec<String>> {
-        run_secrets(&self.front)
     }
 
     /// The `trigger` field of the `Run` view.
@@ -221,8 +203,7 @@ pub struct SessionResult {
     pub open_gates: Vec<String>,
     #[serde(default)]
     pub next: Option<String>,
-    /// A URL the agent opened (phase 2), or `{title, body}` for the pull request Forge opens
-    /// when the stage declares `x-forge.openPullRequest` (phase 10).
+    /// The URL of a pull request reported by the agent.
     #[serde(default)]
     pub pull_request: Option<Value>,
 }
@@ -548,16 +529,6 @@ pub(crate) fn resolve_in(snap: &Snapshot, origin: Option<&Origin>, worker: &str)
     Ok(r)
 }
 
-/// Reads `x-forge.runSecrets` from an automation's front matter.
-pub fn run_secrets(front: &Value) -> Option<Vec<String>> {
-    front
-        .pointer("/x-forge/runSecrets")
-        .and_then(Value::as_array)
-        .map(|l| l.iter().filter_map(Value::as_str).map(str::to_string).collect())
-}
-
-// ---- create --------------------------------------------------------------------------------
-
 pub(crate) fn diagnostic(rule: &str, file: &str, pointer: &str, message: String) -> Diagnostic {
     Diagnostic {
         severity: Severity::Error,
@@ -570,71 +541,15 @@ pub(crate) fn diagnostic(rule: &str, file: &str, pointer: &str, message: String)
     }
 }
 
-fn budget(factory: &Value) -> Result<(i64, i64, i64), Vec<Diagnostic>> {
-    let b = factory.pointer("/x-forge/budget");
-    let mut bad = Vec::new();
-    let mut get = |key: &str, default: i64| -> i64 {
-        match b.and_then(|b| b.get(key)) {
-            None | Some(Value::Null) => default,
-            Some(v) => match v.as_i64().filter(|n| *n > 0) {
-                Some(n) => n,
-                None => {
-                    bad.push(diagnostic(
-                        "x-forge-budget",
-                        "factory.yaml",
-                        &format!("/x-forge/budget/{key}"),
-                        format!("x-forge.budget.{key} must be a positive integer"),
-                    ));
-                    default
-                }
-            },
-        }
-    };
-    let out = (
-        get("maxStageVisits", DEFAULT_MAX_STAGE_VISITS),
-        get("maxAttemptsPerVisit", DEFAULT_MAX_ATTEMPTS_PER_VISIT),
-        get("maxWallClockMinutes", DEFAULT_MAX_WALL_CLOCK_MINUTES),
-    );
-    if bad.is_empty() { Ok(out) } else { Err(bad) }
-}
-
-/// The repositories a run prepares: those not `deferred`, each worker's `requiredRepos`, and the
-/// ones the request names. A named repository the factory lists is prepared as listed; any other
-/// passes `x-forge.repositoryPolicy` (phase 10). Unique by host, owner and name. Each entry
-/// records its host, clone URL, write mode (`direct`, `fork` or `auto`) and why it was allowed.
+/// Resolves requested and required checkouts against the factory's repository list.
 pub(crate) fn repositories(
     tx: &Transaction,
-    factory_id: &str,
     factory: &Value,
     required: &[Value],
     requested: &[hosts::Target],
 ) -> Result<Vec<Value>, Vec<Diagnostic>> {
-    let default_forge = factory
-        .get("codeForges")
-        .and_then(Value::as_array)
-        .and_then(|a| a.first())
-        .and_then(Value::as_str)
-        .unwrap_or("github")
-        .to_string();
-    let listed: Vec<(String, String, String, bool)> = factory
-        .get("repositories")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|r| {
-            Some((
-                r.get("codeForge")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&default_forge)
-                    .to_string(),
-                r.get("owner")?.as_str()?.to_string(),
-                r.get("name")?.as_str()?.to_string(),
-                r.get("deferred").and_then(Value::as_bool).unwrap_or(false),
-            ))
-        })
-        .collect();
-    let known = hosts::all(tx, Some(factory)).unwrap_or_default();
-    let policy = hosts::Policy::of(factory);
+    let listed = hosts::listed_repositories(factory);
+    let known = hosts::all(tx).unwrap_or_default();
     // (codeForge, host, owner, name, why, base)
     type Entry = (String, String, String, String, String, Option<String>);
     let mut out: Vec<Entry> = Vec::new();
@@ -675,7 +590,7 @@ pub(crate) fn repositories(
                 "factory.yaml",
                 "/repositories",
                 format!(
-                    "{what} {owner}/{name} is not in factory.yaml repositories; name it by URL or host to target a repository the factory does not list"
+                    "{what} {owner}/{name} is not in factory.yaml repositories"
                 ),
             ))),
             _ => Err(Box::new(diagnostic(
@@ -771,61 +686,15 @@ pub(crate) fn repositories(
             wanted.push(k);
             continue;
         }
-        let Some(host) = known.iter().find(|h| h.host == id.host) else {
-            bad.push(diagnostic(
-                "run-repository",
-                "",
-                "/repositories",
-                format!(
-                    "{} is on `{}`, which is not a known code host; add it with putCodeHost or x-forge.forgeHosts",
-                    id.path(),
-                    id.host
-                ),
-            ));
-            continue;
-        };
-        match policy.decide(&id) {
-            Ok(why) => {
-                let forge = if hosts::host_for_forge(host.kind()) == id.host {
-                    host.kind().to_string()
-                } else {
-                    id.host.clone()
-                };
-                wanted.push((forge, id.host.clone(), id.owner.clone(), id.name.clone(), why, base));
-            }
-            Err(why) => bad.push(diagnostic(
-                "run-repository",
-                "factory.yaml",
-                "/x-forge/repositoryPolicy",
-                why,
-            )),
-        }
+        bad.push(diagnostic(
+            "run-repository",
+            "factory.yaml",
+            "/repositories",
+            format!("{} is not in factory.yaml repositories", id.path()),
+        ));
     }
     for k in wanted {
         add(k);
-    }
-    // maxOpenContributions: open pull requests of this factory against one target.
-    if let Some(max) = policy.max_open {
-        for (_, h, o, n, _, _) in &out {
-            let open: i64 = tx
-                .query_row(
-                    "SELECT COUNT(*) FROM contributions WHERE factory_id = ?1 AND host = ?2 AND owner = ?3 AND name = ?4
-                     AND state IN ('open', 'changes_requested')",
-                    params![factory_id, h, o, n],
-                    |r| r.get(0),
-                )
-                .unwrap_or(0);
-            if open >= max {
-                bad.push(diagnostic(
-                    "run-repository",
-                    "factory.yaml",
-                    "/x-forge/repositoryPolicy/maxOpenContributions",
-                    format!(
-                        "{h}/{o}/{n} already has {open} open pull request(s) from this factory (maxOpenContributions is {max})"
-                    ),
-                ));
-            }
-        }
     }
     if !bad.is_empty() {
         return Err(bad);
@@ -839,7 +708,7 @@ pub(crate) fn repositories(
                 "owner": o,
                 "name": n,
                 "path": format!("repos/{o}/{n}"),
-                "write": policy.write.as_str(),
+                "write": "auto",
                 "policy": why,
             });
             if let Some(host) = known.iter().find(|x| x.host == h) {
@@ -853,24 +722,14 @@ pub(crate) fn repositories(
         .collect())
 }
 
-/// Checks out each pinned commit: a repository the run already prepares gets its `revision`; one it
-/// does not is added. A trial ignores the factory's default branch for the repositories it pins.
-fn pin(repos: &mut Vec<Value>, refs: &[Value]) {
-    for p in refs {
-        let key = |r: &Value| (r["codeForge"].clone(), r["owner"].clone(), r["name"].clone());
-        match repos.iter_mut().find(|r| key(r) == key(p)) {
-            Some(r) => r["revision"] = p["ref"].clone(),
-            None => {
-                let (o, n) = (p["owner"].as_str().unwrap_or(""), p["name"].as_str().unwrap_or(""));
-                repos.push(json!({
-                    "codeForge": p["codeForge"],
-                    "host": hosts::host_for_forge(p["codeForge"].as_str().unwrap_or("github")),
-                    "owner": o,
-                    "name": n,
-                    "path": format!("repos/{o}/{n}"),
-                    "revision": p["ref"],
-                }));
-            }
+/// A trial may pin a listed checkout, including a deferred repository explicitly selected for it.
+fn pin(repos: &mut [Value], refs: &[Value]) {
+    for pin in refs {
+        let host = hosts::host_for_forge(pin["codeForge"].as_str().unwrap_or("github"));
+        if let Some(repo) = repos.iter_mut().find(|repo| {
+            repo["host"] == host && repo["owner"] == pin["owner"] && repo["name"] == pin["name"]
+        }) {
+            repo["revision"] = pin["ref"].clone();
         }
     }
 }
@@ -883,6 +742,117 @@ pub fn create_run(
     checked: &Checked,
     req: &CreateRun,
     origin: Option<Origin>,
+) -> R<String> {
+    create_run_with_checkpoint(tx, env, factory, checked, req, origin, None)
+}
+
+struct Checkpoint<'a> {
+    run: &'a str,
+    snapshot_id: i64,
+    visit: VisitRow,
+}
+
+/// Forks a failed manual run. The previous run and its attempts remain available.
+pub fn rerun(tx: &Transaction, env: &Env, factory: &str, checked: &Checked, source: &str, resume: bool) -> R<String> {
+    let old = load_ctx(tx, source)?;
+    if old.run.factory != factory {
+        return Err(EngineError::NotFound(format!("no run {source} in factory `{factory}`")));
+    }
+    if old.run.status != "failed" {
+        return Err(EngineError::Conflict("only failed runs can be rerun".into()));
+    }
+    if old.run.origin.is_some() {
+        return Err(EngineError::Conflict(
+            "rerun currently supports manual runs only".into(),
+        ));
+    }
+    let repositories = old
+        .run
+        .repositories
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            let field = |key: &str| r[key].as_str().map(str::to_owned);
+            hosts::Target {
+                owner: field("owner"),
+                name: field("name"),
+                code_forge: field("codeForge"),
+                host: field("host"),
+                base: field("base"),
+                url: None,
+            }
+        })
+        .collect();
+    let req = CreateRun {
+        intent: old.run.intent,
+        repositories,
+        automation: None,
+        schedule: None,
+    };
+    let checkpoint = if resume {
+        let visit_id = tx
+            .query_row(
+                "SELECT visit_id FROM sessions WHERE run_id = ?1 AND status = 'failed'
+             AND kind IN ('stage', 'routing') AND visit_id IS NOT NULL ORDER BY rowid DESC LIMIT 1",
+                [source],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .ok_or_else(|| EngineError::Conflict("no failed stage attempt to resume. Use Rerun all.".into()))?;
+        let visit = load_visit(tx, visit_id)?;
+        if matches!(visit.mode.as_str(), "scope" | "start") {
+            return Err(EngineError::Conflict(
+                "this routing failure cannot resume at a stage. Use Rerun all.".into(),
+            ));
+        }
+        let checkout_changes: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM stage_visits WHERE run_id = ?1 AND seq < ?2 AND length(diff) > 0)
+              OR EXISTS (SELECT 1 FROM contributions WHERE run_id = ?1)",
+            params![source, visit.seq],
+            |r| r.get(0),
+        )?;
+        if checkout_changes {
+            return Err(EngineError::Conflict(
+                "earlier repository changes cannot be restored. Use Rerun all.".into(),
+            ));
+        }
+        let snapshot_id = tx.query_row("SELECT snapshot_id FROM runs WHERE id = ?1", [source], |r| r.get(0))?;
+        Some(Checkpoint {
+            run: source,
+            snapshot_id,
+            visit,
+        })
+    } else {
+        None
+    };
+    let id = create_run_with_checkpoint(tx, env, factory, checked, &req, None, checkpoint)?;
+    let repo_key = |v: &Value| -> Vec<String> {
+        let mut keys: Vec<_> = v
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| json!([r["host"], r["codeForge"], r["owner"], r["name"], r["base"]]).to_string())
+            .collect();
+        keys.sort();
+        keys
+    };
+    if repo_key(&load_ctx(tx, &id)?.run.repositories) != repo_key(&old.run.repositories) {
+        return Err(EngineError::Conflict(
+            "the factory now selects different repositories. Start a new run explicitly.".into(),
+        ));
+    }
+    Ok(id)
+}
+
+fn create_run_with_checkpoint(
+    tx: &Transaction,
+    env: &Env,
+    factory: &str,
+    checked: &Checked,
+    req: &CreateRun,
+    origin: Option<Origin>,
+    checkpoint: Option<Checkpoint<'_>>,
 ) -> R<String> {
     if req.intent.trim().is_empty() {
         return Err(EngineError::BadRequest("intent must not be empty".into()));
@@ -991,39 +961,25 @@ pub fn create_run(
                     ));
                 }
                 required.extend(r.required_repos.clone());
-                if origin.as_ref().is_some_and(Origin::grounding) {
-                    let name = r.runner.as_deref().unwrap_or(HOST_RUNNER);
-                    if let Some(why) = provider_refuses("docker", name, snap.runners.get(name)) {
-                        diags.push(diagnostic("grounding-runner", &file, "/runner", why));
-                    }
-                }
             }
             Err(e) => diags.push(diagnostic("worker-resolve", &file, "", e)),
         }
     }
-    let (max_visits, max_attempts, max_minutes) = match budget(&snap.factory) {
-        Ok(b) => b,
-        Err(d) => {
-            diags.extend(d);
-            (0, 0, 0)
-        }
-    };
-    let repos = match repositories(tx, factory, &snap.factory, &required, &req.repositories) {
+    let (max_visits, max_attempts, max_minutes) = (25_i64, 3_i64, 240_i64);
+    let trial = origin.as_ref().and_then(|origin| origin.benchmark.as_ref());
+    let mut requested = req.repositories.clone();
+    if let Some(trial) = trial {
+        requested.extend(trial.refs.iter().map(|pin| hosts::Target {
+            host: Some(hosts::host_for_forge(pin["codeForge"].as_str().unwrap_or("github"))),
+            owner: pin["owner"].as_str().map(str::to_owned),
+            name: pin["name"].as_str().map(str::to_owned),
+            ..Default::default()
+        }));
+    }
+    let repos = match repositories(tx, &snap.factory, &required, &requested) {
         Ok(mut r) => {
-            if let Some(t) = origin.as_ref().and_then(|o| o.benchmark.as_ref()) {
+            if let Some(t) = trial {
                 pin(&mut r, &t.refs);
-                if origin.as_ref().is_some_and(Origin::grounding)
-                    && r.iter()
-                        .any(|repo| repo.get("revision").is_none() || repo.get("policy").is_none())
-                {
-                    diags.push(diagnostic(
-                        "grounding-repository",
-                        "factory.yaml",
-                        "/repositories",
-                        "Every grounding checkout must be prepared by this factory and pinned in startingRepoRefs."
-                            .into(),
-                    ));
-                }
             }
             r
         }
@@ -1035,13 +991,7 @@ pub fn create_run(
     if !diags.is_empty() {
         return Err(EngineError::Unprocessable("the run cannot start".into(), diags));
     }
-    // A run a delivery started holds only the secrets its automation names in
-    // `x-forge.runSecrets`, else those its target worker declares.
-    if let Some(o) = origin.as_mut().filter(|o| o.external())
-        && let Some(cap) = o.run_secrets()
-    {
-        o.secret_cap = Some(cap);
-    }
+    // A webhook run uses the target worker's existing secret cap.
     if let Some(o) = origin.as_mut().filter(|o| o.external() && o.secret_cap.is_none()) {
         let target = match o.stage() {
             Some(st) => bp.stage(st).map(|s| s.worker.clone()),
@@ -1096,6 +1046,15 @@ pub fn create_run(
                 .map(|o| serde_json::to_string(o).expect("origin serialises"))
         ],
     )?;
+    if let Some(checkpoint) = checkpoint {
+        if snapshot_id != checkpoint.snapshot_id {
+            return Err(EngineError::Conflict(
+                "the factory definition has changed. Use Rerun all.".into(),
+            ));
+        }
+        resume_checkpoint(tx, env, &id, checkpoint)?;
+        return Ok(id);
+    }
     let mut ctx = load_ctx(tx, &id)?;
     let stage = origin.as_ref().and_then(|o| o.stage()).map(str::to_string);
     match (stage, solo) {
@@ -1104,6 +1063,47 @@ pub fn create_run(
         (None, None) => enter_scope(tx, env, &mut ctx, 0)?,
     }
     Ok(id)
+}
+
+fn resume_checkpoint(tx: &Transaction, env: &Env, run: &str, checkpoint: Checkpoint<'_>) -> R<()> {
+    let Checkpoint { run: source, visit, .. } = checkpoint;
+    tx.execute(
+        "INSERT INTO stage_visits (run_id, seq, scope, scope_name, stage, worker, runner, mode, status,
+                                   outputs, artifacts, next, routings, attempts, created_at, finished_at)
+         SELECT ?1, seq, scope, scope_name, stage, worker, runner, mode,
+                CASE WHEN status = 'failed' AND mode = 'scope' THEN 'active' ELSE status END,
+                outputs, artifacts, next, routings, attempts, created_at,
+                CASE WHEN status = 'failed' AND mode = 'scope' THEN NULL ELSE finished_at END
+         FROM stage_visits WHERE run_id = ?2 AND seq < ?3",
+        params![run, source, visit.seq],
+    )?;
+    tx.execute(
+        "INSERT INTO gates (visit_id, name, position, prompt, outputs, answer, answered_by, answered_at, opened_at)
+         SELECT fresh.id, g.name, g.position, g.prompt, g.outputs, g.answer, g.answered_by, g.answered_at, g.opened_at
+         FROM stage_visits prior JOIN gates g ON g.visit_id = prior.id
+         JOIN stage_visits fresh ON fresh.run_id = ?1 AND fresh.seq = prior.seq
+         WHERE prior.run_id = ?2 AND g.answer IS NOT NULL",
+        params![run, source],
+    )?;
+    tx.execute(
+        "UPDATE runs SET stage_visits = (SELECT COUNT(*) FROM stage_visits WHERE run_id = ?1 AND mode != 'start') + 1
+         WHERE id = ?1",
+        [run],
+    )?;
+    let mut ctx = load_ctx(tx, run)?;
+    let runner = ctx.resolve(&visit.worker).ok().and_then(|worker| worker.runner);
+    let fresh = insert_visit(
+        tx,
+        &ctx,
+        visit.scope,
+        &visit.stage,
+        &visit.worker,
+        runner.as_deref(),
+        &visit.mode,
+        "active",
+        env.now,
+    )?;
+    queue_session(tx, env, &mut ctx, &fresh, "stage")
 }
 
 /// What a run will run, for a benchmark trial's record: the snapshot's hash and git commit, the
@@ -1550,49 +1550,8 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
         let msg = format!("no executors row for `{}`", resolved.executor());
         EngineError::Unprocessable(msg.clone(), vec![diagnostic("executor-missing", "", "", msg)])
     })?;
-    let context = &ctx.snap.factory["x-forge"]["context"];
-    let working_directory = if context["repositoryRoot"] == true
-        && let Some([repo]) = ctx.run.repositories.as_array().map(Vec::as_slice)
-        && let Some(path) = repo["path"].as_str()
-    {
-        let directory = match context.get("directory") {
-            None => path.to_owned(),
-            Some(d) if d.as_str().is_some_and(plain_context_directory) => {
-                format!("{path}/{}", d.as_str().unwrap())
-            }
-            Some(_) => {
-                let msg = "x-forge.context.directory must be a plain relative checkout directory";
-                return Err(EngineError::Unprocessable(
-                    msg.into(),
-                    vec![diagnostic(
-                        "context-directory",
-                        "factory.yaml",
-                        "/x-forge/context/directory",
-                        msg.into(),
-                    )],
-                ));
-            }
-        };
-        Some(directory)
-    } else {
-        None
-    };
-    let prefix = packet::workspace_prefix(working_directory.as_deref());
-    let result_path = format!("{prefix}{}", resolve::RESULT_PATH);
-    let argv = if working_directory.is_some() {
-        let packet_path = format!("{prefix}{}", resolve::PACKET_PATH);
-        let template = template
-            .iter()
-            .map(|arg| {
-                arg.replace("{workspace}", prefix.trim_end_matches('/'))
-                    .replace("{packet}", &packet_path)
-                    .replace("{result}", &result_path)
-            })
-            .collect::<Vec<_>>();
-        resolve::argv(&template, &resolved)
-    } else {
-        resolve::argv(template, &resolved)
-    };
+    let result_path = resolve::RESULT_PATH.to_string();
+    let argv = resolve::argv(template, &resolved);
     let stage = if matches!(visit.mode.as_str(), "start" | "solo") {
         None
     } else {
@@ -1618,10 +1577,7 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
     };
 
     let mut instructions = Map::new();
-    if let Some(directory) = working_directory {
-        instructions.insert("workingDirectory".into(), Value::String(directory));
-    }
-    let skill_catalog = context["skillCatalog"] == true && !routing;
+    let skill_catalog = false;
     if skill_catalog {
         instructions.insert("skillCatalog".into(), Value::Bool(true));
     }
@@ -1765,7 +1721,7 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
     p.insert("mcpServers".into(), Value::Object(resolved.mcp_servers.clone()));
     let mut network_policy = resolved.network_policy.clone();
     let mut sealed = false;
-    if ctx.run.origin.as_ref().is_some_and(Origin::untrusted_intake) {
+    if ctx.run.origin.as_ref().is_some_and(Origin::external) {
         // The first stage that does work, and any routing before or after it, gets no network.
         let first: Option<i64> = tx.query_row(
             "SELECT MIN(seq) FROM stage_visits WHERE run_id = ?1 AND mode IN ('inline', 'child', 'solo')",
@@ -1780,7 +1736,7 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
     if let Some(np) = &network_policy {
         p.insert("networkPolicy".into(), np.clone());
     }
-    let hosts = resolve::model_hosts(&ctx.snap.factory, resolved.executor());
+    let hosts = resolve::model_hosts(resolved.executor());
     if !hosts.is_empty() {
         p.insert("modelHosts".into(), json!(hosts));
     }
@@ -1794,32 +1750,11 @@ fn build_packet(tx: &Transaction, ctx: &Ctx, visit: &VisitRow, kind: &str, sessi
         p.insert("cloud".into(), Value::Object(cloud.clone()));
     }
     p.insert("repositories".into(), ctx.run.repositories.clone());
-    // Phase 10: how this session contributes. `claimSession` mints its git credentials from it.
-    // A routing session, and a session sealed by untrusted intake, only read.
-    let contribute = ctx
-        .snap
-        .workers
-        .get(&worker)
-        .map(|w| hosts::Contribute::of(&w.front))
-        .unwrap_or(hosts::Contribute::None);
-    if !routing && !sealed && contribute != hosts::Contribute::None {
-        p.insert(
-            "contribute".into(),
-            json!({
-                "mode": contribute.as_str(),
-                "branch": hosts::branch_for(&ctx.snap.factory, &ctx.run.id),
-            }),
-        );
-    }
     p.insert("instructions".into(), Value::Object(instructions));
     p.insert("materials".into(), Value::Object(materials));
     p.insert("edges".into(), Value::Array(edges));
     p.insert("gates".into(), Value::Array(gates));
-    let mut secrets = resolved.secrets;
-    if ctx.run.origin.as_ref().is_some_and(Origin::grounding) {
-        crate::bench::isolate(&mut p, &mut secrets);
-    }
-    Ok((Value::Object(p), secrets))
+    Ok((Value::Object(p), resolved.secrets))
 }
 
 pub(crate) fn plain_context_directory(directory: &str) -> bool {
@@ -2212,15 +2147,16 @@ pub fn claim(
         let mut st = tx.prepare(
             "SELECT s.id, s.runner, s.runner_spec, s.factory_id FROM sessions s
              JOIN runs r ON r.id = s.run_id JOIN factories f ON f.id = s.factory_id
+             JOIN factory_snapshots def ON def.id = r.snapshot_id
              WHERE s.status = 'ready' AND f.removed_at IS NULL
-               AND (?2 = 'docker' OR ifnull(json_extract(s.packet, '$.grounding'), 0) = 0)
+               AND json_extract(def.tree, '$.factory.schemaVersion') = '0.2.0'
                AND (r.status = 'running' OR (s.kind = 'scorer' AND r.status IN ('gated', 'done')))
                AND EXISTS (SELECT 1 FROM json_each(?1) p
                            WHERE json_extract(p.value, '$[0]') = s.factory_id
                              AND json_extract(p.value, '$[1]') = COALESCE(s.runner, 'host'))
              ORDER BY s.created_at, s.rowid",
         )?;
-        st.query_map(params![Value::Array(pairs).to_string(), provider], |r| {
+        st.query_map(params![Value::Array(pairs).to_string()], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?
         .collect::<Result<_, _>>()?
@@ -2456,17 +2392,8 @@ fn valid_next(next: &str, edges: &[Edge]) -> bool {
 /// Stores a session's result and moves the run.
 pub fn submit_result(tx: &Transaction, env: &Env, session: &str, req: &SubmitResult) -> R<Accepted> {
     let s = live_session(tx, session, &req.lease_id)?;
-    if s.packet["grounding"] == true
-        && (!req.pushed.is_empty()
-            || req
-                .result
-                .as_ref()
-                .is_some_and(|result| !result["pullRequest"].is_null()))
-    {
-        return fail_attempt(tx, env, &s, "Grounding trials cannot submit pushes or pull requests.");
-    }
     if !req.pushed.is_empty() {
-        crate::contrib::record_pushed(tx, env, &s.run_id, &req.pushed)?;
+        return fail_attempt(tx, env, &s, "Forge-managed publishing has been retired.");
     }
     let redact = Redactor::new(&s.secrets, env.secret);
     let mut raw = req.result.clone();
@@ -2625,13 +2552,6 @@ pub fn submit_result(tx: &Transaction, env: &Env, session: &str, req: &SubmitRes
             "UPDATE runs SET pull_request = ?2 WHERE id = ?1",
             params![ctx.run.id, pr],
         )?;
-    }
-    // Phase 10: a stage that declares `x-forge.openPullRequest` ends the contribution. The
-    // server opens the request after this transaction commits.
-    if s.packet["grounding"] != true
-        && let Some(opr) = ctx.stage_node(&stage).pointer("/x-forge/openPullRequest").cloned()
-    {
-        crate::contrib::want_pull_request(tx, env, &ctx.run.id, &ctx.run.intent, &opr, &result)?;
     }
     let visit = load_visit(tx, visit.id)?;
     if inline {

@@ -19,20 +19,14 @@ flowchart TD
   q -- "Nothing happens at all" --> e["Runners page: is a machine<br/>serving the endpoint?"]
 ```
 
-**Nothing happens.** A run whose session stays `ready` is waiting for a machine. The Runners page lists each endpoint and whether a machine serves it, and the Fleet page flags a session ready for more than ten minutes. Start `forge agent` for that runner name, or, on your own machine, check that Docker is running for a Linux runner file.
+**A session stays `ready` at attempt 0.** Forge has queued the session and is waiting for a machine to claim it on the runner endpoint recorded in the run. Check that endpoint on the Runners page. The built-in host runner serves `host`. On a Linux host, the built-in Docker runner starts only if Forge finds a Linux runner file and Docker answers at startup. If Docker on that Linux host became available later, restart `forge serve` or start a runner for the queued endpoint on a compatible machine. Placement comes from the run's snapshot. After changing a worker's runner, start a new run to use the new placement.
 
 ## The run will not start
 
 The Runs page shows each diagnostic under the error. The CLI prints only `the run cannot start`; the API's 422 answer lists the diagnostics.
 
 **`run-repository`: requested repository acme/tools is not in factory.yaml repositories.**
-The run named a repository by owner and name that the factory does not list. Add it to `factory.yaml` `repositories`, usually with `deferred: true`, or name it by URL or `host/owner/name` and allow it in `x-forge.repositoryPolicy`. See [Point a run at any repository](repositories.md#any-repository-by-url).
-
-**`run-repository`: ... matches nothing in x-forge.repositoryPolicy.allow** (or matches `deny`).
-The repository is not one the factory's policy allows. Add a pattern to `allow`, or start the run against a listed repository.
-
-**`run-repository`: ... already has N open pull request(s) from this factory.**
-`maxOpenContributions` is reached for that repository. Merge or close some of the factory's open pull requests first; the Contributions page lists them.
+The run named a repository by owner and name that the factory does not list. Add it to `factory.yaml` `repositories`, usually with `deferred: true`, then try again. See [Point a run at any repository](repositories.md#a-listed-repository-by-url).
 
 **`run-repository`: ... is on more than one forge; name its codeForge.**
 The same owner and name is listed on two hosts. Name the host: `--repo git.example.com/acme/tools`.
@@ -48,14 +42,8 @@ That operation belongs to a phase that is not built yet, such as phase 9's Kuber
 
 ## The session fails before the agent starts
 
-**`code host ... has no credential, so Forge cannot push` or `... has no credential that can write`.**
-A worker with `x-forge.contribute` started, and no repository in the run has a code host credential that can push. Register the host with a credential (see [Register a code host](repositories.md#register-a-code-host)), install the GitHub App on the repository's owner, or set `forkNamespace` so Forge can fork.
-
-**`... opts out of contributions`.**
-The repository's `.forge/contribute.yaml` says `contributions: none`. Respect it: contribute by hand, or not at all.
-
 **`git clone acme/tools failed: ... could not read Username` or `Repository not found`.**
-Neither a code host credential nor the runner machine's own git credentials can see that repository. Register the host with a credential, or clone it by hand on that machine, as the user that runs `forge agent`. See [Private repositories](repositories.md#private-repositories).
+For built-in runners on github.com, check the GitHub login of the user running `forge serve` and the repository URL. For separate runners, check the registered code host credential. A successful manual clone can rely on Git credential helpers that Forge disables. See [Private repositories](repositories.md#private-repositories).
 
 **`git clone` reaches the wrong host or URL.**
 Check `FORGE_AGENT_REPO_URL` on the runner, and the repository's `codeForge`. `github`, `gitlab` and `bitbucket` stand for their public hosts; any other value is used as the host name.
@@ -75,12 +63,11 @@ A setup command in the runner file failed. The session log shows its output. Wit
 The runner's push was refused. The log line before it shows git's answer. A `403` means the minted token cannot write that repository: check the app's installation and its **Contents** permission. `stale info` means someone else pushed the run's branch; Forge does not overwrite it.
 
 **The contribution stays `pushed` with no pull request.**
-No stage with `x-forge.openPullRequest` has ended yet, the host is a `git` host, or opening failed: the contribution's detail says which, and Forge retries every five minutes.
 
 ## The agent cannot push
 
 **`Authentication failed` or `could not read Username` in the container.**
-The agent's git has no credential. Push with the token from `$FORGE_SECRETS_DIR` through a one-off credential helper. See [Push from the agent](push-and-pull-requests.md#push-from-the-agent).
+The agent's git has no credential. Push with the token from `$FORGE_SECRETS_DIR` through a one-off credential helper. See [Push from the agent](push-and-pull-requests.md#review-and-publish-changes).
 
 **`Permission to acme/tools.git denied` or `403`.**
 The token cannot write to that repository. For a fine-grained GitHub token, add the repository and give it Contents: read and write. For a repository you do not own, use a fork.
@@ -89,21 +76,11 @@ The token cannot write to that repository. For a fine-grained GitHub token, add 
 The worker's `networkPolicy` blocks the host. Add `github.com` (and `api.github.com` for `gh`) to `allowedHosts`, or the hosts of your own code server.
 
 **`Please tell me who you are` when the agent commits.**
-The container has no git identity. Set one with `git config --system` in the runner's `setupCommands`. See [In a container](push-and-pull-requests.md#in-a-container).
+The container has no git identity. Set one with `git config --system` in the runner's `setupCommands`. See [In a container](push-and-pull-requests.md#review-and-publish-changes).
 
 **Protected branch hook declined.**
 The agent tried to push to a protected branch. Its prompt should push only `forge/$FORGE_RUN_ID`. Keep the protection.
 
-## The pull request is missing or wrong
+## Audit or handoff cannot see an earlier change
 
-**Audit or handoff sees none of the implementer's changes.**
-Each session starts from a fresh clone. With `contribute: true` on the reading worker the runner checks out the run's branch; otherwise the stage must fetch `forge/$FORGE_RUN_ID` first. See [Each session starts from a fresh clone](push-and-pull-requests.md#each-session-starts-from-a-fresh-clone).
-
-**The run finished but shows no pull request.**
-The handoff stage must return the URL in its result's `pullRequest` field. Check the handoff session's log for the `gh pr create` output.
-
-**A retried handoff opened a second pull request.**
-Tell the handoff stage to update the request for the branch when one exists. With `contribute: true` and `openPullRequest`, Forge updates the existing request itself.
-
-**The pull request targets the wrong branch.**
-`gh pr create` targets the default branch unless the prompt passes `--base`. Name the base in the intent or the stage prompt.
+Each session starts from a fresh clone. Pass earlier stage outputs and diffs through the workflow so later stages can review them. To publish reviewed changes, use your own checkout. See [Review and publish changes](push-and-pull-requests.md).

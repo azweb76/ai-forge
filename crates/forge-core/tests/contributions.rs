@@ -219,7 +219,7 @@ fn app_key() -> Option<String> {
 
 // ---- the factory ---------------------------------------------------------------------------
 
-const FACTORY: &str = r#"schemaVersion: "0.1"
+const FACTORY: &str = r#"schemaVersion: "0.2.0"
 name: Contributions
 codeForges: [github]
 repositories:
@@ -229,11 +229,6 @@ workerDefaults:
   harness:
     type: claude-code
     model: sonnet
-x-forge:
-  repositoryPolicy:
-    allow: ["github.com/acme/*", "github.com/other/*"]
-    deny: ["github.com/acme/secrets-*"]
-    maxOpenContributions: 1
 blueprint:
   worker: foreman
   start:
@@ -248,9 +243,6 @@ blueprint:
       worker: foreman
       outputs: The pull request.
       prompt: Hand off.
-      x-forge:
-        openPullRequest:
-          labels: [forge]
       to: end
 "#;
 
@@ -260,7 +252,7 @@ fn write_factory(dir: &Path) {
         ("foreman", "description: Drives the run.\nworkerRole: foreman\n"),
         (
             "implementer",
-            "description: Writes the change.\nworkerRole: implement\nx-forge:\n  contribute: true\n",
+            "description: Writes the change.\nworkerRole: implement\n",
         ),
     ] {
         std::fs::create_dir_all(dir.join("workers").join(w)).unwrap();
@@ -306,6 +298,10 @@ async fn get(app: &Router, uri: &str) -> (u16, Value) {
 
 impl Forge {
     async fn new(key: Option<String>) -> Forge {
+        Self::with_login(key, false, false).await
+    }
+
+    async fn with_login(key: Option<String>, local_login: bool, built_in: bool) -> Forge {
         install_tls_provider();
         let dir = tempfile::tempdir().unwrap();
         write_factory(dir.path());
@@ -314,7 +310,10 @@ impl Forge {
             dir.path(),
             Options {
                 lease_seconds: 60,
+                local_login,
+                local_runner_hash: built_in.then(|| forge_core::tokens::hash(RUNNER_TOKEN)),
                 secrets: Arc::new(move |n: &str| match n {
+                    "GITHUB_TOKEN" if local_login => Some(FAKE_LOGIN.into()),
                     "APP_KEY" => Some(key.clone()),
                     "BOT_TOKEN" => Some("ghp_bot_user_token".into()),
                     _ => None,
@@ -435,48 +434,21 @@ fn diag(v: &Value) -> String {
 // ---- policy ----------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn the_policy_decides_which_repositories_a_run_may_target() {
+async fn only_listed_repositories_can_be_targeted() {
     let f = Forge::new(None).await;
-    // Allowed by github.com/acme/*.
-    let (st, run) = f.create(json!([{ "url": "https://github.com/acme/tools" }])).await;
-    assert_eq!(st, 201, "{run:#}");
-    let tools = run["repositories"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["name"] == "tools")
-        .unwrap()
-        .clone();
-    assert_eq!(tools["host"], "github.com");
-    assert_eq!(tools["policy"], "allowed by `github.com/acme/*`");
-    assert_eq!(tools["write"], "auto");
-    // The listed repository is always prepared.
-    assert!(
-        run["repositories"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["name"] == "widgets")
-    );
-    // Denied.
-    let (st, v) = f
-        .create(json!([{ "host": "github.com", "owner": "acme", "name": "secrets-vault" }]))
-        .await;
-    assert_eq!(st, 422);
-    assert!(diag(&v).contains("deny"), "{v:#}");
-    // Matches nothing.
-    let (st, v) = f.create(json!([{ "url": "https://github.com/nobody/x" }])).await;
-    assert_eq!(st, 422);
-    assert!(diag(&v).contains("matches nothing"), "{v:#}");
-    // Unknown host.
-    let (st, v) = f.create(json!([{ "url": "https://git.unknown.example/a/b" }])).await;
-    assert_eq!(st, 422);
-    assert!(diag(&v).contains("not a known code host"), "{v:#}");
-    // A listed repository by owner and name still works, and an unlisted one by owner and name does not.
-    let (st, _) = f.create(json!([{ "owner": "acme", "name": "widgets" }])).await;
-    assert_eq!(st, 201);
-    let (st, v) = f.create(json!([{ "owner": "acme", "name": "tools" }])).await;
-    assert_eq!(st, 422, "{v:#}");
+    for target in [
+        json!({"url": "https://github.com/acme/tools"}),
+        json!({"host": "gitlab.com", "owner": "acme", "name": "widgets"}),
+        json!({"owner": "acme", "name": "tools"}),
+    ] {
+        let (status, problem) = f.create(json!([target])).await;
+        assert_eq!(status, 422, "{problem}");
+        assert!(diag(&problem).contains("not in factory.yaml repositories"), "{problem}");
+    }
+    let (status, run) = f.create(json!([{"url": "https://github.com/acme/widgets"}])).await;
+    assert_eq!(status, 201, "{run}");
+    assert_eq!(run["repositories"].as_array().unwrap().len(), 1);
+    assert_eq!(run["repositories"][0]["policy"], "listed");
 }
 
 #[tokio::test]
@@ -533,94 +505,28 @@ async fn code_hosts_are_listed_put_and_checked() {
 }
 
 #[tokio::test]
-async fn the_repository_picker_lists_and_searches_with_the_policy() {
+async fn the_repository_picker_separates_the_saved_list_from_discovery() {
     let f = Forge::new(None).await;
-    // No credential and not a local forge serve: nothing the credential reaches, and the
-    // host's search is asked without one.
-    let (st, v) = send_as(
-        &f.app,
-        TOKEN,
-        "PUT",
-        "/code-hosts/github.com",
-        json!({ "kind": "github", "apiUrl": f.api, "auth": {} }),
-    )
-    .await;
-    assert_eq!(st, 201, "{v:#}");
-    let (st, v) = get(&f.app, "/factories/default/repository-search").await;
-    assert_eq!(st, 200, "{v:#}");
-    assert_matches_schema("RepositorySearch", &v);
-    assert_eq!(v["credential"], "none");
-    assert_eq!(v["forgeCanPush"], false);
-    assert_eq!(v["repositories"], json!([]));
-    // A token host: the token's own repositories, each with the policy's answer.
-    let (st, v) = send_as(
-        &f.app,
-        TOKEN,
-        "PUT",
-        "/code-hosts/github.com",
-        json!({ "kind": "github", "apiUrl": f.api, "auth": { "token": { "secretName": "BOT_TOKEN" } } }),
-    )
-    .await;
-    assert_eq!(st, 200, "{v:#}");
-    let (st, v) = get(&f.app, "/factories/default/repository-search").await;
-    assert_eq!(st, 200, "{v:#}");
-    assert_matches_schema("RepositorySearch", &v);
-    assert_eq!(v["credential"], "token");
-    assert_eq!(v["forgeCanPush"], true);
-    let rows: Vec<(String, bool, String)> = v["repositories"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| {
-            (
-                format!("{}/{}", r["owner"].as_str().unwrap(), r["name"].as_str().unwrap()),
-                r["allowed"].as_bool().unwrap(),
-                r["reason"].as_str().unwrap().to_string(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        rows[0],
-        ("acme/tools".into(), true, "allowed by `github.com/acme/*`".into())
-    );
-    assert!(!rows[1].1);
-    assert!(rows[1].2.contains("matches nothing"), "{rows:?}");
-    assert!(rows[2].2.contains("deny"), "{rows:?}");
-    assert!(!v.to_string().contains("ghp_bot_user_token"));
-    // A query filters the token's repositories, then adds the host's search.
-    let (_, v) = get(&f.app, "/factories/default/repository-search?q=tool").await;
-    let names: Vec<&str> = v["repositories"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(names, ["tools", "toolkit"]);
-    let search = f
-        .hub
-        .lock()
-        .unwrap()
-        .calls
-        .iter()
-        .rev()
-        .find(|c| c.1.starts_with("/search/"))
-        .cloned()
-        .unwrap();
-    assert_eq!(search.1, "/search/repositories?q=tool&per_page=30");
-    assert_eq!(search.3, "Bearer ghp_bot_user_token");
-    // An exact name comes first; a listed repository says so.
-    let (_, v) = get(
-        &f.app,
-        "/factories/default/repository-search?q=https%3A%2F%2Fgithub.com%2Facme%2Fwidgets",
-    )
-    .await;
-    assert_eq!(v["repositories"][0]["name"], "widgets");
-    assert_eq!(v["repositories"][0]["reason"], "listed in factory.yaml repositories");
-    // A host Forge cannot search, and one it does not know.
-    let (st, v) = get(&f.app, "/factories/default/repository-search?host=bitbucket.org").await;
-    assert_eq!(st, 422, "{v:#}");
-    let (st, _) = get(&f.app, "/factories/default/repository-search?host=nowhere.example").await;
-    assert_eq!(st, 404);
+    let (status, body) = get(&f.app, "/factories/default/repository-search").await;
+    assert_eq!(status, 200, "{body}");
+    assert_matches_schema("RepositorySearch", &body);
+    assert_eq!(body["repositories"].as_array().unwrap().len(), 1);
+    assert_eq!(body["repositories"][0]["name"], "widgets");
+    assert_eq!(body["repositories"][0]["allowed"], true);
+
+    let (status, body) = send_as(
+        &f.app, TOKEN, "PUT", "/code-hosts/github.com",
+        json!({"kind": "github", "apiUrl": f.api, "auth": {"token": {"secretName": "BOT_TOKEN"}}}),
+    ).await;
+    assert_eq!(status, 201, "{body}");
+    let (status, body) = get(&f.app, "/factories/default/repository-search?discover=true&q=tool").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["credential"], "token");
+    let tools = body["repositories"].as_array().unwrap().iter().find(|r| r["name"] == "tools").unwrap();
+    assert_eq!(tools["allowed"], false);
+    assert!(tools["reason"].as_str().unwrap().contains("not in factory.yaml repositories"));
+    let (_, body) = get(&f.app, "/factories/default/repository-search?q=tool").await;
+    assert_eq!(body["repositories"], json!([]));
 }
 
 #[tokio::test]
@@ -631,7 +537,7 @@ async fn the_repository_picker_lists_an_apps_installations() {
     };
     let f = Forge::new(Some(key)).await;
     f.put_github(json!({})).await;
-    let (st, v) = get(&f.app, "/factories/default/repository-search").await;
+    let (st, v) = get(&f.app, "/factories/default/repository-search?discover=true").await;
     assert_eq!(st, 200, "{v:#}");
     assert_matches_schema("RepositorySearch", &v);
     assert_eq!(v["credential"], "githubApp");
@@ -653,324 +559,124 @@ async fn the_repository_picker_lists_an_apps_installations() {
 
 // ---- credentials, push and pull request -----------------------------------------------------
 
-#[tokio::test]
-async fn a_managed_contribution_gets_a_scoped_token_and_one_pull_request() {
-    let Some(key) = app_key() else {
-        eprintln!("openssl is not installed; skipping");
-        return;
-    };
-    let f = Forge::new(Some(key)).await;
-    f.put_github(json!({})).await;
-    let (st, run) = f.create(json!([{ "url": "https://github.com/acme/tools" }])).await;
-    assert_eq!(st, 201, "{run:#}");
-    let id = run["id"].as_str().unwrap().to_string();
-    let branch = format!("forge/{id}");
-
-    let s = f.until_stage("implement").await;
-    assert_eq!(
-        s["packet"]["contribute"],
-        json!({ "mode": "managed", "branch": branch })
-    );
-    let creds = s["gitCredentials"].as_array().expect("git credentials");
-    let tools = creds.iter().find(|c| c["name"] == "tools").unwrap();
-    // A token for that one repository, with contents: write and no pull request permission.
-    assert_eq!(tools["push"]["token"], "ghs_tools_write");
-    assert_eq!(tools["push"]["branch"], branch);
-    assert_eq!(tools["push"]["mode"], "direct");
-    assert_eq!(tools["push"]["base"], "main");
-    // The agent receives no write token.
-    assert!(s["secrets"].as_object().unwrap().is_empty(), "{:#}", s["secrets"]);
-    let calls = f.hub.lock().unwrap().calls.clone();
-    // The session's token asked for contents: write and nothing more. (The server's own API
-    // calls use a separate installation token, which never leaves the server.)
-    assert!(calls.iter().any(|c| c.1.contains("access_tokens")
-        && c.2["repositories"] == json!(["tools"])
-        && c.2["permissions"] == json!({ "contents": "write", "metadata": "read" })));
-
-    // The runner pushed the branch.
-    f.submit(
-        &s,
-        json!({
-            "result": { "outputs": "Fixed it." },
-            "pushed": [{ "host": "github.com", "owner": "acme", "name": "tools", "branch": branch, "headCommit": "abc123" }],
-        }),
-    )
-    .await;
-    let r = f.run(&id).await;
-    let c = r["contributions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["repository"]["name"] == "tools")
-        .unwrap()
-        .clone();
-    assert_eq!(
-        (c["state"].as_str(), c["headCommit"].as_str()),
-        (Some("pushed"), Some("abc123"))
-    );
-
-    // The handoff stage opens one pull request through the API, labelled.
-    let h = f.until_stage("handoff").await;
-    assert!(
-        h["packet"].get("contribute").is_none(),
-        "the foreman does not contribute"
-    );
-    f.submit(
-        &h,
-        json!({ "result": { "outputs": "Ready.", "pullRequest": { "title": "Fix the flaky test", "body": "Retries the fetch." } } }),
-    )
-    .await;
-    let r = f.run(&id).await;
-    let c = r["contributions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["repository"]["name"] == "tools")
-        .unwrap()
-        .clone();
-    assert_eq!(c["state"], "open", "{c:#}");
-    assert_eq!(c["pullRequest"]["url"], "https://github.com/acme/tools/pull/1");
-    assert_eq!(r["pullRequest"], "https://github.com/acme/tools/pull/1");
-    let calls = f.hub.lock().unwrap().calls.clone();
-    let open = calls
-        .iter()
-        .find(|c| c.0 == "POST" && c.1.starts_with("/repos/acme/tools/pulls?"))
-        .unwrap();
-    assert_eq!(open.2["head"], branch);
-    assert_eq!(open.2["title"], "Fix the flaky test");
-    assert!(open.2["body"].as_str().unwrap().starts_with("Retries the fetch."));
-    assert!(open.2["body"].as_str().unwrap().contains(&id));
-    assert!(
-        calls
-            .iter()
-            .any(|c| c.1.starts_with("/repos/acme/tools/issues/1/labels"))
-    );
-    // widgets got no commits, so no request for it.
-    assert!(
-        !calls
-            .iter()
-            .any(|c| c.0 == "POST" && c.1.starts_with("/repos/acme/widgets/pulls"))
-    );
-
-    // Opening again updates the same request: nothing new is opened.
-    forge_core::contrib::open_pending(&f.state, None).await;
-    {
-        let db = f.state.db();
-        db.conn_ref()
-            .execute("UPDATE contributions SET pr_wanted = 1 WHERE run_id = ?1", [&id])
-            .unwrap();
-    }
-    forge_core::contrib::open_pending(&f.state, Some(id.clone())).await;
-    let calls = f.hub.lock().unwrap().calls.clone();
-    assert_eq!(
-        calls
-            .iter()
-            .filter(|c| c.0 == "POST" && c.1.starts_with("/repos/acme/tools/pulls?"))
-            .count(),
-        1,
-        "{:#?}",
-        calls.iter().map(|c| format!("{} {}", c.0, c.1)).collect::<Vec<_>>()
-    );
-    assert!(
-        calls
-            .iter()
-            .any(|c| c.0 == "PATCH" && c.1.starts_with("/repos/acme/tools/pulls/1"))
-    );
-
-    // maxOpenContributions: 1 refuses a second run against the same target while it is open.
-    let (st, v) = f.create(json!([{ "url": "https://github.com/acme/tools" }])).await;
-    assert_eq!(st, 422);
-    assert!(diag(&v).contains("maxOpenContributions"), "{v:#}");
-
-    // The listed contributions.
-    let (st, list) = get(&f.app, "/factories/default/contributions?state=open").await;
-    assert_eq!(st, 200);
-    assert_matches_schema("ContributionList", &list);
-    assert_eq!(list["contributions"].as_array().unwrap().len(), 1);
-    let cid = list["contributions"][0]["id"].as_str().unwrap().to_string();
-    let (st, one) = get(&f.app, &format!("/factories/default/contributions/{cid}")).await;
-    assert_eq!(st, 200, "{one:#}");
-    assert_matches_schema("Contribution", &one);
-    assert_eq!(one["run"]["id"], id);
-
-    // A merged pull request, seen by polling, moves it to merged and deletes the branch.
-    {
-        let mut g = f.hub.lock().unwrap();
-        g.pulls[0].3 = "closed".into();
-        g.pulls[0].4 = true;
-    }
-    {
-        let db = f.state.db();
-        db.conn_ref()
-            .execute("UPDATE contributions SET checked_at = 0", [])
-            .unwrap();
-    }
-    forge_core::contrib::sweep(&f.state).await;
-    let (_, one) = get(&f.app, &format!("/factories/default/contributions/{cid}")).await;
-    assert_eq!(one["state"], "merged", "{one:#}");
-    assert_eq!(one["branchDeleted"], true);
-    assert_eq!(f.hub.lock().unwrap().deleted, [format!("acme/tools:{branch}")]);
-    // Now a new run may target it again.
-    let (st, _) = f.create(json!([{ "url": "https://github.com/acme/tools" }])).await;
-    assert_eq!(st, 201);
-}
+const FAKE_LOGIN: &str = "fixture-local-login";
 
 #[tokio::test]
-async fn a_repository_the_app_cannot_write_is_forked() {
-    let Some(key) = app_key() else { return };
-    let f = Forge::new(Some(key)).await;
-    // The app is installed for acme and for the fork namespace, not for `other`.
-    f.hub.lock().unwrap().installed.push("forge-bot".into());
-    f.put_github(json!({ "forkNamespace": "forge-bot" })).await;
-    let (st, run) = f.create(json!([{ "url": "https://github.com/other/lib" }])).await;
-    assert_eq!(st, 201, "{run:#}");
-    let id = run["id"].as_str().unwrap().to_string();
-    let s = f.until_stage("implement").await;
-    let lib = s["gitCredentials"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["name"] == "lib")
-        .unwrap()
-        .clone();
-    assert_eq!(lib["push"]["mode"], "fork");
-    assert_eq!(lib["push"]["owner"], "forge-bot");
-    assert_eq!(lib["push"]["token"], "ghs_lib_write");
-    assert!(
-        f.hub
-            .lock()
-            .unwrap()
-            .forks
-            .iter()
-            .any(|x| x == "forge-bot/lib from other/lib")
-    );
-    let branch = format!("forge/{id}");
-    f.submit(
-        &s,
-        json!({ "result": { "outputs": "Done." },
-                "pushed": [{ "host": "github.com", "owner": "other", "name": "lib", "branch": branch, "headCommit": "def456" }] }),
-    )
-    .await;
-    let h = f.until_stage("handoff").await;
-    f.submit(&h, json!({ "result": { "outputs": "Add retries\n\nMore." } }))
-        .await;
-    let calls = f.hub.lock().unwrap().calls.clone();
-    let open = calls
-        .iter()
-        .find(|c| c.0 == "POST" && c.1.starts_with("/repos/other/lib/pulls?"))
-        .expect("a pull request from the fork");
-    assert_eq!(open.2["head"], format!("forge-bot:{branch}"));
-    // The title comes from the first line of the outputs, and the bot user's token opens it.
-    assert_eq!(open.2["title"], "Add retries");
-    assert_eq!(open.3, "Bearer ghp_bot_user_token");
-    let r = f.run(&id).await;
-    let c = r["contributions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["repository"]["name"] == "lib")
-        .unwrap()
-        .clone();
-    assert_eq!(c["mode"], "fork");
-    assert_eq!(c["head"]["owner"], "forge-bot");
-    assert_eq!(c["state"], "open");
-}
-
-#[tokio::test]
-async fn a_host_without_a_credential_fails_a_contributing_session() {
-    let f = Forge::new(None).await;
-    let (st, run) = f.create(json!([])).await;
-    assert_eq!(st, 201, "{run:#}");
-    // The implement session cannot get a write credential: the claim fails the attempt.
-    for _ in 0..8 {
-        if let Some(s) = f.claim().await {
-            let next = s["packet"]["edges"][0]["stage"].as_str().unwrap_or("end").to_string();
-            f.submit(&s, json!({ "result": { "next": next, "outputs": "ok" } }))
-                .await;
+async fn local_login_is_only_in_the_built_in_runners_read_credential() {
+    for built_in in [true, false] {
+        let f = Forge::with_login(None, true, built_in).await;
+        let (st, _) = f
+            .create(json!([{ "url": "https://github.com/acme/secrets-private" }]))
+            .await;
+        assert_eq!(st, 422);
+        let (st, run) = f.create(json!([{ "url": "https://github.com/acme/tools" }])).await;
+        assert_eq!(st, 201);
+        let mut session = f.claim().await.unwrap();
+        if built_in {
+            let creds = session["gitCredentials"].as_array_mut().unwrap();
+            assert_eq!(creds.len(), 2);
+            for c in creds {
+                assert_eq!(c["host"], "github.com");
+                assert!(c.get("push").is_none());
+                assert_eq!(c["read"]["method"], "localLogin");
+                assert_eq!(c["read"]["username"], "x-access-token");
+                assert!(c["read"]["token"].take() == FAKE_LOGIN);
+            }
+        } else {
+            assert!(session.get("gitCredentials").is_none());
         }
+        // Includes prompt, packet, agent secrets and clone URLs.
+        assert!(!session.to_string().contains(FAKE_LOGIN));
+        assert!(
+            !f.run(run["id"].as_str().unwrap())
+                .await
+                .to_string()
+                .contains(FAKE_LOGIN)
+        );
+        let db = f.state.db();
+        let stored: bool = db.conn_ref().query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE instr(packet, ?1) OR instr(secrets, ?1) OR instr(error, ?1))
+             OR EXISTS(SELECT 1 FROM session_logs WHERE instr(chunk, ?1))
+             OR EXISTS(SELECT 1 FROM code_hosts) OR EXISTS(SELECT 1 FROM contributions)",
+            [FAKE_LOGIN], |r| r.get(0)
+        ).unwrap();
+        assert!(!stored);
     }
-    let r = f.run(run["id"].as_str().unwrap()).await;
-    assert_eq!(r["status"], "failed", "{r:#}");
-    assert!(r["reason"].as_str().unwrap().contains("has no credential"), "{r:#}");
 }
 
 #[tokio::test]
-async fn a_project_can_opt_out() {
-    let Some(key) = app_key() else { return };
-    let f = Forge::new(Some(key)).await;
-    f.hub.lock().unwrap().opt_out.push("acme/tools".into());
-    f.put_github(json!({})).await;
-    let (_, run) = f.create(json!([{ "url": "https://github.com/acme/tools" }])).await;
-    for _ in 0..8 {
-        if let Some(s) = f.claim().await {
-            let next = s["packet"]["edges"][0]["stage"].as_str().unwrap_or("end").to_string();
-            f.submit(&s, json!({ "result": { "next": next, "outputs": "ok" } }))
-                .await;
-        }
-    }
-    let r = f.run(run["id"].as_str().unwrap()).await;
-    assert_eq!(r["status"], "failed");
-    assert!(r["reason"].as_str().unwrap().contains("opts out"), "{r:#}");
-}
-
-// ---- provider events -------------------------------------------------------------------------
-
-#[tokio::test]
-async fn a_merged_pull_request_event_moves_its_contribution() {
-    let Some(key) = app_key() else { return };
-    let f = Forge::new(Some(key)).await;
-    f.put_github(json!({})).await;
-    // The factory takes GitHub events.
-    let fy = f._dir.path().join("factory.yaml");
-    let text = std::fs::read_to_string(&fy).unwrap();
-    std::fs::write(
-        &fy,
-        text.replacen(
-            "x-forge:\n",
-            "x-forge:\n  providers:\n    github:\n      secretName: HOOK\n",
-            1,
-        ),
-    )
-    .unwrap();
-    let (_, run) = f.create(json!([{ "url": "https://github.com/acme/tools" }])).await;
-    let id = run["id"].as_str().unwrap().to_string();
-    let s = f.until_stage("implement").await;
-    let branch = format!("forge/{id}");
-    f.submit(
-        &s,
-        json!({ "result": { "outputs": "x" },
-                "pushed": [{ "host": "github.com", "owner": "acme", "name": "tools", "branch": branch, "headCommit": "aaa" }] }),
-    )
-    .await;
-    let h = f.until_stage("handoff").await;
-    f.submit(&h, json!({ "result": { "outputs": "PR" } })).await;
-    // The secret for the webhook is read by name; this test's source does not set HOOK, so use
-    // the engine's function directly.
-    let payload = json!({
-        "action": "closed",
-        "repository": { "html_url": "https://github.com/acme/tools", "full_name": "acme/tools" },
-        "pull_request": { "number": 1, "merged": true },
-    });
-    let detail = forge_core::contrib::on_github_event(&f.state, "pull_request.closed", &payload)
-        .await
-        .expect("the event names a contribution");
-    assert!(detail.contains("merged"), "{detail}");
-    let r = f.run(&id).await;
-    let c = r["contributions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["repository"]["name"] == "tools")
-        .unwrap()
-        .clone();
-    assert_eq!(c["state"], "merged");
-    assert_eq!(c["branchDeleted"], true);
-    // An event for a pull request Forge did not open names nothing.
-    let other = json!({ "action": "closed", "repository": { "html_url": "https://github.com/acme/tools" },
-                        "pull_request": { "number": 99, "merged": true } });
-    assert!(
-        forge_core::contrib::on_github_event(&f.state, "pull_request.closed", &other)
+async fn local_login_never_authorizes_delivery_or_other_hosts() {
+    use forge_core::contrib::session_credentials;
+    let f = Forge::with_login(None, true, true).await;
+    let mut packet = json!({"repositories": [{
+        "host":"github.com", "owner":"acme", "name":"tools", "path":"repos/acme/tools"
+    }]});
+    for mode in ["managed", "agent"] {
+        packet["contribute"] = json!({"mode":mode,"branch":"forge/test"});
+        let err = session_credentials(&f.state, "test", "default", &packet, true)
             .await
-            .is_none()
-    );
+            .err()
+            .unwrap();
+        assert!(err.contains("has no credential") && !err.contains(FAKE_LOGIN));
+    }
+    packet.as_object_mut().unwrap().remove("contribute");
+    for host in ["github.com.example.org", "gitlab.com", "github.com"] {
+        let spec = serde_json::from_value(json!({"kind":"github"})).unwrap();
+        forge_core::hosts::put(f.state.db().conn_ref(), host, &spec, 0).unwrap();
+        packet["repositories"][0]["host"] = json!(host);
+        if host == "github.com" {
+            packet["repositories"][0]["cloneUrl"] = json!("https://mirror.example.org/acme/tools.git");
+        }
+        let git = session_credentials(&f.state, "test", "default", &packet, true)
+            .await
+            .unwrap();
+        assert!(git.credentials.is_empty() && git.secrets.is_empty());
+    }
+    assert!(f.hub.lock().unwrap().calls.is_empty());
+}
+
+#[tokio::test]
+async fn explicit_token_wins_and_missing_explicit_secret_fails_closed() {
+    let f = Forge::with_login(None, true, true).await;
+    for name in ["BOT_TOKEN", "MISSING"] {
+        f.put_github(json!({"auth":{"token":{"secretName":name}}, "cloneUrl":null}))
+            .await;
+        let packet =
+            json!({"repositories":[{"host":"github.com","owner":"acme","name":"tools","path":"repos/acme/tools"}]});
+        let result = forge_core::contrib::session_credentials(&f.state, "test", "default", &packet, true).await;
+        if name == "MISSING" {
+            assert!(result.err().unwrap().contains("MISSING"));
+        } else {
+            let git = result.unwrap();
+            assert!(git.credentials[0]["read"]["token"] == "ghp_bot_user_token");
+            assert!(!json!(git.credentials).to_string().contains(FAKE_LOGIN));
+        }
+    }
+}
+
+#[tokio::test]
+async fn unresolved_github_app_does_not_fall_back_to_local_login() {
+    let f = Forge::with_login(None, true, true).await;
+    let spec = serde_json::from_value(json!({
+        "kind": "github",
+        "apiUrl": f.api,
+        "auth": {"githubApp": {"appId": 42, "privateKeySecretName": "MISSING_APP_KEY"}}
+    }))
+    .unwrap();
+    forge_core::hosts::put(f.state.db().conn_ref(), "github.com", &spec, 0).unwrap();
+    let (status, run) = f.create(json!([{ "url": "https://github.com/acme/tools" }])).await;
+    assert_eq!(status, 201);
+    assert!(f.claim().await.is_none());
+    let (failed, leaked): (bool, bool) = f
+        .state
+        .db()
+        .conn_ref()
+        .query_row(
+            "SELECT instr(error, 'MISSING_APP_KEY') > 0, instr(error, ?2) > 0 FROM sessions WHERE run_id = ?1",
+            [run["id"].as_str().unwrap(), FAKE_LOGIN],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(failed && !leaked);
+    assert!(f.hub.lock().unwrap().calls.is_empty());
 }

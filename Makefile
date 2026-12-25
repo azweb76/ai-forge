@@ -25,11 +25,12 @@ node_modules/.modules.yaml: package.json pnpm-lock.yaml pnpm-workspace.yaml
 console: node
 	$(PNPM) --filter @forge/console run build
 
-## console-check: the console's API types match the OpenAPI document, its guides match docs/guides, and it type-checks.
+## console-check: the console's API types match the OpenAPI document, its guides and starter match their source, and it type-checks.
 console-check: node
 	$(PNPM) --filter @forge/console run check:api
 	$(PNPM) --filter @forge/console run check:docs
 	$(PNPM) --filter @forge/console run check:schemas
+	$(PNPM) --filter @forge/console run check:starter
 	$(PNPM) --filter @forge/console run typecheck
 
 ## e2e: drive the console in a browser against a real forge serve and forge agent.
@@ -68,9 +69,9 @@ lint: fmt-check clippy openapi
 ## check: everything CI runs.
 check: lint test ts-client swagger-ui console-check deps-age
 
-## run: forge serve on FORGE_FACTORY (default: the full test fixture).
+## run: start Forge. A new database uses a copy of the Local starter by default.
 run: build
-	FORGE_FACTORY=$${FORGE_FACTORY:-crates/forge-core/tests/fixtures/valid/full} ./target/$(PROFILE)/forge serve
+	./target/$(PROFILE)/forge serve
 
 ## clean: remove build output and installed Node tools.
 clean:

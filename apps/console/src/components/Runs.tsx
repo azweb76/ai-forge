@@ -17,22 +17,30 @@ import { A, DataTable, Diagnostics, Field, Hint, Muted, Notice, Panel, Status, W
 import { HelpHeading } from "./Docs";
 import PlayArrow from "@mui/icons-material/PlayArrow";
 import { workHref } from "./Work";
+import { withQueueActivity, type RunListEntry } from "./runActivity";
 
 type Repo = { owner: string; name: string; codeForge?: string; deferred?: boolean };
 
 /** `listRuns`, refreshed every few seconds, and `createRun`. */
 export default function Runs({ session }: { session: Session }) {
-  const { api } = session;
-  const [runs, setRuns] = useState<Schemas["RunSummary"][] | null>(null);
+  const { api, factory } = session;
+  const [runs, setRuns] = useState<RunListEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  usePoll(async () => {
-    const { data, error } = await api.GET("/factories/{factory}/runs", { params: { path: { factory: session.factory } } });
-    if (data) {
-      setRuns(data.runs);
+  usePoll(async (signal) => {
+    try {
+      const { data, error } = await api.GET("/factories/{factory}/runs", { params: { path: { factory } }, signal });
+      if (!data) throw new Error(describe(error));
+      const next = await withQueueActivity(api, data.runs, { factory }, signal);
+      if (signal.aborted) return;
+      setRuns(next);
       setError(null);
-    } else setError(describe(error));
-  }, 3000);
+    } catch (error) {
+      if (signal.aborted) return;
+      setRuns((previous) => previous?.map((run) => ({ ...run, activity: undefined })) ?? null);
+      setError(describe(error));
+    }
+  }, 3000, true, [api, factory]);
 
   return (
     <>
@@ -71,6 +79,7 @@ export default function Runs({ session }: { session: Session }) {
                   </TableCell>
                   <TableCell>
                     <Status value={r.status} />
+                    {r.activity ? <Typography variant="body2" sx={{ mt: 0.5 }}>{r.activity}</Typography> : null}
                   </TableCell>
                   <TableCell>{r.stage ?? <Muted>-</Muted>}</TableCell>
                   <TableCell>{r.stageVisits}</TableCell>
@@ -137,7 +146,8 @@ function NewRun({ session }: { session: Session }) {
       <form onSubmit={submit}>
         <Field
           id="intent"
-          label="Intent"
+          name="intent"
+          label="Run request"
           rows={3}
           value={intent}
           onChange={(e) => setIntent(e.target.value)}

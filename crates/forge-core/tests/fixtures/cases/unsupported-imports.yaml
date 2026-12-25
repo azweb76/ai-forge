@@ -1,0 +1,7 @@
+base: minimal
+expect:
+  - {severity: error, rule: unsupported-factory-capability}
+patch:
+  - file: factory.yaml
+    replace: "repositories: []\n"
+    with: "repositories: []\nextends: shared/defaults\n"

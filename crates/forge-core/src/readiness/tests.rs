@@ -2,9 +2,9 @@ use super::*;
 use crate::snapshot::Worker;
 use serde_json::json;
 
-fn snapshot(catalog: bool) -> Snapshot {
+fn snapshot() -> Snapshot {
     Snapshot {
-        factory: json!({ "x-forge": { "context": { "skillCatalog": catalog } } }),
+        factory: json!({}),
         workers: BTreeMap::from([(
             "dev".into(),
             Worker {
@@ -68,7 +68,7 @@ fn codex_applies_overrides_and_selected_directory() {
                 Some("---\nname: test\ndescription: Use to test.\n---\nRun tests"),
             ),
         ],
-        &snapshot(false),
+        &snapshot(),
         2_000,
         true,
     );
@@ -104,7 +104,7 @@ fn claude_distinguishes_rules_and_nested_memory() {
             ),
             ("AGENTS.md", Some("Fallback")),
         ],
-        &snapshot(false),
+        &snapshot(),
         2_000,
         true,
     );
@@ -132,7 +132,7 @@ fn claude_agents_fallback_requires_runtime_confirmation() {
         "claude-code",
         "",
         &[("AGENTS.md", Some("Guide"))],
-        &snapshot(false),
+        &snapshot(),
         2_000,
         true,
     );
@@ -145,7 +145,7 @@ fn oversized_scopes_prioritize_startup_and_cannot_pass() {
     let names: Vec<_> = (0..MAX_DOCUMENTS + 5).map(|i| format!(".sub{i}/AGENTS.md")).collect();
     let mut entries: Vec<_> = names.iter().map(|path| (path.as_str(), Some("Nested"))).collect();
     entries.push(("AGENTS.md", Some("Start here")));
-    let report = scan("codex", "", &entries, &snapshot(false), 2_000, true);
+    let report = scan("codex", "", &entries, &snapshot(), 2_000, true);
     let guidance = get(&report, "instruction-discovery");
     assert_eq!(guidance.status, "unverified");
     assert_eq!(guidance.sources.first().unwrap().path, "AGENTS.md");
@@ -160,7 +160,7 @@ fn bounds_reference_evidence() {
         "codex",
         "",
         &[("AGENTS.md", Some(&lines))],
-        &snapshot(false),
+        &snapshot(),
         2_000,
         true,
     );
@@ -178,11 +178,11 @@ fn missing_references_are_fails_only_with_complete_tree() {
         ),
         ("docs/read me.md", None),
     ];
-    let complete = scan("codex", "app", &entries, &snapshot(false), 2_000, true);
+    let complete = scan("codex", "app", &entries, &snapshot(), 2_000, true);
     let references = get(&complete, "local-references");
     assert_eq!(references.status, "fail");
     assert_eq!(references.evidence.len(), 1);
-    let partial = scan("codex", "app", &entries, &snapshot(false), 2_000, false);
+    let partial = scan("codex", "app", &entries, &snapshot(), 2_000, false);
     assert_eq!(get(&partial, "local-references").status, "unverified");
     assert!(
         partial
@@ -201,11 +201,11 @@ fn rejects_malformed_skills_and_reports_unread_inputs() {
             Some("---\nname: [broken\n---\nBody"),
         ),
     ];
-    let report = scan("codex", "", &entries, &snapshot(false), 2_000, true);
+    let report = scan("codex", "", &entries, &snapshot(), 2_000, true);
     assert_eq!(get(&report, "skill-metadata").status, "fail");
-    let report = scan("codex", "", &[("AGENTS.md", None)], &snapshot(false), 2_000, true);
+    let report = scan("codex", "", &[("AGENTS.md", None)], &snapshot(), 2_000, true);
     assert_eq!(get(&report, "instruction-discovery").status, "unverified");
-    let report = scan("unknown", "", &entries, &snapshot(false), 2_000, true);
+    let report = scan("unknown", "", &entries, &snapshot(), 2_000, true);
     assert!(
         report
             .iter()
@@ -225,15 +225,12 @@ fn includes_only_effective_forge_skills_in_startup_budget() {
         content: "body ".repeat(100),
         references: BTreeMap::new(),
     };
-    let mut factory = snapshot(false);
+    let mut factory = snapshot();
     factory.skills = vec![skill(None), skill(Some("dev")), skill(Some("other"))];
     let full = scan("codex", "", &entries, &factory, 60, true);
     assert_eq!(get(&full, "startup-budget").status, "fail");
-    factory.factory["x-forge"]["context"]["skillCatalog"] = json!(true);
-    let catalog = scan("codex", "", &entries, &factory, 60, true);
-    assert_eq!(get(&catalog, "startup-budget").status, "pass");
-    let sources = &get(&catalog, "skill-metadata").sources;
-    assert_eq!(sources.len(), 3);
+    let sources = &get(&full, "skill-metadata").sources;
+    assert_eq!(sources.len(), 2);
     assert_eq!(sources.iter().filter(|source| source.mode == STARTUP).count(), 1);
     assert_eq!(sources.iter().filter(|source| source.mode == SHADOWED).count(), 1);
 }
@@ -245,7 +242,7 @@ fn file_size_alone_is_advisory() {
         "codex",
         "",
         &[("AGENTS.md", Some(&large))],
-        &snapshot(false),
+        &snapshot(),
         10_000,
         true,
     );

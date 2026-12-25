@@ -1,0 +1,8 @@
+# Hook sources are valid OFS 0.2 fields and require runtime enforcement.
+base: minimal
+expect:
+  - {severity: error, rule: unsupported-factory-capability}
+patch:
+  - file: factory.yaml
+    replace: "repositories: []\n"
+    with: "repositories: []\nhooks:\n  - {format: cursor, path: /opt/factory-hooks}\n"

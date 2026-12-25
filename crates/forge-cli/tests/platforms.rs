@@ -245,7 +245,7 @@ fn use_runner(factory: &Path, runner: &str) {
         factory,
         "factory.yaml",
         &format!(
-            "schemaVersion: \"0.1\"
+            "schemaVersion: \"0.2.0\"
 name: Platforms
 repositories: []
 workerDefaults:

@@ -1,7 +1,7 @@
-schemaVersion: "0.1"
+schemaVersion: "0.2.0"
 name: Forge fixture
 description: Uses every resource kind the spec defines.
-codeForges: [github, gitlab]
+codeForges: [ github, gitlab ]
 repositories:
   - owner: acme
     name: api
@@ -13,9 +13,16 @@ repositories:
   - owner: acme/platform
     name: web
     codeForge: gitlab
-secrets: [GITHUB_TOKEN, ANTHROPIC_API_KEY, SENTRY_SECRET, REGISTRY_TOKEN, LINEAR_TOKEN]
+secrets:
+  [
+    GITHUB_TOKEN,
+    ANTHROPIC_API_KEY,
+    SENTRY_SECRET,
+    REGISTRY_TOKEN,
+    LINEAR_TOKEN
+  ]
 networkPolicy:
-  allowedHosts: [api.github.com]
+  allowedHosts: [ api.github.com ]
 integrations:
   - type: linear
 workerDefaults:
@@ -26,7 +33,7 @@ workerDefaults:
       source: secret
       secretName: ANTHROPIC_API_KEY
   runner: linux
-  secrets: [GITHUB_TOKEN]
+  secrets: [ GITHUB_TOKEN ]
   mcpServers:
     linear:
       url: https://mcp.linear.app/sse
@@ -88,7 +95,3 @@ blueprint:
       worker: foreman
       prompt: Summarize the outcome for the requester.
       to: end
-x-forge:
-  providers:
-    github:
-      secretName: GITHUB_WEBHOOK_SECRET

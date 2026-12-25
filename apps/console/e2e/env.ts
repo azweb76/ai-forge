@@ -10,7 +10,6 @@ export const stateFile = join(here, "../.e2e-state.json");
 export type E2EState = {
   api: string;
   token: string;
-  runner: string;
   factory: string;
   pids: number[];
   root: string;

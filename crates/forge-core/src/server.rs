@@ -304,6 +304,8 @@ pub struct Options {
     pub local_runner_hash: Option<String>,
     /// See [`runs::Env::local_login`].
     pub local_login: bool,
+    /// The production server uses file-backed definitions and automatic runner placement.
+    pub predefined_factory_defaults: bool,
 }
 
 impl Default for Options {
@@ -315,6 +317,7 @@ impl Default for Options {
             oidc: None,
             local_runner_hash: None,
             local_login: false,
+            predefined_factory_defaults: false,
         }
     }
 }
@@ -442,6 +445,7 @@ pub struct AppState {
     local_runner_hash: Option<String>,
     /// See [`runs::Env::local_login`].
     local_login: bool,
+    pub(crate) predefined_factory_defaults: bool,
 }
 
 impl AppState {
@@ -473,6 +477,7 @@ impl AppState {
             status_cache: Mutex::new(Default::default()),
             refusals: Mutex::new(Default::default()),
             local_login: opts.local_login,
+            predefined_factory_defaults: opts.predefined_factory_defaults,
             local_runner_hash: opts.local_runner_hash,
         }))
     }
@@ -555,6 +560,14 @@ impl AppState {
     /// [`runs::Env::local_login`].
     pub fn local_login(&self) -> bool {
         self.local_login
+    }
+
+    /// Shared by GitHub discovery and built-in runner checkout.
+    pub(crate) fn local_github_token(&self) -> Option<String> {
+        if !self.local_login() {
+            return None;
+        }
+        self.secret("GITHUB_TOKEN").or_else(|| self.secret("GH_TOKEN"))
     }
 
     /// Reads a secret from `forge serve`'s environment.
@@ -689,6 +702,7 @@ pub fn handlers() -> BTreeMap<&'static str, Handler> {
     m.insert("getFactory", |s, r| Box::pin(get_factory(s, r)));
     m.insert("listRuns", |s, r| Box::pin(api_runs::list_runs(s, r)));
     m.insert("createRun", |s, r| Box::pin(api_runs::create_run(s, r)));
+    m.insert("rerun", |s, r| Box::pin(api_runs::rerun(s, r)));
     m.insert("getRun", |s, r| Box::pin(api_runs::get_run(s, r)));
     m.insert("cancelRun", |s, r| Box::pin(api_runs::cancel_run(s, r)));
     m.insert("answerGate", |s, r| Box::pin(api_runs::answer_gate(s, r)));
@@ -955,9 +969,11 @@ async fn dispatch(state: Arc<AppState>, op: &'static Operation, mut req: Request
                     hash,
                     endpoints: state.local_endpoints(),
                 })
-            } else {
+            } else if !state.predefined_factory_defaults {
                 let endpoints = state.db().runner_endpoints_for(&hash).unwrap_or_default();
                 (!endpoints.is_empty()).then_some(Caller::Runner { hash, endpoints })
+            } else {
+                None
             }
         } else {
             None
@@ -1012,6 +1028,13 @@ async fn dispatch(state: Arc<AppState>, op: &'static Operation, mut req: Request
         }
         req.extensions_mut().insert(caller);
     }
+    if state.predefined_factory_defaults && retired_factory_operation(&op.id) {
+        return problem(
+            StatusCode::GONE,
+            "this setting has been retired. Forge reads the factory directory and manages its runners automatically",
+            json!({ "operationId": op.id }),
+        );
+    }
     let audit = handler.is_some().then(|| crate::audit::Pending::of(op, &req)).flatten();
     match handler {
         Some(h) => {
@@ -1042,6 +1065,22 @@ async fn dispatch(state: Arc<AppState>, op: &'static Operation, mut req: Request
             json!({ "operationId": op.id, "phase": op.phase }),
         ),
     }
+}
+
+fn retired_factory_operation(operation: &str) -> bool {
+    matches!(
+        operation,
+        "putExecutor"
+            | "deleteExecutor"
+            | "putDefaultExecutor"
+            | "putRunnerEndpoint"
+            | "deleteRunnerEndpoint"
+            | "createRunnerToken"
+            | "revokeRunnerToken"
+            | "publishFactoryChanges"
+            | "discardFactoryChange"
+            | "syncFactory"
+    )
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
@@ -1405,7 +1444,7 @@ pub struct LocalRunners {
 /// that `FORGE_EXECUTORS` or an operator's edit replaces it.
 pub const DEFAULT_EXECUTORS_BY: &str = "forge serve (default)";
 
-/// `claude-code`: Claude Code in print mode, which reads the prompt on stdin.
+/// Claude Code reads the prompt on stdin.
 pub fn default_executors() -> Vec<(String, Vec<String>)> {
     vec![(
         "claude-code".to_string(),
@@ -1497,9 +1536,81 @@ pub fn bootstrap_default(db: &Db, dir: &std::path::Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Create a managed default using the same predefined files as console Setup.
+fn local_starter_directory(db: &Path) -> anyhow::Result<PathBuf> {
+    let root = factories::managed_root(db);
+    let dir = root.join(crate::db::DEFAULT_FACTORY);
+    if dir.exists() {
+        if [&root, &dir]
+            .into_iter()
+            .all(|path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()))
+            && std::fs::symlink_metadata(dir.join("factory.yaml")).is_ok_and(|meta| meta.is_file())
+        {
+            return Ok(dir);
+        }
+        bail!(
+            "{} already exists without a regular factory.yaml. Import a factory with FORGE_FACTORY",
+            dir.display()
+        );
+    }
+    factories::create_factory_directory(&root, &dir)?;
+    let pre = crate::factory_write::Preconditions {
+        if_match: None,
+        if_none_match: Some("*".into()),
+    };
+    for (resource, source) in [
+        (
+            "workers/planner",
+            include_str!("../../../templates/local/workers/planner/worker.md"),
+        ),
+        (
+            "prompts/stages/plan.md",
+            include_str!("../../../templates/local/stages/plan.md"),
+        ),
+        ("factory", include_str!("../../../templates/local/factory.yaml")),
+    ] {
+        crate::factory_write::put(&dir, resource, source, &pre)
+            .map_err(|_| anyhow::anyhow!("could not save starter resource {resource} in {}", dir.display()))?;
+    }
+    Ok(dir)
+}
+
+/// Set the new defaults once. Keep the previous configuration for inspection and recovery.
+pub(crate) fn retire_factory_configuration(db: &mut Db) -> anyhow::Result<()> {
+    let tx = db.conn().transaction()?;
+    let done: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'retired_factory_settings')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !done {
+        tx.execute_batch(
+            "CREATE TABLE retired_factory_settings AS SELECT id, enabled, git FROM factories;
+             CREATE TABLE retired_executors AS SELECT * FROM executors;
+             CREATE TABLE retired_runner_endpoints AS SELECT * FROM runner_endpoints;
+             CREATE TABLE retired_runner_bindings AS SELECT * FROM runner_token_endpoints;
+             UPDATE factories SET enabled = 1, git = NULL WHERE removed_at IS NULL;
+             DELETE FROM executors WHERE factory_id IS NOT NULL OR updated_by != 'FORGE_EXECUTORS';
+             DELETE FROM runner_token_endpoints;
+             DELETE FROM runner_endpoints;",
+        )?;
+        tx.execute(
+            "UPDATE runner_tokens SET revoked_at = ?1 WHERE revoked_at IS NULL",
+            [crate::db::now_ms()],
+        )?;
+    }
+    // Machines register on every startup. Preserve rows referenced by session history.
+    tx.execute("UPDATE runner_machines SET names = '[]', last_seen_at = 0", [])?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// Opens the database, issues tokens on first start, and serves until Ctrl-C.
 pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
     schemas::init();
+    if opts.rotate_host_runner_token {
+        bail!("external runner credentials have been retired. Forge starts its own runners");
+    }
     if let Some(dir) = &config.factory
         && !dir.is_dir()
     {
@@ -1507,14 +1618,25 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
     }
     let mut db = Db::open_with(&config.db, config.factory.as_deref())?;
     let mut config = config;
-    // With no FORGE_FACTORY and no factory yet, a factory in the working directory is `default`.
-    if config.factory.is_none() && db.factories()?.is_empty() && Path::new("factory.yaml").is_file() {
-        eprintln!("forge serve: no FORGE_FACTORY; serving the factory in this directory as `default`");
-        config.factory = Some(PathBuf::from("."));
+    if config.factory.is_none()
+        && db.factories()?.is_empty()
+        && !db
+            .factory(crate::db::DEFAULT_FACTORY)?
+            .is_some_and(|f| f.removed_at.is_some())
+    {
+        if Path::new("factory.yaml").is_file() {
+            eprintln!("forge serve: no FORGE_FACTORY; serving the factory in this directory as `default`");
+            config.factory = Some(PathBuf::from("."));
+        } else {
+            let dir = local_starter_directory(&config.db)?;
+            eprintln!("forge serve: serving the local starter directory at {}", dir.display());
+            config.factory = Some(dir);
+        }
     }
     if let Some(dir) = &config.factory {
         bootstrap_default(&db, dir)?;
     }
+    retire_factory_configuration(&mut db)?;
     if opts.rotate_admin_token {
         let n = db.revoke_operator_tokens()?;
         eprintln!("forge serve: revoked {n} admin token(s)");
@@ -1526,24 +1648,6 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
             "forge serve: new admin token (shown once; export it as {}):\n{token}",
             tokens::OPERATOR_ENV
         );
-    }
-    if config.factory.is_some()
-        && (opts.rotate_host_runner_token || !db.has_runner_endpoint(crate::db::DEFAULT_FACTORY, runs::HOST_RUNNER)?)
-    {
-        let token = tokens::new_runner_token();
-        db.put_runner_endpoint(
-            crate::db::DEFAULT_FACTORY,
-            runs::HOST_RUNNER,
-            "host",
-            &tokens::hash(&token),
-            tokens::RUNNER_ENV,
-        )?;
-        eprintln!(
-            "forge serve: new token for the `host` runner of factory `default` (shown once; export it as {} for forge agent):\n{token}",
-            tokens::RUNNER_ENV
-        );
-    } else if opts.rotate_host_runner_token {
-        bail!("--rotate-host-runner-token rotates the `host` runner of `default`; set FORGE_FACTORY");
     }
     if let Some(text) = std::env::var("FORGE_EXECUTORS").ok().filter(|v| !v.trim().is_empty()) {
         for (harness, by) in seed_executors(&db, &parse_executors(&text)?)? {
@@ -1565,7 +1669,10 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
         );
     }
     let executors = db.executors()?;
-    let mut options = Options::default();
+    let mut options = Options {
+        predefined_factory_defaults: true,
+        ..Options::default()
+    };
     if let Some(dir) = std::env::var_os("FORGE_CONSOLE_DIR").filter(|v| !v.is_empty()) {
         let dir = PathBuf::from(dir);
         options.console = Console::from_dir(&dir).with_context(|| format!("FORGE_CONSOLE_DIR {}", dir.display()))?;
@@ -1666,15 +1773,14 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
             api_runs::score_sweep(&s).await;
         }
     });
-    // Phase 10: pull requests that failed to open are retried, and open ones on hosts that send
-    // no events are polled. Its own task, so a slow code host never holds up the scheduler.
+    // Poll publication requests explicitly created by an operator for factory files.
     let contrib = Arc::downgrade(&state);
     tokio::spawn(async move {
         let mut every = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             every.tick().await;
             let Some(s) = contrib.upgrade() else { break };
-            crate::contrib::sweep(&s).await;
+            crate::changes::sweep(&s).await;
         }
     });
     let app = app(state);
@@ -1728,6 +1834,59 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fresh_starter_is_created_under_the_managed_factory_root() {
+        schemas::init();
+        let temp = tempfile::tempdir().unwrap();
+        let root = factories::absolute(temp.path());
+        let db = root.join("forge.sqlite");
+        let dir = local_starter_directory(&db).unwrap();
+        assert_eq!(dir, root.join("factories/default"));
+        assert!(validate::check(&dir).report.valid);
+        let plan = dir.join("stages/plan.md");
+        std::fs::write(&plan, "A local edit.").unwrap();
+        assert_eq!(local_starter_directory(&db).unwrap(), dir);
+        assert_eq!(std::fs::read_to_string(plan).unwrap(), "A local edit.");
+    }
+
+    #[test]
+    fn switching_to_predefined_defaults_archives_config_and_preserves_factory_files() {
+        let mut db = Db::open(Path::new(":memory:")).unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let factory_file = source.path().join("factory.yaml");
+        let original = "schemaVersion: '0.1'\nname: Existing factory\nrepositories: []\n";
+        std::fs::write(&factory_file, original).unwrap();
+        bootstrap_default(&db, source.path()).unwrap();
+        db.conn_ref()
+            .execute("UPDATE factories SET enabled = 0, git = '{}' WHERE id = 'default'", [])
+            .unwrap();
+        db.put_executor_at(Some("default"), "claude-code", &["legacy-command".into()], "test", 0)
+            .unwrap();
+        db.put_runner_endpoint("default", "linux", "docker", &tokens::hash("fixture-token"), "TEST")
+            .unwrap();
+
+        retire_factory_configuration(&mut db).unwrap();
+        retire_factory_configuration(&mut db).unwrap();
+        let row = db.factory("default").unwrap().unwrap();
+        assert!(row.enabled);
+        assert!(row.git.is_none());
+        assert!(db.executors_in(Some("default")).unwrap().is_empty());
+        assert!(!db.has_runner_endpoint("default", "linux").unwrap());
+        assert_eq!(std::fs::read_to_string(factory_file).unwrap(), original);
+        let legacy_count: i64 = db
+            .conn_ref()
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM retired_factory_settings WHERE enabled = 0 AND git IS NOT NULL)
+                  + (SELECT COUNT(*) FROM retired_executors WHERE factory_id = 'default')
+                  + (SELECT COUNT(*) FROM retired_runner_bindings)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy_count, 3);
+        assert_eq!(db.factory("default").unwrap().unwrap().source, row.source);
+    }
 
     #[test]
     fn local_docker_runners_are_the_linux_runner_files() {

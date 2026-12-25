@@ -134,6 +134,7 @@ export default function Blueprint({ session }: { session: Session }) {
               YAML
             </ToggleButton>
           </ToggleButtonGroup>
+          <A href={at(session.factory, "/configuration/blueprint")}>Edit all blueprint fields</A>
           <Muted variant="body2">
             Saving from the stage form rewrites the blueprint block without its comments; the YAML view keeps them.
           </Muted>
@@ -295,7 +296,7 @@ function StageForm({
         <Grid size={{ xs: 12, md: 6 }}>
           <SelectField
             id={id("worker")}
-            label="Worker"
+            label="Stage worker"
             value={stage.worker ?? ""}
             onChange={(e) => onChange({ ...stage, worker: e.target.value || undefined })}
           >
@@ -320,9 +321,9 @@ function StageForm({
             ) : null}
           </Stack>
         </Grid>
-        {text("description", "Description")}
-        {text("inputs", "Inputs")}
-        {text("outputs", "Outputs")}
+        {text("description", "Stage description")}
+        {text("inputs", "Stage inputs")}
+        {text("outputs", "Stage outputs")}
       </Grid>
       {stage.stages ? <Hint sx={{ mt: 1 }}>This stage has nested stages; edit them in the YAML view.</Hint> : null}
       <Typography variant="h3" sx={{ mt: 2, mb: 1 }}>
@@ -346,7 +347,7 @@ function StageForm({
             <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
               <Field
                 id={id(`gate-${g}-outputs`)}
-                label="Expected answers"
+                label="Expected gate answers"
                 value={gate.outputs ?? ""}
                 onChange={(e) => onChange({ ...stage, gates: { ...gates, [g]: { ...gate, outputs: e.target.value } } })}
               />
@@ -366,6 +367,7 @@ function StageForm({
       ))}
       <AddName
         label="Add gate"
+        inputLabel="Gate name"
         taken={Object.keys(gates)}
         onAdd={(g) => onChange({ ...stage, gates: { ...gates, [g]: { prompt: "", outputs: "" } } })}
       />
@@ -379,7 +381,8 @@ function StageForm({
           {edges.map((e, i) => (
             <Stack key={i} direction="row" spacing={1} sx={{ alignItems: "center", mb: 1 }}>
               <SelectField
-                ariaLabel={`${name} edge ${i + 1} target`}
+                label="Next stage"
+                ariaLabel={`Next stage for transition ${i + 1} from ${name}`}
                 margin="none"
                 fullWidth={false}
                 sx={{ width: "12rem", flexShrink: 0 }}
@@ -396,8 +399,8 @@ function StageForm({
               </SelectField>
               <TextField
                 margin="none"
-                placeholder="when"
-                slotProps={{ htmlInput: { "aria-label": `${name} edge ${i + 1} condition` } }}
+                label="Transition condition"
+                slotProps={{ htmlInput: { "aria-label": `Condition for transition ${i + 1} from ${name}` } }}
                 value={e.when ?? ""}
                 onChange={(ev) => {
                   const next = [...edges];
@@ -419,7 +422,7 @@ function StageForm({
   );
 }
 
-function AddName({ label, taken, onAdd }: { label: string; taken: string[]; onAdd: (n: string) => void }) {
+function AddName({ label, inputLabel, taken, onAdd }: { label: string; inputLabel: string; taken: string[]; onAdd: (n: string) => void }) {
   const [n, setN] = useState("");
   const ok = /^[a-z0-9][a-z0-9-]*$/.test(n) && !taken.includes(n);
   return (
@@ -428,7 +431,8 @@ function AddName({ label, taken, onAdd }: { label: string; taken: string[]; onAd
         margin="none"
         fullWidth={false}
         sx={{ width: 220 }}
-        slotProps={{ htmlInput: { "aria-label": `${label} name` } }}
+        label={inputLabel}
+        slotProps={{ htmlInput: { spellCheck: false } }}
         value={n}
         onChange={(e) => setN(e.target.value)}
       />
@@ -453,7 +457,7 @@ function AddStage({ names, onAdd }: { names: string[]; onAdd: (n: string) => voi
       <Typography variant="h2" gutterBottom>
         New stage
       </Typography>
-      <AddName label="Add stage" taken={names} onAdd={onAdd} />
+      <AddName label="Add stage" inputLabel="Stage name" taken={names} onAdd={onAdd} />
     </Panel>
   );
 }

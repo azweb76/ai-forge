@@ -16,7 +16,7 @@ use std::process::ExitCode;
 #[command(
     name = "forge",
     version,
-    about = "Forge Factory: a control plane for Open Factory Spec v0.1"
+    about = "Forge Factory: a control plane for Open Factory Spec v0.2.0"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -66,7 +66,7 @@ enum Command {
         /// Revoke every admin token and print a new one.
         #[arg(long, alias = "rotate-operator-token")]
         rotate_admin_token: bool,
-        /// Revoke the `host` runner token of the factory `default` and print a new one.
+        /// Retired. Built-in runners manage their own credentials.
         #[arg(long)]
         rotate_host_runner_token: bool,
     },
@@ -243,8 +243,8 @@ enum FactoryCommand {
         api: Api,
         /// The new factory's id: lower-case letters, digits and `-`.
         id: String,
-        /// The factory's directory. A path that exists here is sent as an absolute path.
-        path: String,
+        /// Import an existing directory. Without a path, Forge creates factories/<id>.
+        path: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -322,7 +322,7 @@ enum RunCommand {
         /// What the run should do.
         intent: String,
         /// A repository to prepare. Repeatable. A deferred one the factory lists, as
-        /// owner/name; or any repository x-forge.repositoryPolicy allows, by URL
+        /// owner/name; a listed repository can also be named by URL
         /// (https://github.com/someone/tool) or as host/owner/name.
         #[arg(long = "repo")]
         repos: Vec<String>,
@@ -656,7 +656,7 @@ async fn start_local_runners(r: forge_core::server::LocalRunners) {
         return;
     }
     eprintln!(
-        "{PROGRAM}: running sessions on this machine with [{}]; set FORGE_LOCAL_RUNNERS=off to run your own runners instead",
+        "{PROGRAM}: running sessions on this machine with [{}]; set FORGE_LOCAL_RUNNERS=off to serve without a worker",
         r.allowed.join(", ")
     );
     let host = local_runner_args(&r, "host");
@@ -748,10 +748,13 @@ fn source_path(p: &str) -> String {
 async fn put_factory(
     api: &Api,
     id: &str,
-    source: String,
+    source: Option<String>,
     enabled: Option<bool>,
 ) -> anyhow::Result<types::FactoryRecord> {
-    let mut req = serde_json::json!({ "source": source });
+    let mut req = serde_json::json!({});
+    if let Some(source) = source {
+        req["source"] = serde_json::json!(source);
+    }
     if let Some(e) = enabled {
         req["enabled"] = e.into();
     }
@@ -796,7 +799,7 @@ async fn factory_command(cmd: FactoryCommand) -> anyhow::Result<ExitCode> {
             }
         }
         FactoryCommand::Add { api, id, path, json } => {
-            let f = put_factory(&api, &id, source_path(&path), None).await?;
+            let f = put_factory(&api, &id, path.map(|p| source_path(&p)), None).await?;
             show(&f, json);
         }
         FactoryCommand::Set {
@@ -818,12 +821,12 @@ async fn factory_command(cmd: FactoryCommand) -> anyhow::Result<ExitCode> {
             } else {
                 None
             };
-            let f = put_factory(&api, &id, source, enabled).await?;
+            let f = put_factory(&api, &id, Some(source), enabled).await?;
             show(&f, json);
         }
         FactoryCommand::Disable { api, id, json } => {
             let source = current_source(&api, &id).await?;
-            let f = put_factory(&api, &id, source, Some(false)).await?;
+            let f = put_factory(&api, &id, Some(source), Some(false)).await?;
             show(&f, json);
         }
         FactoryCommand::Remove { api, id, json } => {

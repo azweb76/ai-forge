@@ -31,7 +31,6 @@ flowchart LR
   m2 -. "shared token" .-> e3
 ```
 
-A token from `forge runner token linux` serves that one endpoint. One machine serves endpoints in several factories only with a shared token (`forge runner token --shared default/linux payments/linux`), and only for endpoints marked shared. Such a machine receives the secrets of every session it runs and runs every one of those factories' setup commands, so share only between factories that trust each other.
 
 ## A session, from claim to result
 
@@ -102,7 +101,7 @@ Only `outputs` is needed for most stages. `next` and `openGates` are for stages 
 
 ## Executors
 
-An executor is the command line a runner starts for one harness type. Each factory has its own, and the forge has defaults that every factory without its own uses.
+An executor is the command line a runner starts for one harness type. Factories choose a harness in their files and Forge supplies the command.
 
 ```json
 {"claude-code": ["claude", "-p", "--model", "{model}"]}
@@ -110,8 +109,8 @@ An executor is the command line a runner starts for one harness type. Each facto
 
 - The server fills in `{model}`, `{reasoningLevel}`, `{packet}`, `{result}` and `{workspace}` before it sends the argv, and the runner runs it without a shell.
 - A worker with `model` uses the `default` executor; a worker with `harness` uses the one for `harness.type`. A run whose workers need an executor that is not set cannot start (`executor-missing`).
-- Set them under the factory's **Executors** (or **Setup**) page, which shows where each comes from and who set it, or seed them with `FORGE_EXECUTORS` on `forge serve`. A row seeded by `FORGE_EXECUTORS` is replaced on the next start; an operator's edit stays.
-- With no executors at all, `forge serve` sets `claude-code` to `claude -p --model {model}`.
+- Set `FORGE_EXECUTORS` on `forge serve` when your deployment uses a different command.
+- With no executors at all, `forge serve` seeds the Claude Code command above. When a Unix host runner or Docker launches Claude Code directly in print mode, Forge adds a file-specific rule for the result path. Explicit deny and ask rules still apply. A custom wrapper must manage its own tool permissions.
 - A runner starts only programs on its own allowlist, `FORGE_RUNNER_ALLOWED_EXECUTABLES`, so a changed executor cannot make a machine run something new without its owner's say.
 
 ## Host and docker runners
@@ -125,7 +124,7 @@ An executor is the command line a runner starts for one harness type. Each facto
 | Network policy | Not enforced | Enforced by an egress proxy and a firewall |
 | Credentials | The machine's own git and agent logins work | Only what the session is given |
 
-On a loopback address, `forge serve` runs a host runner for every factory and, when Docker is running, a docker runner for every Linux runner file, in its own process. `FORGE_LOCAL_RUNNERS=off` turns that off so you can run your own `forge agent`s.
+On a loopback address, `forge serve` runs a host runner for every factory and, when Docker is running, a docker runner for every Linux runner file, in its own process. `FORGE_LOCAL_RUNNERS=off` runs Forge without a worker.
 
 Useful `forge agent` options: `--name` (repeatable) for the runner names it serves, `--machine` for its name in the console, `--once` to take one session and stop, `--keep-workspaces` to look at a finished workspace, `--workdir` for where workspaces go, `--pull always` to pull the image before every session.
 
@@ -183,7 +182,7 @@ sequenceDiagram
 2. Pin `sub` in the trust policy to the worker that may assume the role: `factory:<factory>:worker:<worker>`.
 3. Set `cloudProviders.gcp` (project number, pool and provider ids, optional service account) or `cloudProviders.aws.roleArn` in `factory.yaml`.
 
-The factory's **Settings → Identity** shows the issuer, each worker's `sub`, and trust policy snippets to copy. A session sealed by `x-forge.untrustedIntake` gets no cloud identity.
+- The first webhook stage is sealed. It receives no cloud identity and the runner’s network policy limits egress.
 
 ## Kubernetes
 

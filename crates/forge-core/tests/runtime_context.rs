@@ -19,21 +19,14 @@ async fn post_as(app: &Router, token: &str, uri: &str, body: Value) -> (u16, Val
 }
 
 #[tokio::test]
-async fn claims_carry_the_effective_catalog_and_use_only_a_single_checkout() {
+async fn claims_preserve_worker_skill_scope_and_use_the_workspace_root() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/spec-driven");
     copy_tree(&example, root);
     let factory = root.join("factory.yaml");
     let text = fs::read_to_string(&factory).unwrap().replace("  runner: linux\n", "");
-    fs::write(
-        &factory,
-        text.replace(
-            "x-forge:\n",
-            "x-forge:\n  context:\n    skillCatalog: true\n    repositoryRoot: true\n    directory: packages/app\n",
-        ),
-    )
-    .unwrap();
+    fs::write(&factory, text).unwrap();
     let skill = root.join("workers/foreman/skills/conventional-commits");
     fs::create_dir_all(skill.join("references")).unwrap();
     fs::write(
@@ -82,27 +75,13 @@ async fn claims_carry_the_effective_catalog_and_use_only_a_single_checkout() {
     assert_matches_schema("ClaimResponse", &claim);
     let session = &claim["session"];
     let instructions = &session["packet"]["instructions"];
-    assert_eq!(instructions["workingDirectory"], "repos/acme/widgets/packages/app");
-    assert_eq!(instructions["skillCatalog"], true);
-    assert_eq!(instructions["skills"].as_array().unwrap().len(), 1);
-    let skill = &instructions["skills"][0];
+    assert!(instructions.get("workingDirectory").is_none());
+    assert!(instructions.get("skillCatalog").is_none());
+    let skills = instructions["skills"].as_array().unwrap();
+    let skill = skills.iter().find(|skill| skill["name"] == "conventional-commits").unwrap();
     assert_eq!(skill["scope"], "worker");
-    assert_eq!(skill["references"]["references/format.md"], "Frozen format reference");
-    assert_eq!(
-        session["argv"],
-        json!([
-            "claude",
-            "../../../../../.forge/packet.json",
-            "../../../../../.forge/result.json",
-            "../../../../.."
-        ])
-    );
-    let prompt = session["prompt"].as_str().unwrap();
-    assert!(prompt.contains("Foreman commit guidance"));
-    assert!(prompt.contains("../../../../../.forge/skills/0/SKILL.md"));
-    assert!(prompt.contains("../../../../../.forge/result.json"));
-    assert!(!prompt.contains("Private to the foreman."));
-    assert!(!prompt.contains("Frozen format reference"));
+    assert_eq!(session["argv"], json!(["claude", ".forge/packet.json", ".forge/result.json", "."]));
+    assert!(session["prompt"].as_str().unwrap().contains("Private to the foreman."));
 
     let (status, run) = post_as(
         &app,

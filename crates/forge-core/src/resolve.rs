@@ -14,36 +14,23 @@ use serde_json::{Map, Value};
 /// The executor row for the `model` shorthand.
 pub const DEFAULT_EXECUTOR: &str = "default";
 
-/// The model API hosts Forge knows for a harness type, used when `x-forge.modelHosts` in
-/// `factory.yaml` names none for it.
+/// Model endpoints that are part of the runtime's platform egress.
 const KNOWN_MODEL_HOSTS: &[(&str, &[&str])] = &[
     ("claude-code", &["api.anthropic.com"]),
     ("codex", &["api.openai.com"]),
     ("gemini", &["generativelanguage.googleapis.com"]),
 ];
 
-/// The hosts a session on `executor` must reach to call its model: `x-forge.modelHosts.<executor>`
-/// in `factory.yaml`, else the hosts Forge knows for that harness type. They are platform egress:
-/// a `networkPolicy` that allows no other host, `{}` included, still allows these, and only
-/// `deniedHosts` can refuse them.
-pub fn model_hosts(factory: &Value, executor: &str) -> Vec<String> {
-    if let Some(list) = factory
-        .pointer("/x-forge/modelHosts")
-        .and_then(|m| m.get(executor))
-        .and_then(Value::as_array)
-    {
-        return list
-            .iter()
-            .filter_map(Value::as_str)
-            .map(|h| h.trim().to_ascii_lowercase())
-            .filter(|h| !h.is_empty())
-            .collect();
-    }
+pub fn model_hosts(executor: &str) -> Vec<String> {
     KNOWN_MODEL_HOSTS
         .iter()
         .find(|(k, _)| *k == executor)
         .map(|(_, hosts)| hosts.iter().map(|h| h.to_string()).collect())
         .unwrap_or_default()
+}
+
+pub(crate) fn worker_defaults_key(factory: &Value) -> &'static str {
+    if factory.get("workerDefaults").is_some() { "workerDefaults" } else { "agentDefaults" }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,7 +127,7 @@ fn apply_harness(base: &mut Partial, h: &Map<String, Value>) {
 pub fn resolve(factory: &Value, worker: &str, front: &Value) -> Result<Resolved, String> {
     let empty = Map::new();
     let defaults = factory
-        .get("workerDefaults")
+        .get(worker_defaults_key(factory))
         .and_then(Value::as_object)
         .unwrap_or(&empty);
     let front = front.as_object().unwrap_or(&empty);

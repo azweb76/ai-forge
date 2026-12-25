@@ -113,7 +113,7 @@ pub async fn execute(ctx: &Ctx, s: &types::ClaimedSession, ws: &Path, lease: &Le
         }
     };
     let mut cmd = tokio::process::Command::new(&s.argv[0]);
-    cmd.args(&s.argv[1..])
+    cmd.args(crate::claude::executor_args(&s.packet.executor, &s.argv, ws))
         .current_dir(&cwd)
         .env_remove("FORGE_RUNNER_TOKEN")
         .env_remove("FORGE_TOKEN")

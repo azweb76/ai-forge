@@ -346,7 +346,10 @@ function groups(phases: number[]): [string, [string, string][]][] {
     [
       "Definition",
       [
+        ["/configuration", "Configuration"],
+        ["/configuration/repositories", "Repositories"],
         ["/blueprint", "Blueprint"],
+        ["/prompts", "Stage prompts"],
         ["/workers", "Workers"],
         ["/skills", "Skills"],
         ["/automations", "Automations"],
@@ -356,8 +359,8 @@ function groups(phases: number[]): [string, [string, string][]][] {
         ["/files", "Files"],
       ],
     ],
-    ["Placement", [["/runners", "Runners"], ["/executors", "Executors"]]],
-    ["Settings", settingsTabs(phases).map(([k, label]) => [`/settings/${k}`, label] as [string, string])],
+    ["Placement", [["/runners", "Runners"]]],
+    ["Settings", settingsTabs().map(([k, label]) => [`/settings/${k}`, label] as [string, string])],
   ];
 }
 
@@ -385,6 +388,16 @@ export function FactoryOverview({ session }: { session: Session }) {
       <PageTitle after={detail ? <HealthChip health={detail.enabled ? detail.health : "disabled"} reasons={detail.reasons} /> : null}>
         {record?.displayName ?? session.factory}
       </PageTitle>
+      <Panel label="Factory files">
+        <Typography variant="body2" color="text.secondary">Directory on the Forge server</Typography>
+        <Typography component="code" sx={{ display: "block", overflowWrap: "anywhere", mb: 1 }}>
+          {record?.source ?? "Directory unavailable"}
+        </Typography>
+        <Stack direction="row" spacing={2} useFlexGap sx={{ flexWrap: "wrap" }}>
+          <A href={atForge(session.forge, session.factory, "/configuration")}>Configure factory</A>
+          <A href={atForge(session.forge, session.factory, "/configuration/repositories")}>Edit repositories</A>
+        </Stack>
+      </Panel>
       {error ? <Notice tone="bad">{error}</Notice> : null}
       {detail && !detail.definition.valid && detail.definition.firstError?.message.includes("no factory.yaml") ? (
         <Notice tone="warn">

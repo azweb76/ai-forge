@@ -178,7 +178,7 @@ pub async fn check_git(state: &Arc<AppState>, dir: &Path, g: &FactoryGit) -> Res
     }
     let host = {
         let db = state.db();
-        hosts::find(db.conn_ref(), None, &id.host).ok().flatten()
+        hosts::find(db.conn_ref(), &id.host).ok().flatten()
     };
     let Some(host) = host else {
         return Err(bad(format!(
@@ -283,7 +283,7 @@ fn load(state: &Arc<AppState>, factory: &str) -> Result<Ctx, Response> {
         ))
     })?;
     let repo = git.repository.id().map_err(conflict)?;
-    let host = hosts::find(c, None, &repo.host)
+    let host = hosts::find(c, &repo.host)
         .ok()
         .flatten()
         .ok_or_else(|| conflict(format!("{} is not a known code host", repo.host)))?;

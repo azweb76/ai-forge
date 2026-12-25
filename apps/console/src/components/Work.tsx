@@ -106,7 +106,8 @@ function StartWork({ target, repo, view }: { target: Target; repo: Found; view: 
       <form onSubmit={submit}>
         <Field
           id="work-intent"
-          label="Intent"
+          name="intent"
+          label="Run request"
           rows={4}
           value={intent}
           onChange={(e) => setIntent(e.target.value)}

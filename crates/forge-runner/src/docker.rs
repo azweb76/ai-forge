@@ -607,7 +607,11 @@ impl Docker {
         for (k, v) in &env {
             cmd.arg("--env").arg(format!("{k}={v}"));
         }
-        cmd.arg(name).args(&s.argv);
+        cmd.arg(name).arg(&s.argv[0]).args(crate::claude::executor_args(
+            &s.packet.executor,
+            &s.argv,
+            Path::new(WORKSPACE),
+        ));
         match run_logged(cmd, Some(s.prompt.clone().into_bytes()), log, lease.lost.clone()).await {
             Ok(st) => exited(st, "the agent"),
             Err(e) => Outcome::failed(127, format!("could not run docker exec: {e}")),

@@ -44,7 +44,7 @@ pub(crate) async fn db<T: Send + 'static>(
 }
 
 fn host_of(conn: &Connection, name: &str) -> Option<Host> {
-    hosts::find(conn, None, name).ok().flatten()
+    hosts::find(conn, name).ok().flatten()
 }
 
 // ---- in the engine's transaction ----------------------------------------------------------
@@ -197,6 +197,7 @@ pub async fn session_credentials(
     run: &str,
     factory: &str,
     packet: &Value,
+    local_runner: bool,
 ) -> Result<SessionGit, String> {
     let mut out = SessionGit::default();
     if packet["grounding"] == true {
@@ -235,6 +236,26 @@ pub async fn session_credentials(
             let db = state.db();
             host_of(db.conn_ref(), &host_name)
         };
+        // Local login is for checkout only. Keep the existing refusal below for
+        // contributions, even when a read credential is available.
+        if local_runner
+            && let Some(h) = &host
+            && !h.can_write()
+            && h.host == "github.com"
+            && h.kind() == "github"
+        {
+            let url = format!("https://github.com/{}/{}.git", target.owner, target.name);
+            if h.clone_url(&target.owner, &target.name) == url
+                && r.get("cloneUrl").is_none_or(|u| u == &url)
+                && let Some(token) = state.local_github_token()
+            {
+                out.credentials.push(json!({
+                    "host": host_name, "owner": target.owner, "name": target.name,
+                    "path": s("path"), "cloneUrl": url,
+                    "read": { "username": h.git_username(None), "token": token, "method": "localLogin" }
+                }));
+            }
+        }
         let Some(host) = host.filter(Host::can_write) else {
             if mode != "none" {
                 // This repository is cloned read-only; the session fails only when it can push

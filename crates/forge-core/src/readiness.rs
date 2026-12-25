@@ -132,12 +132,7 @@ fn assess_factory(input: &Input<'_>, guidance: &mut Check, skills: &mut Check, r
     } else {
         guidance.unknown("The selected worker was unavailable in the factory snapshot.");
     }
-    let catalog = input
-        .snapshot
-        .factory
-        .pointer("/x-forge/context/skillCatalog")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let catalog = false;
     let effective = input.snapshot.skills_for(input.worker);
     let selected = effective
         .iter()

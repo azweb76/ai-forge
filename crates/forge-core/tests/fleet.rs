@@ -281,9 +281,9 @@ async fn an_unset_secret_makes_the_factory_broken_and_shows_on_secrets() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|x| x["name"] == "GITHUB_WEBHOOK_SECRET")
+        .find(|x| x["name"] == "SENTRY_WEBHOOK_SECRET")
         .unwrap();
-    assert_eq!(webhook["places"][0]["kind"], "provider");
+    assert_eq!(webhook["places"][0]["kind"], "webhook");
     let fleet = f.fleet().await;
     let row = Forge::row(&fleet, "default");
     assert_eq!(row["health"], "broken");
@@ -564,7 +564,7 @@ async fn executors_show_the_default_and_move_to_the_factory_row_and_back() {
 }
 
 #[tokio::test]
-async fn intake_shows_the_provider_url_and_a_cron_next_fire() {
+async fn intake_shows_the_webhook_url_and_a_cron_next_fire() {
     let f = Forge::new().await;
     let dir = f.default.join("automations/nightly");
     std::fs::create_dir_all(&dir).unwrap();
@@ -575,18 +575,7 @@ async fn intake_shows_the_provider_url_and_a_cron_next_fire() {
     .unwrap();
     let i = f.get("/factories/default/intake").await;
     assert_matches_schema("FactoryIntake", &i);
-    let gh = i["providers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["provider"] == "github")
-        .unwrap();
-    assert_eq!(
-        gh["url"],
-        "http://127.0.0.1:8740/factories/default/providers/github/events"
-    );
-    assert_eq!(gh["secretName"], "GITHUB_WEBHOOK_SECRET");
-    assert_eq!(gh["secretSet"], true);
+    assert_eq!(i["providers"], json!([]));
     let sentry = &i["webhooks"][0];
     assert_eq!(sentry["url"], "http://127.0.0.1:8740/factories/default/webhooks/sentry");
     let nightly = i["automations"]

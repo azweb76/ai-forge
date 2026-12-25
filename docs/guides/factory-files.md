@@ -1,21 +1,27 @@
 ---
 title: Write a factory
-summary: Every file of a factory and what each setting does: factory.yaml, workers, the blueprint, stages, gates, skills, runners, and the x-forge settings Forge adds.
+summary: Every file of a factory and what each setting does: factory.yaml, workers, the blueprint, stages, gates, skills, runners, and how they fit together.
 order: 20
 group: Set up a factory
 ---
 
 # Write a factory
 
-A factory is a directory of [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec) v0.1 files. Forge reads the whole tree, checks every file against the spec's JSON Schemas and every rule between files, and refuses to start a run from a tree with errors. `examples/spec-driven` in the repository is a complete factory to copy from.
+A factory is a directory of [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec) v0.2.0 files. Forge reads the whole tree, checks every file against the spec's JSON Schemas and every rule between files, and refuses to start a run from a tree with errors. `examples/spec-driven` in the repository is a complete factory to copy from.
 
-Edit the files in your editor, or in the console under the factory: **Blueprint**, **Workers**, **Skills**, **Automations**, **Webhooks**, **Scorers** and **Benchmarks** each have a page, and **Files** lists them all. The console checks the whole tree before it saves, so a save that would break the factory is refused with the errors on the fields they belong to.
+Open a factory to see its directory on the Forge server. **Configure factory** opens `factory.yaml`, and **Edit repositories** goes directly to the repository fields. **Blueprint → Edit all blueprint fields** includes nested scopes, named stages and gates, and transitions. Use **Stage prompts** for prompt files referenced by the blueprint, and **Skills** for both factory and worker skills.
+
+Workers, automations, webhooks, scorers, runner files, benchmark suites, and benchmark tasks have forms for their spec fields. **Files** lists the resources together. Adding or removing a benchmark task requires changing its file and the suite’s task list together on disk. The forms can edit lists, named entries, and extension values, and distinguish a setting you omit from an explicit empty list, empty map, or null where the spec allows it.
+
+Use the help icons next to fields for descriptions, their exact YAML field paths, and links to related guide sections. Fields that refer to other definitions offer choices from the factory, such as workers, runners, and stages. For a code host, choose a built-in value or type a custom hostname. On **Edit repositories**, **Choose repository** fills a draft entry from the repository picker. Select **Save** to add the entry to the factory.
+
+The console saves to the factory directory shown on the overview. Forge validates the change against the whole tree and checks whether the file changed on disk since you opened it. If deleting a resource or saving an edit would break an existing reference, Forge keeps the file and reports the dependent fields.
 
 ## The tree
 
 ```mermaid
 flowchart TD
-  root["factory.yaml<br/>name, repositories, secrets,<br/>workerDefaults, blueprint, x-forge"]
+  root["factory.yaml<br/>name, repositories, secrets,<br/>workerDefaults, blueprint"]
   root --> workers["workers/&lt;worker&gt;/worker.md"]
   workers --> wskills["workers/&lt;worker&gt;/skills/&lt;skill&gt;/SKILL.md"]
   root --> stages["stages/&lt;stage&gt;.md<br/>(prompts the blueprint names)"]
@@ -31,7 +37,7 @@ A resource's name is its path: the worker in `workers/implementer/worker.md` is 
 
 Rules every file keeps:
 
-- `schemaVersion` is `"0.1"`. Unknown keys are errors. Keys that start with `x-` are extensions, and Forge's own settings live under `x-forge`, so the factory stays valid for other runtimes.
+- `schemaVersion` is `"0.2.0"`. Use the upstream schema fields. AI Forge rejects its retired private extension keys.
 - YAML duplicate keys are errors. Mapping order is kept, because the spec orders stages and gates by key order.
 - Symbolic links are not followed.
 - Secret values never go in any file. Files name secrets; the values are environment variables of `forge serve`.
@@ -41,7 +47,7 @@ To check a tree: `forge validate` (exit 1 on errors, `--json` for the full repor
 ## factory.yaml
 
 ```yaml
-schemaVersion: "0.1"
+schemaVersion: "0.2.0"
 name: Spec-driven feature factory
 description: Turns a feature request into a pull request.
 codeForges: [github]
@@ -107,8 +113,6 @@ mcpServers:
     url: https://mcp.example.com/docs
     headers:
       Authorization: "Bearer ${secret:DOCS_MCP_TOKEN}"
-x-forge:
-  contribute: true
 ---
 You implement the plan in the repository under `repos/`. Keep commits small and run the tests.
 ```
@@ -217,7 +221,7 @@ sequenceDiagram
 
 ### Pull requests from the blueprint
 
-`x-forge.openPullRequest` on a stage has Forge open the pull request when that stage ends, from the branch a worker with `x-forge.contribute: true` pushed. See [Let Forge push and open the pull request](push-and-pull-requests.md#let-forge-push-and-open-the-pull-request).
+Forge records the stage outputs and diffs. Publish changes through your usual review workflow.
 
 ## Runners
 
@@ -252,23 +256,6 @@ These have guides of their own:
 - `automations/<name>/automation.md` and `webhooks/<name>.yaml`: [Start runs automatically](automations.md).
 - `scorers/<name>/scorer.md` and `benchmarks/<suite>/`: [Scores and benchmarks](scores-and-benchmarks.md).
 
-## Forge settings (x-forge)
+## Open Factory Spec 0.2.0 support
 
-| Where | Setting | What it does |
-| --- | --- | --- |
-| `factory.yaml` | `x-forge.context` | [Checkout launch and on-demand skill settings](agent-readiness.md#configure-the-runner). |
-| `suite.yaml` | `x-forge.grounding` | [Restrict a benchmark to Docker without Forge publishing](scores-and-benchmarks.md#grounding-trials). |
-| `factory.yaml` | `x-forge.budget` | `maxStageVisits` (25), `maxAttemptsPerVisit` (3), `maxWallClockMinutes` (240) per run. |
-| `factory.yaml` | `x-forge.status` | Fleet health thresholds: `gateMinutes` (60), `readyMinutes` (10), `failureHours` (24). |
-| `factory.yaml` | `x-forge.providers.<provider>.secretName` | The secret that verifies GitHub, GitLab, Slack, Linear or Jira events. |
-| `factory.yaml` | `x-forge.repositoryPolicy` | Repositories a run may name by URL: `allow`, `deny`, `write`, `maxOpenContributions`. |
-| `factory.yaml` | `x-forge.branchPrefix` | The prefix of the run's branch, `forge/` by default. |
-| `factory.yaml` | `x-forge.forgeHosts` | Host name to code host kind, such as `git.example.com: github`, for benchmarks. |
-| `factory.yaml` | `x-forge.modelHosts.<harness>` | The model API hosts a harness needs, which every network policy lets through. |
-| `worker.md` | `x-forge.contribute` | `true`: the runner checks out and pushes the run's branch with a minted token. `agent`: the agent gets the token and pushes. |
-| blueprint stage | `x-forge.openPullRequest` | Forge opens or updates the pull request when the stage ends: `title`, `draft`, `labels`, `reviewers`. |
-| `automation.md` | `x-forge.untrustedIntake` | Seal the first stage: no network but the model API, read-only repository access, no cloud identity. |
-| `automation.md` | `x-forge.runSecrets` | The only secrets the run's sessions may get. |
-| `automation.md` | `x-forge.repository: delivery` | Work in the repository the event names. |
-| `automation.md` | `x-forge.repositoryLabels` | `prefix` and `map` for picking a repository from Jira or Linear labels. |
-| benchmark configuration | `x-forge.factoryRef` | Run the trial against the factory as it is at a git ref. |
+Forge validates factory files against the pinned upstream schemas. It currently rejects shared-component imports and nonempty hook declarations before a run starts. A plain local factory uses the standard repository, worker, blueprint, runner, webhook, and benchmark fields.

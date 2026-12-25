@@ -19,6 +19,79 @@ fn example() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/spec-driven")
 }
 
+#[tokio::test]
+async fn automatic_factory_mode_rejects_retired_settings_and_writes_starter_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_with(
+        dir.path(),
+        Options {
+            predefined_factory_defaults: true,
+            ..Options::default()
+        },
+    );
+    let app = server::app(state);
+    for (method, path) in [
+        ("PUT", "/factories/default/executors/claude-code"),
+        ("PUT", "/factories/default/runner-endpoints/linux"),
+        ("POST", "/factories/default/changes"),
+    ] {
+        let (response, _) = send_json(&app, authed(method, path).body(Body::empty()).unwrap()).await;
+        assert_eq!(response.status(), 410, "{path}");
+    }
+    let (response, _) = send_json(
+        &app,
+        request("POST", "/runners/register")
+            .header("authorization", format!("Bearer {RUNNER_TOKEN}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), 401);
+    let (response, _) = send_json(
+        &app,
+        authed("PUT", "/factories/default")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "source": dir.path(), "enabled": false }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), 410);
+    for (resource, file, source) in [
+        (
+            "workers%2Fplanner",
+            "workers/planner/worker.md",
+            include_str!("../../../templates/local/workers/planner/worker.md"),
+        ),
+        (
+            "prompts%2Fstages%2Fplan.md",
+            "stages/plan.md",
+            include_str!("../../../templates/local/stages/plan.md"),
+        ),
+        (
+            "factory",
+            "factory.yaml",
+            include_str!("../../../templates/local/factory.yaml"),
+        ),
+    ] {
+        let path = format!("/factories/default/tree/{resource}");
+        for (source, expected) in [(source, 201), ("replacement", 412)] {
+            let (response, body) = send_json(
+                &app,
+                authed("PUT", &path)
+                    .header("content-type", "application/json")
+                    .header("if-none-match", "*")
+                    .body(Body::from(json!({ "content": source }).to_string()))
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(response.status(), expected, "{body}");
+        }
+        assert_eq!(std::fs::read_to_string(dir.path().join(file)).unwrap(), source);
+    }
+}
+
 struct Forge {
     dir: tempfile::TempDir,
     state: Arc<AppState>,
@@ -161,6 +234,105 @@ async fn an_invalid_blueprint_gets_diagnostics_and_leaves_the_file() {
     );
     assert_eq!(body["valid"], false);
     assert_eq!(f.read("factory.yaml"), before);
+}
+
+#[tokio::test]
+async fn deleting_a_referenced_runner_reports_its_dependents_and_keeps_the_file() {
+    let f = Forge::new();
+    let view = f.factory().await;
+    let runner = view["runners"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "linux")
+        .unwrap();
+    let source = f.read("runners/linux.yaml");
+    let (response, problem) = send_json(
+        &f.app,
+        authed("DELETE", "/factories/default/tree/runners%2Flinux")
+            .header("if-match", runner["etag"].as_str().unwrap())
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), 422, "{problem}");
+    assert!(problem["diagnostics"].as_array().unwrap().iter().any(|diagnostic|
+        diagnostic["file"] == "factory.yaml" && diagnostic["pointer"] == "/workerDefaults/runner"
+    ), "{problem}");
+    assert_eq!(f.read("runners/linux.yaml"), source);
+}
+
+#[tokio::test]
+async fn removing_a_secret_still_used_by_workers_keeps_the_factory_file() {
+    let f = Forge::new();
+    let view = f.factory().await;
+    let source = f.read("factory.yaml");
+    let without_secret = source.replace(
+        "secrets: [ANTHROPIC_API_KEY, GITHUB_TOKEN]",
+        "secrets: [ANTHROPIC_API_KEY]",
+    );
+    assert_ne!(without_secret, source);
+    let (status, problem, _) = f
+        .put(
+            "factory",
+            &without_secret,
+            &[("if-match", view["factory"]["etag"].as_str().unwrap())],
+        )
+        .await;
+    assert_eq!(status, 422, "{problem}");
+    assert!(
+        problem["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|diagnostic| diagnostic["severity"] == "error"
+                && diagnostic["rule"] == "secret-not-allowlisted"
+                && diagnostic["file"] == "workers/foreman/worker.md"),
+        "{problem}"
+    );
+    assert_eq!(f.read("factory.yaml"), source);
+}
+
+#[tokio::test]
+async fn repository_picker_search_reads_the_saved_factory_list() {
+    let f = Forge::new();
+    for (query, expected) in [
+        ("", vec!["widgets", "widgets-docs"]),
+        ("?q=docs", vec!["widgets-docs"]),
+        ("?q=https%3A%2F%2Fgithub.com%2Facme%2Fwidgets", vec!["widgets"]),
+        ("?q=https%3A%2F%2Fgithub.com%2Facme%2Funlisted", vec![]),
+    ] {
+        let request = authed("GET", &format!("/factories/default/repository-search{query}"))
+            .body(Body::empty())
+            .unwrap();
+        let (response, body) = send_json(&f.app, request).await;
+        assert_eq!(response.status(), 200, "{body}");
+        assert_eq!(body["credential"], "none");
+        let names: Vec<_> = body["repositories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|repo| {
+                assert_eq!(repo["allowed"], true);
+                repo["name"].as_str().unwrap()
+            })
+            .collect();
+        assert_eq!(names, expected);
+    }
+}
+
+#[tokio::test]
+async fn retired_repository_policy_cannot_be_saved() {
+    let f = Forge::new();
+    let view = f.factory().await;
+    let source = f.read("factory.yaml");
+    let attempted = format!("{source}\nx-forge: {{repositoryPolicy: {{allow: ['github.com/acme/*']}}}}\n");
+    let (status, problem, _) = f.put(
+        "factory", &attempted, &[("if-match", view["factory"]["etag"].as_str().unwrap())],
+    ).await;
+    assert_eq!(status, 422, "{problem}");
+    assert!(problem["diagnostics"].as_array().unwrap().iter().any(|d| d["pointer"] == "/x-forge"));
+    assert_eq!(f.read("factory.yaml"), source);
 }
 
 #[tokio::test]
@@ -537,7 +709,7 @@ async fn the_setup_wizard_builds_a_tree_from_nothing() {
         ),
         (
             "factory",
-            "schemaVersion: \"0.1\"\nname: My factory\ncodeForges: [github]\nrepositories:\n  - owner: acme\n    name: widgets\nworkerDefaults:\n  runner: linux\n  harness:\n    type: claude-code\n    model: sonnet\nblueprint:\n  worker: foreman\n  start:\n    to: work\n  stages:\n    work:\n      worker: foreman\n      prompt:\n        file: stages/work.md\n      to: end\n",
+            "schemaVersion: \"0.2.0\"\nname: My factory\ncodeForges: [github]\nrepositories:\n  - owner: acme\n    name: widgets\nworkerDefaults:\n  runner: linux\n  harness:\n    type: claude-code\n    model: sonnet\nblueprint:\n  worker: foreman\n  start:\n    to: work\n  stages:\n    work:\n      worker: foreman\n      prompt:\n        file: stages/work.md\n      to: end\n",
         ),
     ];
     for (resource, content) in steps {

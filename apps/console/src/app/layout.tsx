@@ -10,16 +10,19 @@ export const metadata: Metadata = {
   title: "Forge console",
   description: "Runs, gates, runners and the factory tree of one Forge server.",
   referrer: "no-referrer",
+  other: { "color-scheme": "light dark" },
 };
 
 // InitColorSchemeScript is an inline script; `forge serve` allows it by hash like Next's own.
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <body>
+      <head>
         <InitColorSchemeScript attribute="class" />
+      </head>
+      <body>
         <AppRouterCacheProvider>
-          <ThemeProvider theme={theme}>
+          <ThemeProvider theme={theme} disableTransitionOnChange>
             <CssBaseline enableColorScheme />
             {children}
           </ThemeProvider>

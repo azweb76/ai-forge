@@ -1,6 +1,6 @@
 # Forge Factory
 
-Forge Factory (this repository is `ai-forge`) is a control plane for [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec) v0.1. It loads a factory tree, walks its blueprint, and places each stage on a runner. The CLI, the console, and runners are clients of one HTTP API.
+Forge Factory (this repository is `ai-forge`) is a control plane for [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec) v0.2.0. It loads a factory tree, walks its blueprint, and places each stage on a runner. The CLI, the console, and runners are clients of one HTTP API.
 
 This repository holds the design, split by phase. The shared decisions are in [design/overview.md](design/overview.md).
 
@@ -20,7 +20,7 @@ This repository holds the design, split by phase. The shared decisions are in [d
 | 11. Fleet console | [design/phases/11-fleet-console.md](design/phases/11-fleet-console.md) | One page for every factory's health, structured editors, factory settings, access, and several forges in one console |
 | 12. Agent Readiness | [Phased plan](design/phases/12-agent-readiness.md) | [Check a GitHub repository for a worker](docs/guides/agent-readiness.md), reduce startup context and compare rechecks |
 
-The design follows Open Factory Spec v0.1 at commit `a2e08ab` of `warpdotdev/open-factory-spec`. Where that spec is silent or ambiguous, [design/spec-gaps.md](design/spec-gaps.md) records Forge's interpretation. The HTTP contract is OpenAPI 3.2.1.
+The schemas follow Open Factory Spec v0.2.0 at commit `131a6e0` of `warpdotdev/open-factory-spec`. Where that spec is silent or ambiguous, [design/spec-gaps.md](design/spec-gaps.md) records Forge's interpretation. The HTTP contract is OpenAPI 3.2.1.
 
 ## Layout
 
@@ -36,9 +36,19 @@ Phase 1 accepts the whole factory tree and enforces every cross-file invariant. 
 
 ## Running it
 
-Phases 1 to 8, 4b and 10 to 12 are built. Phase 9 remains a design. `forge serve` hosts one or more factory trees, validates and inspects them, opens runs, walks their blueprints, and stores every result. `forge agent` is a runner: it claims each session for its runner names, runs the executor on this machine (`--provider host`) or in a fresh container (`--provider docker`), and submits the result. `forge-runner` is the same runner as a binary of its own. Automations start runs on their own: `forge serve` fires cron schedules, and each factory takes signed deliveries at `/factories/{factory}/webhooks/{name}` and GitHub, Slack, Linear and Jira events at `/factories/{factory}/providers/{provider}/events`. Scorers grade each stored visit and each finished run: `forge serve` queues a judge session for every scorer it samples and stores the label it returns. Benchmark trials replay a suite's task from its pinned commits in one configuration, and Forge's correctness judge grades each finished trial `pass` or `fail`. The console at `/console/` opens on a fleet view of every factory's health and what needs a person, lists runs, gates, deliveries and runners across factories, edits each factory's files through forms built from the spec's schemas, manages its settings, tokens and executors, keeps an audit log, and can watch other forges linked to it (`FORGE_CONSOLE_ORIGINS` on each linked forge). Runs can target any repository the factory's `x-forge.repositoryPolicy` allows, by URL; with `x-forge.contribute` on a worker, Forge mints a short-lived token per session and repository from a registered code host (`forge code-host put`), the runner pushes the run's branch, and the server opens the pull request, through a fork when it cannot write the target, and follows it until it is merged or closed. An operation that a later phase adds answers 501 until that phase lands.
+Forge serves factory directories, validates Open Factory Spec 0.2.0 files, runs blueprints, and stores the results. The console at `/console/` shows factory health, runs, gates, deliveries, and runners, and edits factory files in place. Runs can check out only repositories listed in the factory. Scheduled and signed webhook automations can start runs. Scorers and benchmarks can evaluate stored results and replay tasks from pinned commits. The phase index above describes the original designs, including features that have since been retired.
 
 You need Rust 1.88 or newer, Node 22 and pnpm 12, and Docker for the docker provider. `make` builds the console and the `forge` and `forge-runner` binaries, with the console embedded in `forge`, and `make check` runs everything CI runs except the browser test, which is `make e2e`.
+
+### Local quick start
+
+Install Claude Code, make sure `claude` is on your `PATH`, and sign in to Claude Code on this machine. From the checkout, run `make run` and open [the local console](http://127.0.0.1:8740/console/). Sign in with the admin token printed on first start. In **Local starter**, start a run with an intent such as “Plan a small command-line tool that counts words in a text file.” Open the completed `plan` stage to read the checklist.
+
+On a fresh database, `make run` copies the [Local starter template](templates/local) to `factories/default` beside the database and uses the built-in `claude-code` executor. It runs one stage on the built-in `host` runner and uses the local Claude Code login. It needs no runner token, Docker, repository checkout, or GitHub setup. The host runner grants Claude Code print mode permission to write the result file. You can supply another executor with `FORGE_EXECUTORS`. Host sessions run with the permissions of the Forge account, so use factory files and run inputs you trust.
+
+`make run` uses the factories already registered in an existing database. An explicit `FORGE_FACTORY` selects the directory for the `default` factory. To add another factory, choose an unused ID under **Factories** and open **Setup** to save the starter files in its new directory.
+
+### Run your own factory
 
 ```sh
 make
@@ -47,12 +57,14 @@ FORGE_FACTORY=path/to/factory ./target/release/forge serve
 
 On your own machine that one command is enough. With no other settings, `forge serve` also:
 
-- serves the working directory as the factory `default` when `FORGE_FACTORY` is unset, the database has no factory yet, and the directory holds a `factory.yaml`;
-- sets the `claude-code` executor to `claude -p --model {model}` when no executor is set and `FORGE_EXECUTORS` is empty (an operator's edit or `FORGE_EXECUTORS` replaces it);
-- runs the runners in its own process when it listens on a loopback address: a host runner for the `host` endpoint of every factory, and, when Docker is running, a docker runner for every runner file whose `platform.os` is `linux`. They may start the programs in `FORGE_RUNNER_ALLOWED_EXECUTABLES`, or else the program of each executor as it was when the server started, and they register again every 15 seconds, so a factory or runner file added later is served too. Their token is made fresh for each process and never printed. Set `FORGE_LOCAL_RUNNERS=off` (or `--local-runners off`) to run only your own `forge agent`s, or `on` to keep them on another address.
+- serves the working directory as the factory `default` when `FORGE_FACTORY` is unset, the database has no factory yet, and the directory holds a `factory.yaml`. If the working directory has no factory file, it uses a starter under `factories/default` beside the database;
+- sets the `claude-code` executor to print mode when no executor is set and `FORGE_EXECUTORS` is empty (an operator's edit or `FORGE_EXECUTORS` replaces it);
+- runs a host runner in its own process when it listens on a loopback address. On a Linux host, it also starts a Docker runner if it finds a Linux runner file and Docker is available at startup. The runners may start the programs in `FORGE_RUNNER_ALLOWED_EXECUTABLES` or, by default, the program of each executor as it was when the server started. A running provider registers again about every 15 seconds while idle and picks up eligible factories and runner files. Its token is made fresh for each process. Set `FORGE_LOCAL_RUNNERS=off` (or `--local-runners off`) to run Forge without a worker, or `on` to keep them on another address.
 - takes credentials from your own logins while it runs those runners: `GITHUB_TOKEN` and `GH_TOKEN`, when unset, come from `gh auth token` (`FORGE_GH` names another `gh`), and a `claude-code` session on the host runner whose auth secret (such as `ANTHROPIC_API_KEY`) is unset runs `claude` with your own Claude Code login. A docker runner's containers have no such login, so their sessions still need the secret.
 
-On first start, `forge serve` creates `forge.sqlite`, registers the tree in `FORGE_FACTORY` as the factory `default`, and prints an admin token and a host runner token for `default`, each once. Export the admin token in another shell:
+For private GitHub repositories listed by the factory, the built-in runners can use that same local login for [HTTPS checkout](docs/guides/repositories.md#private-repositories).
+
+On first start, `forge serve` creates `forge.sqlite`, registers the tree in `FORGE_FACTORY` as the factory `default`, and prints an admin token once. Export the admin token in another shell:
 
 ```sh
 export FORGE_TOKEN=forge_op_...
@@ -61,29 +73,23 @@ export FORGE_TOKEN=forge_op_...
 ./target/release/forge validate --json   # the raw ValidationReport
 ```
 
-The console is at <http://127.0.0.1:8740/console/>; sign in with the admin token or an operator token. Its Docs page serves the guides in [docs/guides](docs/guides): how Forge works, building a feature in any repository from the request to the pull request, writing a factory, runners and sandboxes, automations, scores and benchmarks, installing and securing a forge, and a CLI and settings reference, with diagrams drawn from the guides' Mermaid blocks and a search; the help buttons beside its section headings open the guide section for that page. It keeps the token in the page's memory only, so a reload asks again. Swagger UI is at `/docs` and the document is at `/openapi.json`. To replace a lost token, restart with `forge serve --rotate-admin-token` or `--rotate-host-runner-token`.
+The console is at <http://127.0.0.1:8740/console/>; sign in with the admin token or an operator token. Its Docs page serves the guides in [docs/guides](docs/guides): how Forge works, building a feature in any repository from the request to the pull request, writing a factory, runners and sandboxes, automations, scores and benchmarks, installing and securing a forge, and a CLI and settings reference, with diagrams drawn from the guides' Mermaid blocks and a search; the help buttons beside its section headings open the guide section for that page. It keeps the token in the page's memory only, so a reload asks again. Swagger UI is at `/docs` and the document is at `/openapi.json`. To replace a lost token, restart with `forge serve --rotate-admin-token`.
 
 The CLI picks the one factory your token can see. When it sees more than one, pass `--factory ID` or set `FORGE_FACTORY_ID`.
 
 ### A run on the host runner
 
-A stage whose worker resolves no `runner` runs on the `host` runner. `examples/spec-driven` sends its stages to `linux` (see the next section); to try it on the host, delete `runner: linux` from its `workerDefaults`.
+A stage whose worker resolves no `runner` runs on the `host` runner. `examples/spec-driven` pins its workers to the separate `linux` endpoint, which the built-in Docker runner can serve on a Linux host with Docker available at startup.
 
 `createRun` needs an executor row for each harness type the factory uses. Set them on the console's Setup page (`putExecutor`), or seed them with `FORGE_EXECUTORS`, a JSON object of harness type to argv; on start, `forge serve` writes a row from it only when the row is missing or was last set by `FORGE_EXECUTORS`, so an operator's edit stays. The server fills in `{model}`, `{reasoningLevel}`, `{packet}`, `{result}` and `{workspace}`, and the runner execs the argv without a shell. The child reads the prompt on stdin and writes its result to `{result}`.
 
 ```sh
 export FORGE_EXECUTORS='{"claude-code": ["claude", "-p", "--model", "{model}"]}'
 export ANTHROPIC_API_KEY=... GITHUB_TOKEN=...   # the secrets the factory names
-FORGE_FACTORY=examples/spec-driven ./target/release/forge serve
+FORGE_FACTORY=path/to/your/host-factory ./target/release/forge serve
 ```
 
-On a loopback address the server already runs a host runner (see above). To run your own instead, start the server with `FORGE_LOCAL_RUNNERS=off` and, in a second shell, start the runner. It runs only programs on its allowlist, and clones each repository from `FORGE_AGENT_REPO_URL` with git's own credentials:
-
-```sh
-export FORGE_RUNNER_TOKEN=forge_rn_...
-export FORGE_RUNNER_ALLOWED_EXECUTABLES=claude
-./target/release/forge agent              # --once to take one session and stop
-```
+On a loopback address the server runs a host runner automatically.
 
 In another shell, start and steer the run:
 
@@ -98,20 +104,7 @@ In another shell, start and steer the run:
 
 ### Runs in containers
 
-A runner file such as `examples/spec-driven/runners/linux.yaml` names an image, a size and setup commands. A docker runner on any machine serves that runner name with a token bound to it:
-
-```sh
-./target/release/forge runner token linux          # prints a new token for `linux` in this factory, once
-```
-
-On the runner's machine, with Docker running:
-
-```sh
-export FORGE_API=https://forge.example:8740 FORGE_RUNNER_TOKEN=forge_rn_...
-export FORGE_CA_CERT=forge-ca.pem                  # when the server's certificate is from your own CA
-export FORGE_RUNNER_ALLOWED_EXECUTABLES=claude
-./target/release/forge agent --provider docker --name linux --machine build-1
-```
+A runner file such as `examples/spec-driven/runners/linux.yaml` names an image, a size and setup commands. The built-in Docker runner serves it on a Linux host with Docker running.
 
 Each session gets a new container from `platform.linux.dockerImage`, with `instanceShape` as its CPU and memory limits. The runner clones the repositories on its own machine and mounts the workspace at `/workspace`, puts the secrets on a tmpfs at `/forge/secrets`, runs `setupCommands` as one `bash -e` script as root, then runs the agent as the runner's own user. The session is `preparing` until the agent starts and `running` after; `forge run show` lists the image digest it ran on. The container is removed when the session ends.
 
@@ -129,14 +122,13 @@ A registry credential for a private image is `user:password` in the runner's env
 | `FORGE_DB` | `./forge.sqlite` | The runtime database. One `forge serve` holds it at a time. |
 | `FORGE_TLS_CERT`, `FORGE_TLS_KEY` | unset | PEM files. Set both to serve HTTPS. |
 | `FORGE_INGRESS_HOSTS` | unset | Server: more `Host` names, comma-separated `host[:port]`, that only the two intake `POST` routes answer, for a webhook sender that reaches the server through a tunnel or an ingress. Every other route refuses them (421). |
-| `FORGE_EXECUTORS` | unset | Server: harness type to argv, as JSON. Seeds executor rows an operator has not set. With none set at all, the server sets `claude-code` to `claude -p --model {model}`. |
+| `FORGE_EXECUTORS` | unset | Server: harness type to argv, as JSON. Seeds executor rows an operator has not set. With none set at all, the server seeds the built-in `claude-code` executor. |
 | `FORGE_LOCAL_RUNNERS` | `auto` | Server: run a host runner, and a docker runner when Docker is running, in the server's own process. `auto` does on a loopback `FORGE_LISTEN`; `on` or `off`. |
 | `FORGE_CONSOLE_DIR` | unset | Server: serve the console from this directory (a `next build` export) instead of the embedded one. |
 | `FORGE_CONSOLE_EMBED` | unset | Build time: the console export to embed in `forge`. Without it, `/console/` answers 503 with how to build it. |
 | `FORGE_LEASE_SECONDS` | `60` | Server: how long a claim lasts without a heartbeat. |
 | `FORGE_TOKEN` | unset | The admin or operator token, for the CLI. |
 | `FORGE_FACTORY_ID` | unset | CLI: the factory to act on, when the token sees more than one. Runner: set for the child to the session's factory. |
-| `FORGE_RUNNER_TOKEN` | unset | Runner: the token for its runner endpoints, from `forge serve` (host) or `forge runner token`. |
 | `FORGE_CA_CERT` | unset | CLI and runner: a PEM CA for a server certificate from your own CA. |
 | `FORGE_RUNNER_ALLOWED_EXECUTABLES` | unset | Runner: comma-separated programs it may run. Required for `forge agent`; the server's own runners default to each executor's program. |
 | `FORGE_AGENT_REPO_URL` | `https://{host}/{owner}/{name}.git` | Runner: where to clone each repository from. |
@@ -148,30 +140,27 @@ A registry credential for a private image is `user:password` in the runner's env
 
 ### More than one factory
 
-One forge can host several factories. Each has an id, a directory and its own runs, runner endpoints and executor rows; secrets stay in the server's one environment. With the admin token:
+One forge can host several factories. Each has an id, a directory and its own runs. New factories default to `factories/<id>` beside the database. The console can initialize that directory with the Local starter and edits the files in place. With the admin token:
 
 ```sh
 ./target/release/forge factory add payments /srv/factories/payments   # no restart needed
 ./target/release/forge factory list
-./target/release/forge factory disable payments                      # new runs answer 409
 ./target/release/forge factory remove payments                       # refused while a run is open
 ./target/release/forge token create --factory payments               # an operator token for that factory only
 ./target/release/forge token list
 ./target/release/forge token revoke TOKEN_ID
 ```
 
-Operator routes live under `/factories/{factory}/...`, and the console under `/console/f/{factory}/`. Runner routes are not per factory. A runner endpoint is a runner name in one factory, so `linux` in `default` and `linux` in `payments` are two endpoints with their own tokens. To let one machine serve both, mark each endpoint shared (`forge runner token linux --factory payments --share`, which also issues that endpoint a new token) and issue a token for all of them with `forge runner token linux --shared`. The `forge serve` admin token sees every factory; `forge serve --rotate-admin-token` replaces it.
+Operator routes live under `/factories/{factory}/...`, and the console under `/console/f/{factory}/`. Forge manages runner endpoints automatically. A factory’s settings live in its directory. The database holds registrations, run history, and credentials stored as hashes.
 
 Secrets reach the child as files in `$FORGE_SECRETS_DIR`, never as environment variables, and the server replaces their values with `[secret:NAME]` in stored logs and results.
 
-### Automations, webhooks and GitHub events
+### Automations and webhooks
 
 An automation in `automations/<name>/automation.md` starts a run when one of its triggers fires. Its body is a prompt that every session of the run gets, beside the worker's and the stage's. Its target is the foreman (the default), another worker (a run of one session), or a blueprint stage.
 
 - `provider: schedule`, `event: cron_fired`: `forge serve` fires the cron in UTC. A tick missed while the server was down is not replayed.
 - `provider: webhook`, `event: received`, `filter.webhook: <name>`: the sender posts JSON to `FORGE_API/factories/{factory}/webhooks/<name>`, authenticated as `webhooks/<name>.yaml` says (`token`, `url-token`, or `signature` with `github`, `sentry`, `stripe`, `standard-webhooks` or `pagerduty`).
-- `provider: github`, `event: issue_labeled`: point a GitHub webhook (content type `application/json`) at `FORGE_API/factories/{factory}/providers/github/events`, with the secret in the variable that `x-forge.providers.github.secretName` in `factory.yaml` names.
-- `provider: slack`, `linear` or `jira`: list the type under `integrations` in `factory.yaml`, name its signing secret in `x-forge.providers.<provider>.secretName`, and point the app's events at `FORGE_API/factories/{factory}/providers/<provider>/events`. Slack's URL check is answered. Event names are Slack's `event.type` (`app_mention`), Linear's type and action (`issue_created`), and Jira's `webhookEvent` (`issue_created`).
 
 Each factory has its own URLs and secrets. A sender's delivery id is kept, so a redelivery opens no second run. The payload is untrusted: it reaches the agent as data in the packet's materials, and the run's sessions get only the secrets the target worker declares. Deliveries, with each automation's filter result and the runs they opened, are on the console's Deliveries page and at `GET /factories/{factory}/deliveries`.
 
@@ -187,7 +176,7 @@ Each factory is an OIDC issuer at `FORGE_API/factories/{factory}/oidc`, so `FORG
 
 ### Benchmarks
 
-A suite in `benchmarks/<suite>/suite.yaml` lists task files in `benchmarks/<suite>/tasks/<task>.yaml` and the configurations to compare. Start a trial on the console's Benchmarks page, or with `POST /factories/{factory}/benchmarks/{suite}/trials` and `{"task": "<task>", "configuration": "<name>"}`. The trial is a run whose intent is the task's `prompt`. It starts at the suite's worker or stage, or walks the whole task for `scopeMode: task`, which needs no blueprint. Each repository in `startingRepoRefs` is checked out at its commit. The configuration's `model` (the `default` executor) or `harness` replaces the named workers'. When the run is `done`, a judge on the `default` executor grades it against `successCriteria`, with the model from the suite's `correctnessScorer`, then `scorerDefaults`. A host other than `github.com`, `gitlab.com` or `bitbucket.org` in `startingRepoRefs` needs a code forge in `x-forge.forgeHosts` in `factory.yaml`, such as `git.example.com: github`. A configuration with `x-forge.factoryRef: <git ref>` runs the factory as it is at that ref.
+A suite in `benchmarks/<suite>/suite.yaml` lists task files in `benchmarks/<suite>/tasks/<task>.yaml` and the configurations to compare. Start a trial on the console's Benchmarks page, or with `POST /factories/{factory}/benchmarks/{suite}/trials` and `{"task": "<task>", "configuration": "<name>"}`. The trial is a run whose intent is the task's `prompt`. It starts at the suite's worker or stage, or walks the whole task for `scopeMode: task`, which needs no blueprint. Each repository in `startingRepoRefs` must be listed by the factory and is checked out at its pinned commit. The configuration's `model` (the `default` executor) or `harness` replaces the named workers'. When the run is `done`, a judge on the `default` executor grades it against `successCriteria`, with the model from the suite's `correctnessScorer`, then `scorerDefaults`.
 
 `GET /factories/{factory}/benchmarks/{suite}/trials` and the console show one row per configuration for each task, with the latest trial's correctness, scorer labels, stage visits and wall-clock time. Each trial records the factory revision, the executor argv for each harness and the image for each runner, and a row whose record differs from the others is marked, because it does not compare.
 

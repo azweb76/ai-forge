@@ -13,7 +13,7 @@ Every command but `serve` and `agent` is a client of the API. They read `FORGE_A
 
 | Command | What it does |
 | --- | --- |
-| `forge serve` | Run the server. `--local-runners auto\|on\|off`, `--rotate-admin-token`, `--rotate-host-runner-token`. |
+| `forge serve` | Run the server. `--local-runners auto\|on\|off`, `--rotate-admin-token`. |
 | `forge agent` | Run sessions on this machine. See [the runner's options](#runner-options). |
 | `forge validate` | Validate the factory's tree. Exit 1 on errors. |
 | `forge inspect` | Every resource, and the phase that runs it. |
@@ -24,15 +24,11 @@ Every command but `serve` and `agent` is a client of the API. They read `FORGE_A
 | `forge run cancel RUN` | Cancel a run and revoke its leases. |
 | `forge run log SESSION` | A session's log. `--after N` for chunks after a sequence number. |
 | `forge factory list` | The factories the token sees. `--status` adds health and reasons. |
-| `forge factory add ID PATH` | Add a factory (admin). |
+| `forge factory add ID [PATH]` | Add a factory (admin). |
 | `forge factory set ID` | `--path`, `--enable` or `--disable` (admin). |
-| `forge factory disable ID` | No new runs; runs in progress finish (admin). |
 | `forge factory remove ID` | Remove a factory with no run in progress; history stays (admin). |
 | `forge token create` | `--factory ID` (repeatable) for an operator token, or `--admin` (admin). |
 | `forge token list`, `forge token revoke ID` | Admin and operator tokens, by id. |
-| `forge runner token NAME` | A token for one runner endpoint in a factory. `--provider docker\|host`, `--share`, `--no-share`, `--keep-token`, `--token-env`. |
-| `forge runner token --shared F/NAME...` | One token for several shared endpoints (admin). |
-| `forge runner tokens`, `forge runner revoke ID` | Shared runner tokens, by id (admin). |
 | `forge code-host list` | The registered code hosts. |
 | `forge code-host put HOST --kind KIND` | Add or replace a code host: `--api-url`, `--clone-url`, `--app-id` with `--app-key-secret`, or `--token-secret`; `--pull-request-user-secret`, `--fork-namespace` (admin). |
 | `forge code-host delete HOST` | Remove a code host (admin). |
@@ -59,7 +55,7 @@ Every command but `serve` and `agent` is a client of the API. They read `FORGE_A
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `FORGE_FACTORY` | unset | The tree of the factory `default`. Without it, a first start in a directory with a `factory.yaml` serves that directory. |
+| `FORGE_FACTORY` | unset | The tree of the factory `default`. A first start uses the current directory if it holds `factory.yaml`, or saves a starter to `factories/default` beside the database. |
 | `FORGE_LISTEN` | `127.0.0.1:8740` | Address to bind. A non-loopback address requires TLS and `FORGE_API`. |
 | `FORGE_API` | `http://` + `FORGE_LISTEN` | The URL clients use. The server answers only this `Host`. |
 | `FORGE_DB` | `./forge.sqlite` | The database. One `forge serve` holds it at a time. |
@@ -130,12 +126,12 @@ The API is described by one OpenAPI 3.2 document at `/openapi.json`, with Swagge
 
 | Setting | Default |
 | --- | --- |
-| Stage visits per run | 25 (`x-forge.budget.maxStageVisits`) |
+| Stage visits per run | 25 |
 | Attempts per visit | 3 (`maxAttemptsPerVisit`) |
 | Wall-clock per run, gated time excluded | 240 minutes (`maxWallClockMinutes`) |
 | Lease without a heartbeat | 60 seconds |
 | Scheduler and scorer sweep | every 15 seconds |
-| Gate waiting before attention | 60 minutes (`x-forge.status.gateMinutes`) |
+| Gate waiting before attention | 60 minutes |
 | Session ready before attention | 10 minutes (`readyMinutes`) |
 | A failed run counts toward attention for | 24 hours (`failureHours`) |
 | Console refresh | every 5 seconds while the tab is visible |

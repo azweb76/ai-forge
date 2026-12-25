@@ -86,10 +86,7 @@ impl Snapshot {
             }
         }
         let mut skills = Vec::new();
-        let catalog = factory
-            .pointer("/x-forge/context/skillCatalog")
-            .and_then(Value::as_bool)
-            == Some(true);
+        let catalog = false;
         for s in &tree.skills {
             let content = loader::read_inside(&tree.root, &s.file)?;
             let (scope, worker) = match &s.scope {

@@ -73,15 +73,6 @@ fn setup(state: &AppState, factory: &str, snapshot: Snapshot, id: &RepoId, worke
             required.extend(resolved.required_repos);
         }
     }
-    // Reuse the run policy and checkout selection without advancing the
-    // scheduler or checking the open-PR quota. This request cannot open a PR.
-    let mut config = snapshot.factory.clone();
-    if let Some(policy) = config
-        .pointer_mut("/x-forge/repositoryPolicy")
-        .and_then(|p| p.as_object_mut())
-    {
-        policy.remove("maxOpenContributions");
-    }
     let target = hosts::Target {
         host: Some(id.host.clone()),
         owner: Some(id.owner.clone()),
@@ -90,10 +81,10 @@ fn setup(state: &AppState, factory: &str, snapshot: Snapshot, id: &RepoId, worke
     };
     let mut db = state.db();
     let tx = db.conn().transaction()?;
-    let repositories = runs::repositories(&tx, factory, &config, &required, &[target])
-        .map_err(|d| EngineError::Unprocessable("Repository unavailable under this factory's policy.".into(), d))?;
+    let repositories = runs::repositories(&tx, &snapshot.factory, &required, &[target])
+        .map_err(|d| EngineError::Unprocessable("Repository is unavailable in this factory.".into(), d))?;
     let host =
-        hosts::find(&tx, Some(&config), &id.host)?.ok_or_else(|| EngineError::NotFound("Unknown code host".into()))?;
+        hosts::find(&tx, &id.host)?.ok_or_else(|| EngineError::NotFound("Unknown code host".into()))?;
     if host.kind() != "github" {
         return Err(EngineError::Unprocessable(
             "Agent Readiness currently supports GitHub hosts.".into(),
@@ -118,9 +109,7 @@ fn setup(state: &AppState, factory: &str, snapshot: Snapshot, id: &RepoId, worke
     })
 }
 
-fn launch_check(setup: &Setup, scope: &Scope, view: &View) -> Check {
-    let context = &setup.snapshot.factory["x-forge"]["context"];
-    let directory = context["directory"].as_str().unwrap_or_default();
+fn launch_check(setup: &Setup, _scope: &Scope, _view: &View) -> Check {
     let mut check = Check {
         id: "launch-directory".into(),
         title: "Worker launch directory".into(),
@@ -146,49 +135,10 @@ fn launch_check(setup: &Setup, scope: &Scope, view: &View) -> Check {
             setup.repositories
         ));
         check.fix = "Scope this worker to a single checkout or verify multi-repository discovery separately.".into();
-    } else if context["repositoryRoot"] != true || directory != scope.directory {
-        check.status = "fail".into();
-        check.evidence.push(if context["repositoryRoot"] == true {
-            format!(
-                "Configured checkout directory '{}' differs from the selection.",
-                if directory.is_empty() { "." } else { directory }
-            )
-        } else {
-            "The executor starts in the workspace above the checkout.".into()
-        });
-        check.fix = if scope.directory.is_empty() {
-            "Set x-forge.context.repositoryRoot to true and omit x-forge.context.directory in factory.yaml.".into()
-        } else {
-            format!(
-                "Enable x-forge.context.repositoryRoot and set x-forge.context.directory to {}.",
-                scope.directory
-            )
-        };
-    } else if !directory.is_empty() && !view.paths.keys().any(|p| p.starts_with(&format!("{directory}/"))) {
-        check.status = if view.gaps.is_empty() { "fail" } else { "unverified" }.into();
-        check
-            .evidence
-            .push("No tracked files were found under the selected directory.".into());
-        check.fix = "Select a directory present at this revision.".into();
-    } else if !matches!(
-        (setup.harness.as_str(), program),
-        ("codex", "codex" | "codex.exe") | ("claude-code", "claude" | "claude.exe")
-    ) || setup.argv.iter().any(|a| {
-        matches!(
-            a.split('=').next().unwrap_or(""),
-            "-C" | "--cd" | "--cwd" | "--bare" | "--setting-sources" | "--safe-mode"
-        )
-    }) {
-        check.status = "unverified".into();
-        check
-            .evidence
-            .push("The executor uses a custom command or overrides normal discovery.".into());
-        check.fix = "Verify the launch directory and instruction discovery with this executor.".into();
     } else {
-        check.evidence.push(format!(
-            "Configured to start inside the checkout at {}.",
-            if directory.is_empty() { "." } else { directory }
-        ));
+        check.status = "unverified".into();
+        check.evidence.push("The executor starts in the workspace above the checkout.".into());
+        check.fix = "Verify how this executor discovers instructions in the checkout.".into();
     }
     check
 }

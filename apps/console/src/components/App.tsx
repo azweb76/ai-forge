@@ -68,7 +68,7 @@ import Fleet, { FactoriesPage, FactoryOverview } from "./Fleet";
 import { FleetDeliveries, FleetRunners, FleetRuns, History } from "./Lists";
 import Access from "./Access";
 import { DefinitionList, KINDS } from "./Definitions";
-import Settings, { Executors } from "./Settings";
+import Settings from "./Settings";
 import Contributions, { ContributionView, hasContributions } from "./Contributions";
 import Work from "./Work";
 import AgentReadiness from "./AgentReadiness";
@@ -123,6 +123,8 @@ const FACTORY_ICONS: Record<string, ReactElement> = {
   executors: <TerminalOutlined />,
   settings: <SettingsOutlined />,
   setup: <BuildOutlined />,
+  configuration: <SettingsOutlined />,
+  prompts: <MenuBookOutlined />,
 };
 
 /** The icon for the page at an address, shown beside its title. */
@@ -152,6 +154,8 @@ export const FACTORY_PAGES: Record<string, string> = {
   executors: "Executors",
   settings: "Settings",
   setup: "Setup",
+  configuration: "Configuration",
+  prompts: "Stage prompts",
 };
 
 /** An address split into the forge, decoded path segments, and query. */
@@ -241,6 +245,14 @@ export default function App() {
   );
 
   if (!home || home.state !== "ok") {
+    const { forge, segs: [page, slug, section] } = parseHash(hash);
+    if (forge === null && page === "docs") {
+      return (
+        <Container component="main" maxWidth="lg" sx={{ py: 3 }}>
+          <Docs factory={null} slug={slug} section={section} />
+        </Container>
+      );
+    }
     return (
       <ForgesContext.Provider value={value}>
         <SignIn />
@@ -411,7 +423,7 @@ function FactoryPage({ route, factory, rest }: { route: Route; factory: string; 
       factory={{ forge, factory, section: rest.length ? `/${section}` : "", others: ids }}
       tail={[
         ...(section ? [[FACTORY_PAGES[section] ?? section, more.length ? atForge(forge.id, factory, `/${section}`) : null] as [string, string | null]] : []),
-        ...(more.length ? [[id, null] as [string, string | null]] : []),
+        ...(more.length ? [[section === "configuration" && id === "repositories" ? "Repositories" : section === "configuration" && id === "blueprint" ? "Blueprint fields" : id, null] as [string, string | null]] : []),
       ]}
     />
   );
@@ -469,10 +481,13 @@ function FactoryPage({ route, factory, rest }: { route: Route; factory: string; 
       view = <Benchmarks session={session} suite={id || null} />;
       break;
     case "executors":
-      view = <Executors session={session} />;
+      view = <Setup session={session} onFactoriesChanged={onChanged} />;
       break;
     case "settings":
       view = <Settings session={session} tab={more[0] ?? "general"} onFactoriesChanged={onChanged} />;
+      break;
+    case "configuration":
+      view = <Setup session={session} onFactoriesChanged={onChanged} configuration section={id} />;
       break;
     case "setup":
       view = <Setup session={session} onFactoriesChanged={onChanged} />;

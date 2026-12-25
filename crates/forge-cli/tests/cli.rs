@@ -129,7 +129,7 @@ fn an_invalid_tree_exits_1_and_a_bad_token_exits_2() {
     std::fs::create_dir_all(factory.join("workers")).unwrap();
     std::fs::write(
         factory.join("factory.yaml"),
-        "schemaVersion: \"0.1\"\nname: x\nrepositories: []\n",
+        "schemaVersion: \"0.2.0\"\nname: x\nrepositories: []\n",
     )
     .unwrap();
     let server = serve(&factory, &tmp.path().join("forge.sqlite"));

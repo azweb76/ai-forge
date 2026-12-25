@@ -1,7 +1,7 @@
-# An unknown budget key is ignored, with a warning.
+# Private runtime budgets are refused.
 base: minimal
 expect:
-  - {severity: warning, rule: x-forge-budget}
+  - {severity: error, rule: unsupported-factory-capability}
 patch:
   - file: factory.yaml
     replace: "repositories: []\n"

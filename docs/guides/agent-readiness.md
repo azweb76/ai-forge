@@ -43,28 +43,7 @@ outdated information. The link check verifies paths, not factual correctness.
 
 ## Configure the runner
 
-Merge these optional settings into the existing `x-forge` mapping in `factory.yaml`.
-
-```yaml
-x-forge:
-  context:
-    repositoryRoot: true
-    skillCatalog: true
-    # directory: packages/api
-```
-
-With one checkout, `repositoryRoot` starts the worker inside it. Set `directory`
-only for a real subdirectory. The runner rejects traversal and symlinks.
-Setup commands still start in the session workspace. Use `FORGE_RESULT` for
-the output file and `FORGE_WORKSPACE` for workspace-relative scripts.
-Review existing prompts and executor arguments for hardcoded relative paths.
-
-With `skillCatalog`, the prompt lists each effective skill, its description
-(up to 240 characters) and the path to the full skill. The runner stages the
-snapshot outside the checkout, including regular Markdown files under each
-skill's `references/` directory. Keep references under 256 KiB per skill and
-within eight nested directories and 256 entries. Defaults preserve workspace
-launch and full skill bodies. Upgrade both server and runner before opting in.
+Forge launches the executor in its session workspace. Use the readiness report to verify how your executor discovers instructions in its checkouts. Set models, harnesses, and runners with the standard factory fields.
 
 ## Limits and evidence
 

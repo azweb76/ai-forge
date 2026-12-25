@@ -45,10 +45,10 @@ Set up what you would on any repository: branch protection on `main`, required c
 
 ## 2. Give Forge access
 
-- **Runner machines** must be able to clone it. If the token behind `gh auth setup-git` or your credential helper is limited to some repositories, add the new one.
+- **Runner machines** must be able to clone it. Check that the local GitHub login or the [registered code host credential](repositories.md#private-repositories) can read the new repository.
 - **The token the agent pushes with** (such as `GITHUB_TOKEN`) must reach it. A fine-grained GitHub token lists its repositories; edit it and add this one.
 
-See [Point a run at any repository](repositories.md#private-repositories) and [Push the branch and open the pull request](push-and-pull-requests.md#the-token).
+See [Point a run at any repository](repositories.md#private-repositories) and [Push the branch and open the pull request](push-and-pull-requests.md#review-and-publish-changes).
 
 ## 3. Add it to the factory
 
@@ -139,10 +139,10 @@ Create repositories yourself, or with your organization's own provisioning, and 
 
 ## What a design could add
 
-If Forge should create repositories, the natural place is on top of phase 10, which adds the pieces it needs: code hosts with credentials, and a per-factory `repositoryPolicy`. A design would decide:
+If Forge should create repositories, the natural place is on top of phase 10, which provides code hosts with credentials. A design would decide:
 
 - **Who may ask.** An operator only, or also automations and delivered issues, which are untrusted input.
-- **Where.** A namespace allow-list in `repositoryPolicy`, such as `create: [github.com/acme/*]`, with deny rules and a limit per day.
+- **Where.** Which namespaces to allow and how to limit creation frequency.
 - **From what.** An empty repository with a README, or a template repository, and which settings to apply: visibility, branch protection, default branch, team access.
 - **Which identity.** The code host's GitHub App or bot token, never the agent's.
 - **What is recorded.** The new repository on the run and in the factory, so later runs can target it without a hand edit.

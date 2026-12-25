@@ -1,7 +1,7 @@
 # A forgeHosts value that names no kind of code host, and a key that is a URL.
 base: minimal
 expect:
-  - {severity: error, rule: x-forge-forge-hosts}
+  - {severity: error, rule: unsupported-factory-capability}
 patch:
   - file: factory.yaml
     replace: "repositories: []\n"

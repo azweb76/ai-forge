@@ -6,6 +6,7 @@
 //! from the agent's clone. So nothing the agent wrote into the clone's `.git/config` (an
 //! `insteadOf`, a credential helper, a hook path) applies to the push, and no hook runs.
 
+use crate::client::types::GitCredential;
 use anyhow::{Context, bail};
 use base64::Engine;
 use std::path::{Path, PathBuf};
@@ -93,11 +94,55 @@ pub fn branch_ok(b: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '/' | '.'))
 }
 
-/// Clones `url` into `dest`.
-pub async fn clone(url: &str, dest: &Path, auth: Option<&Basic>) -> anyhow::Result<()> {
-    let mut c = git(None, auth);
+fn clone_command(url: &str, dest: &Path, cred: Option<&GitCredential>) -> tokio::process::Command {
+    let read = cred.and_then(|g| g.read.as_ref());
+    let local_login = read.is_some_and(|t| t.method.as_deref() == Some("localLogin"));
+    // A runner's FORGE_AGENT_REPO_URL can override the URL in the claim.
+    let auth = read
+        .filter(|_| {
+            !local_login
+                || cred.is_some_and(|g| {
+                    g.host == "github.com" && url == format!("https://github.com/{}/{}.git", g.owner, g.name)
+                })
+        })
+        .map(|t| Basic {
+            username: t.username.clone(),
+            token: t.token.clone(),
+        });
+    let mut c = git(None, auth.as_ref());
+    if local_login && auth.is_some() {
+        // Don't let a global insteadOf rewrite or an HTTP redirect forward the
+        // user's GitHub login to another host.
+        c.env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env_remove("GIT_CONFIG_PARAMETERS")
+            .env_remove("GIT_CURL_VERBOSE")
+            .env("GIT_CONFIG_KEY_0", "http.https://github.com/.extraHeader")
+            .args(["-c", "http.followRedirects=false"]);
+        // Git tracing can write headers and configuration directly to files.
+        for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GIT_TRACE")) {
+            c.env_remove(name);
+        }
+    }
     c.args(["clone", "--quiet", "--", url]).arg(dest);
-    run(c, "clone").await.map(|_| ())
+    c
+}
+
+/// Clones the repository using only the claim's read credential.
+pub async fn clone(url: &str, dest: &Path, cred: Option<&GitCredential>) -> anyhow::Result<()> {
+    let result = run(clone_command(url, dest, cred), "clone").await;
+    match cred.and_then(|g| g.read.as_ref()) {
+        Some(read) if read.method.as_deref() == Some("localLogin") && !read.token.is_empty() => result
+            .map(|_| ())
+            .map_err(|err| anyhow::anyhow!(redact_login(&format!("{err:#}"), read))),
+        _ => result.map(|_| ()),
+    }
+}
+
+fn redact_login(message: &str, read: &crate::client::types::GitToken) -> String {
+    let header = base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", read.username, read.token));
+    message
+        .replace(&header, "[redacted]")
+        .replace(&read.token, "[redacted]")
 }
 
 /// Checks out the run's branch: the one on the push remote when an earlier visit pushed it, else
@@ -193,6 +238,41 @@ pub async fn push(plan: &Plan, scratch: &Path) -> anyhow::Result<Option<String>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_login_header_is_confined_to_the_github_checkout() {
+        let url = "https://github.com/acme/tools.git";
+        let fake = "fixture-local-login";
+        let cred: GitCredential = serde_json::from_value(serde_json::json!({
+            "host":"github.com", "owner":"acme", "name":"tools", "path":"repos/acme/tools",
+            "cloneUrl":url, "read":{"method":"localLogin","username":"x-access-token","token":fake}
+        }))
+        .unwrap();
+        for target in [
+            url,
+            "https://github.com.invalid/acme/tools.git",
+            "https://github.com/acme/other.git",
+        ] {
+            let cmd = clone_command(target, Path::new("checkout"), Some(&cred));
+            let git = cmd.as_std();
+            let encoded = base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{fake}"));
+            assert!(git.get_args().all(|a| {
+                let arg = a.to_string_lossy();
+                !arg.contains(fake) && !arg.contains(&encoded)
+            }));
+            let env = |key: &str| git.get_envs().find(|(k, _)| *k == key).and_then(|(_, v)| v);
+            if target == url {
+                assert!(env("GIT_CONFIG_VALUE_0").unwrap().to_string_lossy().ends_with(&encoded));
+                assert_eq!(env("GIT_CONFIG_KEY_0").unwrap(), "http.https://github.com/.extraHeader");
+                assert_eq!(env("GIT_CONFIG_GLOBAL").unwrap(), "/dev/null");
+                assert!(git.get_args().any(|a| a == "http.followRedirects=false"));
+                let error = redact_login(&format!("git error: {fake}, {encoded}"), cred.read.as_ref().unwrap());
+                assert_eq!(error, "git error: [redacted], [redacted]");
+            } else {
+                assert!(env("GIT_CONFIG_VALUE_0").is_none());
+            }
+        }
+    }
 
     #[test]
     fn branches() {

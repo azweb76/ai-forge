@@ -26,6 +26,17 @@ import Sync from "@mui/icons-material/Sync";
 type Contribution = Schemas["Contribution"];
 type RepoId = Schemas["RepositoryId"];
 
+// GitHub preselects these settings. The user reviews and creates the app there.
+const githubAppRegistration = new URL("https://github.com/settings/apps/new");
+githubAppRegistration.search = new URLSearchParams({
+  description: "Allows Forge to check out repositories, push branches, and open pull requests.",
+  contents: "write",
+  pull_requests: "write",
+  public: "false",
+  request_oauth_on_install: "false",
+  webhook_active: "false",
+}).toString();
+
 /** Whether a forge's server has phase 10 (contributions, code hosts, factory changes). */
 export function hasContributions(phases: number[]): boolean {
   return phases.includes(10);
@@ -98,7 +109,7 @@ export default function Contributions({ session }: { session: Session }) {
       {!list ? (
         <Hint>Loading…</Hint>
       ) : list.length === 0 ? (
-        <Hint>No contributions yet. A run makes one when a worker with <code>x-forge.contribute</code> pushes a branch.</Hint>
+        <Hint>No previous contributions recorded.</Hint>
       ) : (
         <Panel label="Contributions">
           <ContributionTable session={session} rows={list} showRun />
@@ -427,8 +438,8 @@ function HostForm({ api, host, onDone }: { api: Client; host: Host | null; onDon
       <Typography variant="h3" gutterBottom>
         {host ? `Edit ${host.host}` : "Add a code host"}
       </Typography>
-      <Field id="host-name" label="Host" value={name} disabled={!!host} placeholder="git.example.com" onChange={(e) => setName(e.target.value)} slotProps={mono} />
-      <SelectField id="host-kind" label="Kind" value={kind} onChange={(e) => setKind(e.target.value as HostRequest["kind"])}>
+      <Field id="host-name" name="host" label="Repository hostname" value={name} disabled={!!host} placeholder="git.example.com" onChange={(e) => setName(e.target.value)} slotProps={mono} />
+      <SelectField id="host-kind" name="kind" label="Code host platform" value={kind} onChange={(e) => setKind(e.target.value as HostRequest["kind"])}>
         {KINDS.map((k) => (
           <option key={k} value={k}>
             {k}
@@ -437,14 +448,23 @@ function HostForm({ api, host, onDone }: { api: Client; host: Host | null; onDon
       </SelectField>
       <Field id="host-api" label="API URL (blank for the default)" value={apiUrl} onChange={(e) => setApiUrl(e.target.value)} slotProps={mono} />
       <Field id="host-clone" label="Clone URL template, with {owner} and {name}" value={cloneUrl} onChange={(e) => setCloneUrl(e.target.value)} slotProps={mono} />
-      <SelectField id="host-auth" label="Credential" value={method} onChange={(e) => setMethod(e.target.value as typeof method)}>
+      <SelectField id="host-auth" name="auth" label="Authentication method" value={method} onChange={(e) => setMethod(e.target.value as typeof method)}>
         <option value="none">None (clone public repositories only)</option>
         {kind === "github" ? <option value="githubApp">GitHub App</option> : null}
         <option value="token">Token</option>
       </SelectField>
       {method === "githubApp" ? (
         <>
-          <Field id="host-app-id" label="App ID" value={appId} onChange={(e) => setAppId(e.target.value.replace(/\D/g, ""))} />
+          {kind === "github" && name.trim().toLowerCase() === "github.com" ? (
+            <Stack spacing={1} sx={{ my: 2, alignItems: "flex-start" }}>
+              <Button component="a" href={githubAppRegistration.href} target="_blank" rel="noopener noreferrer" variant="outlined">
+                Create GitHub App
+              </Button>
+              <Hint>Opens GitHub in a new tab with permissions for checkout, push, and pull requests. Enter an app name and homepage, then install the app on the repositories Forge should access.</Hint>
+              <Hint>Generate a private key on the app settings page. Set its PEM value in the Forge server environment, then enter the App ID and the environment variable name below.</Hint>
+            </Stack>
+          ) : null}
+          <Field id="host-app-id" label="GitHub App ID" value={appId} onChange={(e) => setAppId(e.target.value.replace(/\D/g, ""))} />
           <Field id="host-app-key" label="Private key secret name" value={keySecret} placeholder="FORGE_GITHUB_APP_KEY" onChange={(e) => setKeySecret(e.target.value)} slotProps={mono} />
         </>
       ) : null}
@@ -472,278 +492,5 @@ function HostForm({ api, host, onDone }: { api: Client; host: Host | null; onDon
         <Button startIcon={<Close />} onClick={() => onDone(null)}>Cancel</Button>
       </Stack>
     </Box>
-  );
-}
-
-/** Settings → Repositories: the factory's own repository, for publishing edits. Admin edits it. */
-export function FactoryRepository({ session, onChanged }: { session: Session; onChanged: () => Promise<void> }) {
-  const record = session.factories.find((f) => f.id === session.factory)!;
-  const git = record.git;
-  const [url, setUrl] = useState(git?.repository.url ?? (git?.repository.host ? `${git.repository.host}/${git.repository.owner}/${git.repository.name}` : ""));
-  const [base, setBase] = useState(git?.baseBranch ?? "");
-  const [path, setPath] = useState(git?.path ?? "");
-  const [publish, setPublish] = useState<Schemas["FactoryGit"]["publish"]>(git?.publish ?? "none");
-  const [error, setError] = useState<string | null>(null);
-  const [diags, setDiags] = useState<string[]>([]);
-  const [done, setDone] = useState(false);
-  async function save(e: FormEvent) {
-    e.preventDefault();
-    setError(null);
-    setDiags([]);
-    setDone(false);
-    const u = url.trim();
-    const repository: Schemas["RepositoryTarget"] = u.includes("://") || u.startsWith("git@") ? { url: u } : (() => {
-      const [host, ...rest] = u.split("/");
-      const name = rest.pop() ?? "";
-      return { host, owner: rest.join("/"), name };
-    })();
-    const body = {
-      source: record.source,
-      enabled: record.enabled,
-      git: { repository, publish, ...(base.trim() ? { baseBranch: base.trim() } : {}), ...(path.trim() ? { path: path.trim() } : {}) },
-    };
-    const { data, error } = await session.api.PUT("/factories/{factory}", { params: { path: { factory: session.factory } }, body });
-    if (data) {
-      setDone(true);
-      await onChanged();
-    } else {
-      setError(describe(error));
-      const d = (error as { diagnostics?: Schemas["Diagnostic"][] } | undefined)?.diagnostics;
-      if (d) setDiags(d.map((x) => x.message));
-    }
-  }
-  return (
-    <Panel label="Repository">
-      <HelpHeading variant="h2" topic="settings.repositories">
-        The factory&apos;s repository
-      </HelpHeading>
-      <Hint>
-        The repository the factory&apos;s own files live in. With publishing on, console edits become a pull request against it.
-        Which repositories runs may work on is <code>x-forge.repositoryPolicy</code> in{" "}
-        <A href={at(session.factory, "/files/factory")}>factory.yaml</A>.
-      </Hint>
-      {git ? (
-        <Typography gutterBottom>
-          Publishing: {git.publish === "pull-request" ? <Tone tone="good">pull requests</Tone> : <Muted>off</Muted>}
-        </Typography>
-      ) : null}
-      {error ? <Notice tone="bad">{error}</Notice> : null}
-      {diags.length ? <Pre>{diags.join("\n")}</Pre> : null}
-      {done ? <Notice tone="good">Saved.</Notice> : null}
-      {session.admin ? (
-        <form onSubmit={save}>
-          <Field id="git-repo" label="Repository (URL or host/owner/name)" value={url} placeholder="github.com/acme/factories" onChange={(e) => setUrl(e.target.value)} slotProps={{ htmlInput: { spellCheck: false } }} />
-          <Field id="git-base" label="Base branch (blank for the default branch)" value={base} onChange={(e) => setBase(e.target.value)} slotProps={{ htmlInput: { spellCheck: false } }} />
-          <Field id="git-path" label="Directory in the repository (blank for the root)" value={path} onChange={(e) => setPath(e.target.value)} slotProps={{ htmlInput: { spellCheck: false } }} />
-          <SelectField id="git-publish" label="Publish console edits" value={publish} onChange={(e) => setPublish(e.target.value as typeof publish)}>
-            <option value="none">No: show git status only</option>
-            <option value="pull-request">As a pull request</option>
-          </SelectField>
-          <Button startIcon={<SaveOutlined />} variant="outlined" type="submit" disabled={!url.trim()}>
-            Save repository
-          </Button>
-        </form>
-      ) : (
-        <Hint>Changing it needs an admin token.</Hint>
-      )}
-    </Panel>
-  );
-}
-
-/** Settings → Changes: the edits not yet merged, with publish, discard and sync. */
-export function FactoryChanges({ session }: { session: Session }) {
-  const [changes, setChanges] = useState<Schemas["FactoryChanges"] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
-  const [typed, setTyped] = useState("");
-  const [busy, setBusy] = useState(false);
-  const path = { params: { path: { factory: session.factory } } };
-  const load = useCallback(async () => {
-    const { data, error } = await session.api.GET("/factories/{factory}/changes", { params: { path: { factory: session.factory } } });
-    if (data) {
-      setChanges(data);
-      setError(null);
-    } else setError(describe(error));
-  }, [session]);
-  useVisiblePoll(load, 10000, [session.factory, session.api]);
-  async function act(what: () => Promise<{ error?: unknown; response: Response }>, ok: string) {
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    const { error, response } = await what();
-    setBusy(false);
-    if (response.ok) setNotice(ok);
-    else setError(describe(error));
-    await load();
-  }
-  const record = session.factories.find((f) => f.id === session.factory)!;
-  if (!record.git) {
-    return (
-      <Panel label="Changes">
-        <HelpHeading variant="h2" topic="settings.changes">
-          Changes
-        </HelpHeading>
-        <Hint>
-          Set the factory&apos;s repository under <A href={at(session.factory, "/settings/repositories")}>Repositories</A> first.
-        </Hint>
-      </Panel>
-    );
-  }
-  const current = changes?.current;
-  const canPublish = changes?.git.publish === "pull-request";
-  return (
-    <>
-      <Panel label="Changes">
-        <HelpHeading variant="h2" topic="settings.changes">
-          Changes
-        </HelpHeading>
-        <Hint>
-          Console edits write the live tree at once. Publishing commits them on a branch of their own and opens a pull request
-          to <code>{changes?.git.baseBranch ?? "the base branch"}</code>; the base branch changes only when a person merges it.
-        </Hint>
-        {error ? <Notice tone="bad">{error}</Notice> : null}
-        {notice ? <Notice tone="good">{notice}</Notice> : null}
-        {!changes ? (
-          <Hint>Loading…</Hint>
-        ) : (
-          <>
-            {current ? (
-              <Typography gutterBottom>
-                Pending change <code>{current.branch}</code> <StateChip state={current.state} /> <PullRequestLink pr={current.pullRequest} />
-                {current.detail ? <Muted> {current.detail}</Muted> : null}
-              </Typography>
-            ) : null}
-            {changes.files.length === 0 ? (
-              <Hint>No edits since {current ? "the last publish" : <code>{changes.git.baseBranch}</code>}.</Hint>
-            ) : (
-              <DataTable label="Changed files">
-                <TableHead>
-                  <TableRow>
-                    <TableCell>File</TableCell>
-                    <TableCell>Change</TableCell>
-                    <TableCell>Saved by</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {changes.files.map((f) => (
-                    <TableRow key={f.path}>
-                      <TableCell>
-                        <code>{f.path}</code>
-                      </TableCell>
-                      <TableCell>{f.status}</TableCell>
-                      <TableCell>
-                        {f.savedBy ?? <Muted>-</Muted>} {f.savedAt ? <When at={f.savedAt} /> : null}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </DataTable>
-            )}
-            {changes.diff ? (
-              <Box sx={{ mt: 2 }}>
-                <Pre aria-label="Diff">{changes.diff}</Pre>
-              </Box>
-            ) : null}
-          </>
-        )}
-      </Panel>
-      {changes && canPublish && changes.files.length > 0 ? (
-        <Panel label="Publish">
-          <Typography variant="h2" gutterBottom>
-            {current && (current.state === "open" || current.state === "changes_requested") ? "Update the pull request" : "Publish"}
-          </Typography>
-          <form
-            onSubmit={(e: FormEvent) => {
-              e.preventDefault();
-              void act(
-                () => session.api.POST("/factories/{factory}/changes", { ...path, body: { title: title.trim(), ...(description.trim() ? { description: description.trim() } : {}) } }),
-                "Published.",
-              );
-            }}
-          >
-            <Field id="change-title" label="Title" value={title} onChange={(e) => setTitle(e.target.value)} />
-            <Field id="change-description" label="Description" rows={3} value={description} onChange={(e) => setDescription(e.target.value)} />
-            <Button startIcon={<Publish />} variant="contained" type="submit" disabled={busy || !title.trim()}>
-              Publish as a pull request
-            </Button>
-          </form>
-        </Panel>
-      ) : null}
-      {changes && !canPublish ? (
-        <Hint>
-          Publishing is off. Turn it on under <A href={at(session.factory, "/settings/repositories")}>Repositories</A>.
-        </Hint>
-      ) : null}
-      {changes ? (
-        <Panel label="Sync and discard">
-          <Typography variant="h2" gutterBottom>
-            Sync
-          </Typography>
-          <Hint>Fast-forwards the tree to the base branch, for commits merged outside Forge. Refused while there is a pending change.</Hint>
-          <Button startIcon={<Sync />} variant="outlined" disabled={busy} onClick={() => act(() => session.api.POST("/factories/{factory}/sync", path), "Synced.")}>
-            Sync with {changes.git.baseBranch ?? "the base branch"}
-          </Button>
-          {current && current.state !== "merged" && current.state !== "discarded" ? (
-            <>
-              <Typography variant="h2" sx={{ mt: 3, mb: 1 }}>
-                Discard
-              </Typography>
-              <Hint>
-                Resets the live tree to the base branch and closes the pull request. Runs already started keep their snapshots.
-              </Hint>
-              <form
-                onSubmit={(e: FormEvent) => {
-                  e.preventDefault();
-                  void act(
-                    () => session.api.DELETE("/factories/{factory}/changes/{changeId}", { params: { path: { factory: session.factory, changeId: current.id } } }),
-                    "Discarded.",
-                  ).then(() => setTyped(""));
-                }}
-              >
-                <Field id="confirm-discard" label={`Type ${session.factory} to confirm`} value={typed} onChange={(e) => setTyped(e.target.value)} sx={{ maxWidth: 360 }} />
-                <Button startIcon={<DeleteOutlined />} variant="contained" color="error" type="submit" disabled={busy || typed !== session.factory}>
-                  Discard change
-                </Button>
-              </form>
-            </>
-          ) : null}
-        </Panel>
-      ) : null}
-      {changes?.earlier.length ? (
-        <Panel label="Earlier changes">
-          <Typography variant="h2" gutterBottom>
-            Earlier changes
-          </Typography>
-          <DataTable label="Earlier changes">
-            <TableHead>
-              <TableRow>
-                <TableCell>Title</TableCell>
-                <TableCell>State</TableCell>
-                <TableCell>Pull request</TableCell>
-                <TableCell>Updated</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {changes.earlier.map((c) => (
-                <TableRow key={c.id}>
-                  <TableCell>{c.title ?? <code>{c.branch}</code>}</TableCell>
-                  <TableCell>
-                    <StateChip state={c.state} />
-                  </TableCell>
-                  <TableCell>
-                    <PullRequestLink pr={c.pullRequest} />
-                  </TableCell>
-                  <TableCell>
-                    <When at={c.updatedAt} />
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </DataTable>
-        </Panel>
-      ) : null}
-    </>
   );
 }

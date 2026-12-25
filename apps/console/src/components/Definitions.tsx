@@ -13,7 +13,7 @@ import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
-import { A, DataTable, Hint, Muted, Notice, Panel, Tone, at } from "./ui";
+import { A, DataTable, Hint, Muted, Notice, Panel, SelectField, Tone, at } from "./ui";
 import { HelpHeading } from "./Docs";
 import type { HelpTopic } from "@/docs/help";
 import Add from "@mui/icons-material/Add";
@@ -25,7 +25,7 @@ export type Kind = {
   label: string;
   /** One of these, as a noun. */
   noun: string;
-  /** The schema in schemas/, for the form. Skills have none: only their YAML. */
+  /** The schema in schemas/, when the spec ships one for this resource. */
   schema?: string;
   /** A Markdown file with YAML front matter, or a plain YAML file. */
   markdown: boolean;
@@ -63,9 +63,18 @@ export const KINDS: Record<string, Kind> = {
     help: "skills",
     template: (name) => `---\nname: ${name}\ndescription: When to use this skill, in one line.\n---\nThe instructions of the skill.\n`,
     rows: (v) =>
-      v.skills
-        .filter((s) => s.scope === "factory")
-        .map((s) => ({ name: s.name, resource: s.resource, file: s.file, fields: [["Description", s.description ?? ""]] })),
+      v.skills.map((s) => ({
+        name: s.name, resource: s.resource, file: s.file,
+        fields: [["Scope", s.scope === "factory" ? "Factory" : s.resource.split("/")[1]], ["Description", s.description ?? ""]],
+      })),
+  },
+  prompts: {
+    label: "Stage prompts",
+    noun: "stage prompt",
+    markdown: false,
+    help: "blueprint",
+    template: () => "",
+    rows: (v) => v.prompts.map((p) => ({ name: p.file, resource: p.resource, file: p.file, fields: [] })),
   },
   automations: {
     label: "Automations",
@@ -73,7 +82,7 @@ export const KINDS: Record<string, Kind> = {
     schema: "automation.schema.json",
     markdown: true,
     help: "automations",
-    template: () => "---\ndisplayName: A new automation\nenabled: false\ntriggers:\n  - provider: schedule\n    event: cron_fired\n    filter:\n      cron: \"0 6 * * 1\"\n---\nWhat the run should do when this fires.\n",
+    template: () => "---\ndisplayName: A new automation\nenabled: false\ntriggers:\n  - provider: schedule\n    event: cron_fired\n    schedule:\n      cron: \"0 6 * * 1\"\n---\nWhat the run should do when this fires.\n",
     rows: (v) =>
       v.automations.map((a) => ({
         name: a.id,
@@ -138,11 +147,11 @@ export const KINDS: Record<string, Kind> = {
 };
 
 /** The kind and spec schema of any resource, as the editor needs them. */
-export function kindOf(resource: string): { schema?: string; markdown: boolean; kind?: string } {
+export function kindOf(resource: string): { schema?: string; markdown: boolean; kind?: string; text?: boolean } {
   const [top, , sub] = resource.split("/");
   if (resource === "factory") return { schema: "factory.schema.json", markdown: false };
   if (top === "benchmarks") return sub === "tasks" ? { schema: "benchmark-task.schema.json", markdown: false } : { schema: "benchmark-suite.schema.json", markdown: false };
-  if (top === "prompts") return { markdown: false };
+  if (top === "prompts") return { markdown: false, kind: "prompts", text: true };
   if (top === "workers" && sub === "skills") return { markdown: true, kind: "skills" };
   const k = KINDS[top];
   return k ? { schema: k.schema, markdown: k.markdown, kind: top } : { markdown: false };
@@ -223,38 +232,57 @@ export function DefinitionList({ session, kind }: { session: Session; kind: stri
               </TableBody>
             </DataTable>
           )}
-          <NewResource session={session} kind={kind} />
+          {kind === "prompts" ? <Hint>Stage prompts appear here once a blueprint stage references their file.</Hint> : null}
+          <NewResource session={session} noun={k.noun} path={`/${kind}`} prompt={kind === "prompts"}
+            workers={kind === "skills" ? view?.workers.map((worker) => worker.id) : undefined} />
         </Panel>
       )}
     </>
   );
 }
 
-function NewResource({ session, kind }: { session: Session; kind: string }) {
-  const k = KINDS[kind];
+export function NewResource({ session, noun, path, prompt, workers }: {
+  session: Session;
+  noun: string;
+  path: string;
+  prompt?: boolean;
+  workers?: string[];
+}) {
   const [name, setName] = useState("");
+  const [worker, setWorker] = useState("");
   return (
     <form
       onSubmit={(e: FormEvent) => {
         e.preventDefault();
-        if (name.trim()) window.location.hash = at(session.factory, `/${kind}/${encodeURIComponent(name.trim())}`);
+        if (!name.trim()) return;
+        let resource = name.trim();
+        if (prompt && !resource.endsWith(".md")) resource += ".md";
+        const prefix = worker ? `/workers/${encodeURIComponent(worker)}/skills` : path;
+        window.location.hash = at(session.factory, `${prefix}/${encodeURIComponent(resource)}`);
       }}
     >
       <Typography variant="h3" sx={{ mt: 3, mb: 1 }}>
-        New {k.noun}
+        New {noun}
       </Typography>
       <Stack direction="row" spacing={1} sx={{ alignItems: "center" }}>
         <TextField
           margin="none"
           fullWidth={false}
-          placeholder="name"
-          slotProps={{ htmlInput: { "aria-label": `New ${k.noun} name`, spellCheck: false } }}
+          placeholder={prompt ? "stages/review.md" : "name"}
+          label={prompt ? "Stage prompt file path" : `New ${noun} name`}
+          slotProps={{ htmlInput: { spellCheck: false } }}
           value={name}
           onChange={(e) => setName(e.target.value)}
           sx={{ width: 280 }}
         />
+        {workers?.length ? (
+          <SelectField id="new-skill-scope" label="Skill scope" value={worker} onChange={(e) => setWorker(e.target.value)}>
+            <option value="">Factory</option>
+            {workers.map((id) => <option key={id} value={id}>{id}</option>)}
+          </SelectField>
+        ) : null}
         <Button startIcon={<Add />} variant="outlined" type="submit" disabled={!name.trim()}>
-          Create {k.noun}
+          Create {noun}
         </Button>
       </Stack>
     </form>

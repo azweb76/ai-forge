@@ -15,9 +15,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type R<T> = Result<T, EngineError>;
 
-/// The keys of `x-forge.status`.
-pub const THRESHOLD_KEYS: [&str; 3] = ["gateMinutes", "readyMinutes", "failureHours"];
-
 /// A machine counts as online when it called within this long.
 pub const ONLINE_MS: i64 = 2 * 60 * 1000;
 
@@ -43,27 +40,6 @@ impl Default for Thresholds {
 }
 
 impl Thresholds {
-    /// The defaults, with what `x-forge.status` in `factory.yaml` sets.
-    pub fn of(factory: Option<&Value>) -> Thresholds {
-        let mut t = Thresholds::default();
-        let get = |k: &str| {
-            factory
-                .and_then(|f| f.pointer(&format!("/x-forge/status/{k}")))
-                .and_then(Value::as_i64)
-                .filter(|n| *n > 0)
-        };
-        if let Some(n) = get("gateMinutes") {
-            t.gate_minutes = n;
-        }
-        if let Some(n) = get("readyMinutes") {
-            t.ready_minutes = n;
-        }
-        if let Some(n) = get("failureHours") {
-            t.failure_hours = n;
-        }
-        t
-    }
-
     fn json(&self) -> Value {
         json!({
             "gateMinutes": self.gate_minutes,
@@ -146,26 +122,10 @@ pub fn secret_places(tree: &Tree) -> Vec<SecretPlace> {
     let factory = "factory.yaml";
     if let Some(f) = tree.factory_value() {
         list_at(&mut out, f, factory, "/secrets", "allowlist");
-        for base in ["/workerDefaults", "/scorerDefaults"] {
+        for base in [if f.get("workerDefaults").is_some() { "/workerDefaults" } else { "/agentDefaults" }, "/scorerDefaults"] {
             list_at(&mut out, f, factory, &format!("{base}/secrets"), "secrets");
             harness_at(&mut out, f, factory, &format!("{base}/harness"));
             mcp_at(&mut out, f, factory, &format!("{base}/mcpServers"));
-        }
-        for (p, entry) in f
-            .pointer("/x-forge/providers")
-            .and_then(Value::as_object)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(n) = entry.get("secretName").and_then(Value::as_str) {
-                push(
-                    &mut out,
-                    n,
-                    factory,
-                    format!("/x-forge/providers/{}/secretName", crate::yaml::escape_pointer(p)),
-                    "provider",
-                );
-            }
         }
     }
     let markdown = tree
@@ -179,7 +139,6 @@ pub fn secret_places(tree: &Tree) -> Vec<SecretPlace> {
         list_at(&mut out, v, &m.file, "/secrets", "secrets");
         harness_at(&mut out, v, &m.file, "/harness");
         mcp_at(&mut out, v, &m.file, "/mcpServers");
-        list_at(&mut out, v, &m.file, "/x-forge/runSecrets", "runSecrets");
     }
     for su in &tree.suites {
         let Some(d) = &su.suite.data else { continue };
@@ -357,7 +316,7 @@ fn stage_runners(c: &Checked) -> BTreeMap<String, String> {
 pub fn status(tx: &Transaction, i: &Inputs) -> R<(Value, Vec<Value>)> {
     let f = &i.row.id;
     let now = i.now;
-    let th = Thresholds::of(i.checked.and_then(|c| c.tree.factory_value()));
+    let th = Thresholds::default();
     let mut broken: Vec<Value> = Vec::new();
     let mut attention: Vec<Value> = Vec::new();
     let mut needs: Vec<Value> = Vec::new();
@@ -770,15 +729,6 @@ pub fn sort(rows: &mut [Value]) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn thresholds_default_and_override() {
-        assert_eq!(Thresholds::of(None), Thresholds::default());
-        let f = json!({ "x-forge": { "status": { "gateMinutes": 240, "readyMinutes": 0 } } });
-        let t = Thresholds::of(Some(&f));
-        assert_eq!(t.gate_minutes, 240);
-        assert_eq!(t.ready_minutes, 10, "a non-positive value keeps the default");
-        assert_eq!(t.failure_hours, 24);
-    }
 
     #[test]
     fn sorting_puts_trouble_first() {

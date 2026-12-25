@@ -11,7 +11,6 @@ export const HELP = {
   "run.sessions": { target: "troubleshooting#the-session-fails-before-the-agent-starts", label: "When a session fails" },
   "factory.files": { target: "repositories#add-a-repository-to-an-existing-factory", label: "Adding a repository to the factory" },
   "blueprint": { target: "factory-files#the-blueprint", label: "How the blueprint works" },
-  "setup.executor": { target: "runners-and-executors#executors", label: "Executors and their placeholders" },
   "runners.endpoints": { target: "runners-and-executors#names-endpoints-and-machines", label: "Runner names, endpoints and machines" },
   "deliveries.automations": { target: "automations#deliveries", label: "Deliveries and filters" },
   "fleet": { target: "operate-the-fleet#fleet-and-health", label: "Fleet and health" },
@@ -25,9 +24,7 @@ export const HELP = {
   "settings.intake": { target: "automations", label: "Intake URLs and schedules" },
   "access": { target: "install-and-run#tokens", label: "Tokens and access" },
   "access.codehosts": { target: "repositories#register-a-code-host", label: "Registering code hosts" },
-  "contributions": { target: "push-and-pull-requests#follow-a-contribution", label: "How Forge pushes and opens pull requests" },
-  "settings.changes": { target: "operate-the-fleet#publish-factory-edits-as-a-pull-request", label: "Publishing factory edits" },
-  "settings.repositories": { target: "operate-the-fleet#publish-factory-edits-as-a-pull-request", label: "The factory's own repository" },
+  "contributions": { target: "push-and-pull-requests#review-and-publish-changes", label: "How Forge pushes and opens pull requests" },
   "access.links": { target: "operate-the-fleet#watch-several-forges", label: "Watching several forges" },
   "runs": { target: "how-forge-works#a-run", label: "How a run works" },
   "workers": { target: "factory-files#workers", label: "Workers and how settings inherit" },
@@ -35,7 +32,39 @@ export const HELP = {
   "automations": { target: "automations#an-automation", label: "Writing an automation" },
   "webhooks": { target: "automations#from-a-webhook", label: "Webhooks and signatures" },
   "runner-files": { target: "factory-files#runners", label: "Runner files" },
+  "fields.factory": { target: "factory-files#factoryyaml", label: "Factory definition fields" },
+  "fields.deferred": { target: "repositories#deferred-repositories-choose-per-run", label: "Deferred repositories" },
+  "fields.requiredRepos": { target: "repositories#required-repositories-always-with-a-worker", label: "Required repositories" },
+  "fields.inheritance": { target: "factory-files#how-settings-inherit", label: "How settings inherit" },
+  "fields.schedule": { target: "automations#on-a-schedule", label: "Setting a schedule" },
   "benchmarks": { target: "scores-and-benchmarks#benchmarks", label: "Benchmark suites and trials" },
 } satisfies Record<string, { target: DocTarget; label: string }>;
 
 export type HelpTopic = keyof typeof HELP;
+
+const FILE_HELP: Record<string, HelpTopic> = {
+  "factory.schema.json": "fields.factory",
+  "worker.schema.json": "workers",
+  "automation.schema.json": "automations",
+  "runner.schema.json": "runner-files",
+  "webhook.schema.json": "webhooks",
+  "scorer.schema.json": "scores",
+  "benchmark-suite.schema.json": "benchmarks",
+  "benchmark-task.schema.json": "benchmarks",
+  "skill": "skills",
+};
+
+export function factoryFieldTopic(file: string | undefined, path: (string | number)[]): HelpTopic | undefined {
+  if (path.some((part) => typeof part === "string" && part.startsWith("x-"))) {
+    return undefined;
+  }
+  if (path[0] === "blueprint") return "blueprint";
+  if (path[0] === "repositories") return path.includes("deferred") ? "fields.deferred" : "factory.files";
+  if (path[0] === "codeForges") return "access.codehosts";
+  if (path[0] === "cloudProviders") return "settings.identity";
+  if (path.includes("requiredRepos")) return "fields.requiredRepos";
+  if (path.includes("secrets")) return "settings.secrets";
+  if (path.includes("harness") || path.includes("mcpServers")) return "fields.inheritance";
+  if (file === "automation.schema.json" && path.includes("schedule")) return "fields.schedule";
+  return file ? FILE_HELP[file] : undefined;
+}

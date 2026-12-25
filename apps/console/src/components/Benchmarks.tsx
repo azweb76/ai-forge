@@ -12,6 +12,8 @@ import TableRow from "@mui/material/TableRow";
 import Typography from "@mui/material/Typography";
 import { A, DataTable, Diagnostics, Hint, Muted, Notice, Panel, SelectField, Status, Tone, at, usePoll, PageTitle } from "./ui";
 import { HelpHeading } from "./Docs";
+import Stack from "@mui/material/Stack";
+import { NewResource } from "./Definitions";
 import PlayArrow from "@mui/icons-material/PlayArrow";
 
 type Suite = Schemas["SuiteView"];
@@ -41,7 +43,20 @@ export default function Benchmarks({ session, suite }: { session: Session; suite
           {current?.name ?? suite}
         </PageTitle>
         {error ? <Notice tone="bad">{error}</Notice> : null}
-        {current ? <StartTrial session={session} suite={current} /> : null}
+        {current ? (
+          <>
+            <Panel label="Suite files">
+              <Stack spacing={1} sx={{ alignItems: "flex-start" }}>
+                <A href={at(session.factory, `/files/${current.resource}`)}>Edit suite</A>
+                {current.tasks.map((task) => (
+                  <A key={task.resource} href={at(session.factory, `/files/${task.resource}`)}>Edit task {task.slug}</A>
+                ))}
+              </Stack>
+              <Hint sx={{ mt: 1, mb: 0 }}>Add or remove a task on disk together with its entry in the suite’s task list.</Hint>
+            </Panel>
+            <StartTrial session={session} suite={current} />
+          </>
+        ) : null}
         <Comparison session={session} suite={suite} />
       </>
     );
@@ -57,7 +72,7 @@ export default function Benchmarks({ session, suite }: { session: Session; suite
           <Hint sx={{ mb: 0 }}>Loading…</Hint>
         ) : suites.length === 0 ? (
           <Hint sx={{ mb: 0 }}>
-            This factory has no suite. Add <code>benchmarks/&lt;suite&gt;/suite.yaml</code> and its task files.
+            This factory has no benchmark suite.
           </Hint>
         ) : (
           <DataTable label="Suites">
@@ -88,6 +103,7 @@ export default function Benchmarks({ session, suite }: { session: Session; suite
             </TableBody>
           </DataTable>
         )}
+        <NewResource session={session} noun="suite" path="/files/benchmarks" />
       </Panel>
     </>
   );
@@ -124,7 +140,7 @@ function StartTrial({ session, suite }: { session: Session; suite: Suite }) {
         Start a trial
       </Typography>
       <form onSubmit={submit}>
-        <SelectField id="trial-task" label="Task" value={task} onChange={(e) => setTask(e.target.value)}>
+        <SelectField id="trial-task" name="task" label="Benchmark task" value={task} onChange={(e) => setTask(e.target.value)}>
           {tasks.map((t) => (
             <option key={t} value={t}>
               {t}
@@ -134,7 +150,8 @@ function StartTrial({ session, suite }: { session: Session; suite: Suite }) {
         {configurations.length > 0 ? (
           <SelectField
             id="trial-configuration"
-            label="Configuration"
+            name="configuration"
+            label="Benchmark configuration"
             value={configuration}
             onChange={(e) => setConfiguration(e.target.value)}
           >

@@ -418,6 +418,68 @@ async fn the_spec_gate_holds_the_run_and_its_answer_routes() {
 }
 
 #[tokio::test]
+async fn rerun_forks_failed_work_and_resume_preserves_earlier_gate_answers() {
+    let f = Forge::with(|root| {
+        let path = root.join("factory.yaml");
+        let yaml = std::fs::read_to_string(&path).unwrap();
+        let before = "        file: stages/plan.md\n      to: implement";
+        let after = "        file: stages/plan.md\n      gates:\n        approve-plan:\n          prompt: Approve the plan.\n          outputs: approved\n      to: implement";
+        assert!(yaml.contains(before));
+        std::fs::write(path, yaml.replace(before, after)).unwrap();
+    }).await;
+    let original = f.to_plan("Plan a dry-run flag").await;
+    let route = format!("/factories/default/runs/{original}/rerun");
+    assert_eq!(post_as(&f.app, TOKEN, &route, json!({ "mode": "all" })).await.0, 409);
+    for _ in 0..3 {
+        let plan = f.expect("stage", "plan").await;
+        assert_eq!(
+            f.submit_raw(&plan, plan["leaseId"].as_str().unwrap(), 1, json!({}))
+                .await
+                .0,
+            200
+        );
+    }
+    let failed = f.run(&original).await;
+    assert_eq!(failed["status"], "failed");
+    f.state
+        .db()
+        .put_executor("claude-code", &["new-claude".into()], "test")
+        .unwrap();
+
+    let (status, resumed) = post_as(&f.app, TOKEN, &route, json!({ "mode": "failed" })).await;
+    assert_eq!(status, 201, "{resumed:#}");
+    assert_ne!(resumed["id"], original);
+    assert_eq!(stages(&resumed), ["intake", "spec", "plan"]);
+    assert_eq!(resumed["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(resumed["sessions"][0]["attempt"], 0);
+    assert_eq!(resumed["visits"][1]["gates"][0]["answer"], "approved");
+    assert_eq!(resumed["openGates"], json!([]));
+    assert_eq!(resumed["packet"]["argv"], json!(["new-claude"]));
+    assert!(
+        resumed["packet"]["materials"]["gateAnswers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|gate| gate["answer"] == "approved")
+    );
+    let session = f.expect("stage", "plan").await;
+    f.submit(&session, json!({ "outputs": "Plan after rerun" })).await;
+    let gated = f.run(resumed["id"].as_str().unwrap()).await;
+    assert_eq!(gated["status"], "gated");
+    assert_eq!(gated["openGates"][0]["name"], "approve-plan");
+
+    let (status, restarted) = post_as(&f.app, TOKEN, &route, json!({ "mode": "all" })).await;
+    assert_eq!(status, 201, "{restarted:#}");
+    assert_ne!(restarted["id"], resumed["id"]);
+    assert_eq!(stages(&restarted), ["intake"]);
+    assert_eq!(restarted["intent"], failed["intent"]);
+    assert_eq!(restarted["repositories"], failed["repositories"]);
+    let unchanged = f.run(&original).await;
+    assert_eq!(unchanged["status"], "failed");
+    assert_eq!(unchanged["sessions"], failed["sessions"]);
+}
+
+#[tokio::test]
 async fn a_next_that_is_not_an_edge_fails_the_attempt() {
     let f = Forge::new().await;
     let run = f.create("Add --dry-run").await;
@@ -754,18 +816,14 @@ async fn create_run_refuses_what_it_cannot_run() {
     );
     assert_matches_schema("Problem", &body);
 
-    // A bad budget, an unknown repository, and a bad body.
-    let f = Forge::with(|root| {
-        let p = root.join("factory.yaml");
-        let text = std::fs::read_to_string(&p)
-            .unwrap()
-            .replace("maxStageVisits: 25", "maxStageVisits: 0");
-        std::fs::write(&p, text).unwrap();
-    })
-    .await;
-    let (status, body) = post_as(&f.app, TOKEN, "/factories/default/runs", json!({ "intent": "x" })).await;
-    assert_eq!(status, 422);
-    assert!(body.to_string().contains("x-forge.budget.maxStageVisits"), "{body:#}");
+    // Repositories have to be listed even when a request uses a full URL.
+    let f = Forge::new().await;
+    let (status, body) = post_as(
+        &f.app, TOKEN, "/factories/default/runs",
+        json!({ "intent": "x", "repositories": [{ "url": "https://github.com/acme/unlisted" }] }),
+    ).await;
+    assert_eq!(status, 422, "{body}");
+    assert!(body.to_string().contains("not in factory.yaml repositories"));
     let f = Forge::new().await;
     let (status, body) = post_as(
         &f.app,

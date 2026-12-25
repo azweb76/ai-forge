@@ -14,6 +14,7 @@ import { A, DataTable, Hint, Muted, Notice, Panel, SelectField, Status, When, ag
 import { HelpHeading } from "./Docs";
 import { signedIn, useForges, type Forge } from "./forges";
 import ExpandMore from "@mui/icons-material/ExpandMore";
+import { withQueueActivity, type RunListEntry } from "./runActivity";
 
 /** Where a list loads from: every signed-in forge, or one factory's forge. */
 type Source = { forge: Forge; api: Client; factory?: string };
@@ -59,23 +60,24 @@ type Row<T> = T & { forge: Forge };
 /** Polls one page from each source every five seconds while the tab is visible, merged. */
 function useMerged<T>(
   sources: Source[],
-  load: (s: Source, factory: string | undefined, limit: number) => Promise<T[]>,
+  load: (s: Source, factory: string | undefined, limit: number, signal: AbortSignal) => Promise<T[]>,
   deps: unknown[],
   limit: number,
 ): { rows: Row<T>[] | null; errors: string[] } {
   const [rows, setRows] = useState<Row<T>[] | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
   useVisiblePoll(
-    async () => {
+    async (signal) => {
       const results = await Promise.all(
         sources.map(async (s) => {
           try {
-            return { rows: (await load(s, s.factory, limit)).map((r) => ({ ...r, forge: s.forge })) };
+            return { rows: (await load(s, s.factory, limit, signal)).map((r) => ({ ...r, forge: s.forge })) };
           } catch (e) {
             return { error: `${s.forge.label}: ${describe(e)}` };
           }
         }),
       );
+      if (signal.aborted) return;
       setRows(results.flatMap((r) => r.rows ?? []));
       setErrors(results.flatMap((r) => (r.error ? [r.error] : [])));
     },
@@ -95,11 +97,12 @@ export function FleetRuns({ gates, factory }: { gates?: boolean; factory?: Sessi
   const [limit, setLimit] = useState(100);
   const picked = pick(all, filter);
   const sources = picked.map((p) => ({ ...p.s, factory: p.factory }));
-  const { rows, errors } = useMerged<Schemas["RunSummary"]>(
+  const { rows, errors } = useMerged<RunListEntry>(
     sources,
-    async (s, fac, n) => {
+    async (s, fac, n, signal) => {
       const hours = SINCE[since];
       const { data, error } = await s.api.GET("/fleet/runs", {
+        signal,
         params: {
           query: {
             status: status || undefined,
@@ -110,7 +113,7 @@ export function FleetRuns({ gates, factory }: { gates?: boolean; factory?: Sessi
         },
       });
       if (!data) throw new Error(describe(error));
-      return data.runs;
+      return gates ? data.runs : withQueueActivity(s.api, data.runs, { filter: fac }, signal);
     },
     [status, since],
     limit,
@@ -207,7 +210,7 @@ export function FleetRuns({ gates, factory }: { gates?: boolean; factory?: Sessi
             </TableHead>
             <TableBody>
               {runRows.map((r) => (
-                <TableRow key={`${r.forge.id}/${r.id}`} hover>
+                <TableRow key={`${r.forge.id}/${r.factory}/${r.id}`} hover>
                   <TableCell>
                     <A href={atForge(r.forge.id, r.factory, `/runs/${encodeURIComponent(r.id)}`, from)}>
                       <code>{r.id}</code>
@@ -217,6 +220,7 @@ export function FleetRuns({ gates, factory }: { gates?: boolean; factory?: Sessi
                   <TableCell>{r.factory}</TableCell>
                   <TableCell>
                     <Status value={r.status} />
+                    {r.activity ? <Typography variant="body2" sx={{ mt: 0.5 }}>{r.activity}</Typography> : null}
                   </TableCell>
                   <TableCell>{r.stage ?? <Muted>-</Muted>}</TableCell>
                   <TableCell>{clip(r.intent)}</TableCell>
@@ -480,7 +484,7 @@ export function FleetRunners() {
         {runners.rows === null ? (
           <Hint>Loading…</Hint>
         ) : endpoints.length === 0 ? (
-          <Hint sx={{ mb: 0 }}>No endpoint has a token yet. Issue one on a factory&apos;s Runners page.</Hint>
+          <Hint sx={{ mb: 0 }}>No runner endpoints have been registered.</Hint>
         ) : (
           <DataTable label="Endpoints">
             <TableHead>

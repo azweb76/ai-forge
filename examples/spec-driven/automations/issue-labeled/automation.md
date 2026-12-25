@@ -1,8 +1,9 @@
 ---
+enabled: false
 displayName: Labelled issues
 triggers:
-  - provider: github
-    event: issue_labeled
+  - provider: webhook
+    event: received
     filter:
       repos: acme/widgets
       labels:

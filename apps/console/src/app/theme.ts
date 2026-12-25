@@ -44,6 +44,8 @@ const theme = createTheme({
   components: {
     MuiCssBaseline: {
       styleOverrides: {
+        // Keep the selected light palette when the browser offers automatic page darkening.
+        ":root.light": { colorScheme: "light only" },
         code: { fontFamily: MONO, fontSize: "0.85em" },
         pre: { fontFamily: MONO },
       },
@@ -69,6 +71,13 @@ const theme = createTheme({
       styleOverrides: { root: { borderRadius: 6, textTransform: "none" } },
     },
     MuiTextField: { defaultProps: { size: "small", fullWidth: true, margin: "dense" } },
+    MuiInputLabel: {
+      styleOverrides: { outlined: { transition: "none" } },
+    },
+    MuiOutlinedInput: {
+      // Keep the floating label and its gap in sync on focus and blur.
+      styleOverrides: { notchedOutline: { "& > legend": { transition: "none" } } },
+    },
     MuiTable: { defaultProps: { size: "small" } },
     MuiTableCell: {
       styleOverrides: {

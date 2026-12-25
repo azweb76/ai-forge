@@ -1,7 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/warpdotdev/open-factory-spec/a2e08ab586c0c962b19a74cec89781c8bd6f88fa/schemas/benchmark-suite.schema.json",
-  "title": "benchmarks/<suite-slug>/suite.yaml (0.1)",
+  "title": "benchmarks/<suite-slug>/suite.yaml (0.2.0)",
   "description": "A benchmark suite manifest. The directory segment is a stable filesystem slug; name is the suite's display identity. Each entry in tasks names a file at benchmarks/<suite-slug>/tasks/<task-slug>.yaml.",
   "type": "object",
   "required": [

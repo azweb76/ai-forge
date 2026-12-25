@@ -18,8 +18,8 @@ import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
 import SearchIcon from "@mui/icons-material/Search";
 import type { Found, Target } from "./RepoScope";
-import { RepositoryApproval } from "./RepositoryApproval";
-import { Field, Hint, Notice, SelectField } from "./ui";
+
+import { A, Field, Hint, Notice, SelectField, atForge } from "./ui";
 
 type Search = Schemas["RepositorySearch"];
 type Host = Schemas["CodeHost"];
@@ -33,10 +33,10 @@ export function repositoryPath(repo: Found) {
 const credentialProblem = /answered 401\b|bad credentials|requires authentication|resource not accessible|secret .* is not set|private key is not|github app.*credential/i;
 const accessProblem = /answered 403\b(?!.*rate limit)/i;
 
-export async function searchRepositories(api: Client, factory: string, query: SearchQuery, signal: AbortSignal): Promise<SearchOutcome> {
+export async function searchRepositories(api: Client, factory: string, query: SearchQuery, signal: AbortSignal, discover = false): Promise<SearchOutcome> {
   try {
     const { data, error, response } = await api.GET("/factories/{factory}/repository-search", {
-      params: { path: { factory }, query: { host: query.host, ...(query.q ? { q: query.q } : {}), limit: 30 } },
+      params: { path: { factory }, query: { host: query.host, ...(query.q ? { q: query.q } : {}), limit: 30, ...(discover ? { discover } : {}) } },
       signal,
       cache: "no-store",
     });
@@ -48,10 +48,6 @@ export async function searchRepositories(api: Client, factory: string, query: Se
   } catch (error) {
     return { error: describe(error, "Could not search repositories.") };
   }
-}
-
-function accessLabel(repo: Found) {
-  return repo.allowed ? "Allowed" : repo.reason.endsWith("in x-forge.repositoryPolicy.deny") ? "Blocked by policy" : "Needs approval";
 }
 
 function credentialText(search: Search) {
@@ -79,7 +75,7 @@ export function RepositoryPicker({
   recent,
   onCancel,
   onChoose,
-  onAllowed,
+  addingToFactory = false,
 }: {
   target: Target;
   hosts: Host[];
@@ -90,7 +86,7 @@ export function RepositoryPicker({
   recent: string[];
   onCancel: () => void;
   onChoose: (repo: Found) => void;
-  onAllowed: (repo: Found) => void;
+  addingToFactory?: boolean;
 }) {
   const { api } = target.forge;
   const { factory } = target;
@@ -103,7 +99,6 @@ export function RepositoryPicker({
   const searchKey = JSON.stringify([searchHost, q, request]);
   const [outcome, setOutcome] = useState(initial.outcome ? { key: searchKey, value: initial.outcome } : null);
   const [active, setActive] = useState(-1);
-  const [approvalBusy, setApprovalBusy] = useState(false);
   const id = useId();
   const list = useRef<HTMLDivElement>(null);
   const seeded = initial.outcome !== undefined && request === 0 && searchHost === initial.query?.host && q === initial.query.q;
@@ -112,7 +107,7 @@ export function RepositoryPicker({
     if (seeded) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      void searchRepositories(api, factory, { host: searchHost, q }, controller.signal).then((value) => {
+      void searchRepositories(api, factory, { host: searchHost, q }, controller.signal, addingToFactory).then((value) => {
         if (!controller.signal.aborted) setOutcome({ key: searchKey, value });
       });
     }, q ? 250 : 0);
@@ -120,20 +115,20 @@ export function RepositoryPicker({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [api, factory, q, searchHost, searchKey, seeded]);
+  }, [api, factory, q, searchHost, searchKey, seeded, addingToFactory]);
 
   const current = outcome?.key === searchKey ? outcome.value : null;
   const data = current?.data;
-  const repos = data?.repositories ?? [];
+  const repos = (data?.repositories ?? []).filter((repo) => addingToFactory || repo.allowed);
   // Preserve the host's exact-match ordering for a typed owner/name or URL.
   const recentRepos = q ? [] : recent.flatMap((path) => repos.find((repo) => repositoryPath(repo) === path) ?? []);
   const otherRepos = repos.filter((repo) => !recentRepos.includes(repo));
   const visible = [...recentRepos, ...otherRepos];
-  const latestDraft = draft && (approvalBusy ? draft : repos.find((repo) => repositoryPath(repo) === repositoryPath(draft)) ?? draft);
+  const latestDraft = draft && (repos.find((repo) => repositoryPath(repo) === repositoryPath(draft)) ?? draft);
   const selected = latestDraft ?? chosen;
   const github = searchHost === "github.com" || hosts.some((entry) => entry.host === searchHost && entry.kind === "github");
   const credentialFailure = current?.credentialFailure || data?.notes.some((note) => credentialProblem.test(note) || accessProblem.test(note));
-  const connect = github && Boolean(credentialFailure || data?.credential === "none");
+  const connect = addingToFactory && github && Boolean(credentialFailure || data?.credential === "none");
   const hostOptions = Array.from(new Set([...hosts.map((entry) => entry.host), codeHost, searchHost]));
 
   function updateSearch(value: string) {
@@ -144,8 +139,7 @@ export function RepositoryPicker({
   }
 
   function select(repo: Found) {
-    if (approvalBusy) return;
-    if (repo.allowed) onChoose(repo);
+    if (repo.allowed || addingToFactory) onChoose(repo);
     else setDraft(repo);
   }
 
@@ -155,7 +149,7 @@ export function RepositoryPicker({
   }, [draft]);
 
   function navigate(event: KeyboardEvent<HTMLDivElement>) {
-    if (approvalBusy || !visible.length || event.nativeEvent.isComposing) return;
+    if (!visible.length || event.nativeEvent.isComposing) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const next = event.key === "ArrowDown" ? (active + 1) % visible.length : (active > 0 ? active - 1 : visible.length - 1);
@@ -182,14 +176,13 @@ export function RepositoryPicker({
                 data-repository-row
                 selected={draft ? repositoryPath(draft) === path : active === offset + index}
                 aria-current={selected && repositoryPath(selected) === path ? "true" : undefined}
-                disabled={approvalBusy}
                 onClick={() => select(repo)}
                 sx={{ width: "100%", textAlign: "left", alignItems: "flex-start" }}
               >
                 <Box sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
                   <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: "center", flexWrap: "wrap" }}>
                     <Typography variant="body2" sx={{ fontWeight: 600 }}>{repo.owner}/{repo.name}</Typography>
-                    <Chip label={accessLabel(repo)} color={repo.allowed ? "success" : "warning"} size="small" variant="outlined" />
+                    <Chip label={repo.allowed ? "Listed in factory" : "Not listed in factory"} color={repo.allowed ? "success" : "warning"} size="small" variant="outlined" />
                     {repo.private ? <Chip label="Private" size="small" variant="outlined" /> : null}
                     {repo.fork ? <Chip label="Fork" size="small" variant="outlined" /> : null}
                     {repo.archived ? <Chip label="Archived" size="small" variant="outlined" /> : null}
@@ -213,7 +206,7 @@ export function RepositoryPicker({
       maxWidth="sm"
       slotProps={{ paper: { sx: { m: { xs: 1, sm: 4 }, width: { xs: "calc(100% - 16px)", sm: "100%" }, maxHeight: "calc(100dvh - 32px)" } } }}
       aria-labelledby={`${id}-title`}
-      onClose={() => { if (!approvalBusy) onCancel(); }}
+      onClose={onCancel}
     >
       <DialogTitle id={`${id}-title`} sx={{ pb: 1 }}>Choose repository</DialogTitle>
       <DialogContent dividers sx={{ display: "flex", flexDirection: "column", minHeight: 0, py: 0 }}>
@@ -222,7 +215,7 @@ export function RepositoryPicker({
           {selected && !draft ? (
             <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: "center", flexWrap: "wrap", overflowWrap: "anywhere", mt: 0.5 }}>
               <Typography variant="body2">Selected · {repositoryPath(selected)}</Typography>
-              <Chip size="small" variant="outlined" color={selected.allowed ? "success" : "warning"} label={accessLabel(selected)} />
+              <Chip size="small" variant="outlined" color={selected.allowed ? "success" : "warning"} label={selected.allowed ? "Listed in factory" : "Not listed in factory"} />
             </Stack>
           ) : null}
           {hostOptions.length > 1 ? (
@@ -230,7 +223,6 @@ export function RepositoryPicker({
               id={`${id}-host`}
               label="Code host"
               value={searchHost}
-              disabled={approvalBusy}
               onChange={(event) => {
                 setCodeHost(event.target.value);
                 updateSearch("");
@@ -246,7 +238,6 @@ export function RepositoryPicker({
             placeholder="Name, owner/name or URL"
             autoComplete="off"
             value={input}
-            disabled={approvalBusy}
             onChange={(event) => updateSearch(event.target.value)}
             onKeyDown={navigate}
             slotProps={{
@@ -265,14 +256,14 @@ export function RepositoryPicker({
         <Stack spacing={1} ref={list} id={`${id}-results`} sx={{ overflowY: "auto", minHeight: 84, pb: 1.5 }}>
           {current?.error ? <Notice tone="bad">{current.error}</Notice> : null}
           {credentialFailure && github ? <Notice tone="warn">GitHub could not authenticate or grant access to the configured credential.</Notice> : null}
-          {data ? <Typography variant="body2" color="text.secondary">{credentialText(data)}</Typography> : null}
+          {data && addingToFactory ? <Typography variant="body2" color="text.secondary">{credentialText(data)}</Typography> : null}
           {connect ? <Hint sx={{ mb: 0 }}>For private repositories, check the GitHub App or token under Access → Code hosts.</Hint> : null}
           {data?.notes.length ? <Notice tone="warn">{data.notes.map((note, index) => <div key={index}>{note}</div>)}</Notice> : null}
           {current?.error || data?.notes.length ? (
-            <Box><Button disabled={approvalBusy} onClick={() => { setActive(-1); setRequest((n) => n + 1); }}>Retry search</Button></Box>
+            <Box><Button onClick={() => { setActive(-1); setRequest((n) => n + 1); }}>Retry search</Button></Box>
           ) : null}
           {data && !visible.length && !credentialFailure ? (
-            <Hint sx={{ mb: 0 }}>{q ? "No repositories matched." : "Enter a name or paste a repository URL."}</Hint>
+            <Hint sx={{ mb: 0 }}>{q ? "No repositories matched." : addingToFactory ? "Enter a name or paste a repository URL." : "No repositories are listed for this factory on this host."}</Hint>
           ) : null}
           {recentRepos.length ? <Typography variant="subtitle2">Recent</Typography> : null}
           {resultList("Recent", recentRepos, 0)}
@@ -280,18 +271,14 @@ export function RepositoryPicker({
         </Stack>
       </DialogContent>
       <Box sx={{ flexShrink: 0, px: 3, pt: latestDraft ? 1.5 : 0, maxHeight: "45dvh", overflowY: "auto" }}>
-        {latestDraft?.allowed ? <Button onClick={() => onChoose(latestDraft)}>Select repository</Button> : latestDraft ? (
-          <RepositoryApproval
-            key={repositoryPath(latestDraft)}
-            target={target}
-            repo={latestDraft}
-            onAllowed={onAllowed}
-            busy={approvalBusy}
-            setBusy={setApprovalBusy}
-          />
+        {latestDraft && !latestDraft.allowed ? (
+          <Notice tone="warn">
+            This repository must be added to the factory before it can be used.{" "}
+            <A href={atForge(target.forge.id, factory, "/configuration/repositories")}>Edit factory repositories</A>
+          </Notice>
         ) : null}
       </Box>
-      <DialogActions sx={{ px: 3 }}><Button disabled={approvalBusy} onClick={onCancel}>Cancel</Button></DialogActions>
+      <DialogActions sx={{ px: 3 }}><Button onClick={onCancel}>Cancel</Button></DialogActions>
     </Dialog>
   );
 }

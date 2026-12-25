@@ -77,27 +77,6 @@ pub(crate) async fn body_bytes(req: Request) -> Result<axum::body::Bytes, Respon
     })
 }
 
-/// The raw body of a request that says it is a form (`application/x-www-form-urlencoded`), up to
-/// 1 MiB. Only Slack's signed deliveries take one.
-pub(crate) async fn form_bytes(req: Request) -> Result<axum::body::Bytes, Response> {
-    axum::body::to_bytes(req.into_body(), MAX_BODY).await.map_err(|_| {
-        problem(
-            StatusCode::BAD_REQUEST,
-            "the body is too large or unreadable",
-            json!({}),
-        )
-    })
-}
-
-/// Whether `headers` say the body is a form.
-pub(crate) fn is_form(headers: &axum::http::HeaderMap) -> bool {
-    headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(';').next())
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/x-www-form-urlencoded"))
-}
-
 /// The `n`th path segment, percent-decoded.
 pub(crate) fn segment(req: &Request, n: usize) -> String {
     let raw = req.uri().path().split('/').nth(n).unwrap_or("");
@@ -249,6 +228,56 @@ pub async fn create_run(state: Arc<AppState>, req: Request) -> Response {
             r
         }
         Err(r) => r,
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RerunMode {
+    All,
+    Failed,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RerunRequest {
+    mode: RerunMode,
+}
+
+pub async fn rerun(state: Arc<AppState>, req: Request) -> Response {
+    let ctx = factory_ctx(&req);
+    if !ctx.enabled {
+        return problem(StatusCode::CONFLICT, "enable the factory before rerunning", json!({}));
+    }
+    let id = segment(&req, 4);
+    let request: RerunRequest = match body(req).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let root = ctx.root.clone();
+    let Ok(checked) = tokio::task::spawn_blocking(move || validate::check(&root)).await else {
+        return problem(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "validation failed unexpectedly",
+            json!({}),
+        );
+    };
+    match tx(&state, move |tx, env| {
+        run_in_factory(tx, &id, &ctx.id)?;
+        let new_run = runs::rerun(
+            tx,
+            env,
+            &ctx.id,
+            &checked,
+            &id,
+            matches!(request.mode, RerunMode::Failed),
+        )?;
+        runs::run_view(tx, &new_run, env.now)
+    })
+    .await
+    {
+        Ok(view) => (StatusCode::CREATED, axum::Json(view)).into_response(),
+        Err(response) => response,
     }
 }
 
@@ -843,7 +872,7 @@ pub async fn claim_session(state: Arc<AppState>, req: Request) -> Response {
         runs::ClaimOutcome::Claimed(c) => *c,
     };
     // Phase 10: git credentials, minted now and never stored. A failure fails the attempt.
-    let git = match crate::contrib::session_credentials(&state, &c.run_id, &c.factory, &c.packet).await {
+    let git = match crate::contrib::session_credentials(&state, &c.run_id, &c.factory, &c.packet, local).await {
         Ok(g) => g,
         Err(why) => {
             let (sid, lease) = (c.session_id.clone(), c.lease_id.clone());
@@ -1138,10 +1167,6 @@ pub async fn submit_session_result(state: Arc<AppState>, req: Request) -> Respon
     .await;
     match res {
         Ok((a, run, kind)) => {
-            // Phase 10: a stage with `x-forge.openPullRequest` opens its pull request now.
-            if kind == "stage" {
-                crate::contrib::open_pending(&state, Some(run.clone())).await;
-            }
             // A stored visit, or a run that reached `done`, is scored before the runner hears back.
             if kind != "scorer" {
                 score_client(&state, &run).await;

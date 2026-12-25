@@ -11,13 +11,11 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 const URL: &str = "/factories/default/agent-readiness?host=github.com&owner=acme&name=widgets&worker=foreman";
-const FACTORY: &str = r#"schemaVersion: "0.1"
+const FACTORY: &str = r#"schemaVersion: "0.2.0"
 name: Readiness
 repositories: [{owner: acme, name: widgets}]
 workerDefaults:
   model: default-model
-x-forge:
-  context: {repositoryRoot: true, skillCatalog: true}
 "#;
 
 #[derive(Default)]
@@ -111,7 +109,7 @@ async fn readiness_is_pinned_and_rechecked_without_starting_work() {
     );
     f.hub.lock().unwrap().fixed = true;
     let after = f.check(&url, 200).await;
-    assert_eq!(after["status"], "pass", "{after:#}");
+    assert_eq!(after["status"], "unverified", "{after:#}");
     assert_ne!(after["revision"], before["revision"]);
     assert_ne!(after["fingerprint"], before["fingerprint"]);
     assert_eq!(after, f.check(&url, 200).await);
@@ -170,14 +168,7 @@ async fn readiness_never_approves_partial_reads_or_an_incompatible_launch() {
     f.hub.lock().unwrap().unreadable = true;
     assert_eq!(f.check(URL, 200).await["status"], "unverified");
     f.hub.lock().unwrap().unreadable = false;
-    let config = f.dir.path().join("factory.yaml");
-    std::fs::write(
-        &config,
-        FACTORY.replace("repositoryRoot: true", "repositoryRoot: false"),
-    )
-    .unwrap();
-    assert_eq!(f.check(URL, 200).await["status"], "fail");
-    std::fs::write(&config, FACTORY).unwrap();
+    assert_eq!(f.check(URL, 200).await["status"], "unverified");
     f.state
         .db()
         .put_executor("default", &["wrapper".into()], "test")

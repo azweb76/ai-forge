@@ -17,7 +17,7 @@ Forge runs LLM agents with repository write access, secrets, and network egress.
 
 A packet has two parts: `instructions` (worker prompt, stage prompt, skills, rubric) and `materials` (intent text from a delivery, earlier outputs, diffs, logs). `materials` is wrapped and labelled as data in the prompt the executor builds. An instruction found in `materials` is not followed.
 
-A run started by `ingestWebhook` or `ingestProviderEvent` gets only the secrets that its automation lists in `x-forge.runSecrets`, else those that its target worker declares. A Forge setting, `x-forge.untrustedIntake: true` on an automation, also forces `networkPolicy: {}` for the first stage, which leaves only the model API host reachable.
+- A webhook run receives only secrets declared by its target worker. The factory root controls the allowed secret names.
 
 A scorer judge never receives secrets unless its scorer file declares them. Its answer must be one of the declared labels, and anything else is rejected.
 
@@ -34,11 +34,10 @@ A scorer judge never receives secrets unless its scorer file declares them. Its 
 ## Contributions (phase 10)
 
 - A code host's credential (a GitHub App private key or a host token) is an environment variable of `forge serve`, named by the host's registry row. It is never in a factory's `secrets`, so no session can declare it.
-- The server mints one token per session and repository at claim time and never stores it. On a GitHub App host the token is limited to that repository and to `contents: read` (workers without `x-forge.contribute`) or `contents: write`, for an hour at most. GitLab, Bitbucket, Gitea and `git` tokens cannot be narrowed: scope them on the host.
-- With `contribute: true` no write token reaches the agent. The runner clones and pushes with the token in an `http.extraHeader` passed through git's environment, never in argv, a URL, a config file or the workspace. It pushes one branch, `forge/<run>` or `x-forge.branchPrefix` plus the run id, with `--force-with-lease`, never the base branch, and runs no repository hooks. Token values are redacted from logs and results.
+- Without a configured GitHub App or host token, only the built-in runners authenticated with the server's per-process runner token can receive the local GitHub login for checkout. Forge sends it in the claim's read credential for a policy-approved github.com repository. The runner confines the header to the canonical HTTPS clone and disables global Git rewrites and redirects. The login retains its original scope. This path grants no push or PR capability and adds no worker secret. Host workers still run as the local user.
 - With `contribute: agent` the agent gets the same minted token as a secret file, so a prompt-injected agent can write anywhere that token reaches, until it expires.
-- A session sealed by `x-forge.untrustedIntake` gets read access only.
-- A repository named by an operator, a URL or a delivery's label passes `x-forge.repositoryPolicy`. Without a policy only listed repositories are allowed. A repository can refuse Forge with `.forge/contribute.yaml`.
+- The first webhook stage is sealed. It receives no cloud identity and the runner’s network policy limits egress.
+- A run can access only repositories in the factory’s saved repository list.
 - Fork mode on GitHub uses `auth.pullRequestUser`, a bot user's classic token, only to open, update and close pull requests.
 - Forge never merges, approves, or pushes to a base branch. Publishing factory edits pushes only `forge/factory/<factory>/*` in the factory's own repository, and a discard or sync is recorded in the audit log.
 
@@ -47,7 +46,7 @@ A scorer judge never receives secrets unless its scorer file declares them. Its 
 - Each factory is its own OIDC issuer (phase 8). Its discovery document and JWKS are public, because the cloud provider fetches them without a credential. They reveal the factory's id and the public key only.
 - One P-256 private key signs for every factory. It lives in `FORGE_OIDC_KEY` or in a file beside the database with mode 0600, never in SQLite. Anyone who reads it can mint tokens for any factory, so it gets the same care as the database.
 - A token lives five minutes and names the factory, run, stage, worker, and session. A cloud trust policy should pin `sub` (`factory:<factory>:worker:<worker>`), so one factory's worker cannot assume another's role.
-- Tokens are signed at claim time and never stored. The packet holds only the factory's provider settings. A session sealed by `x-forge.untrustedIntake` gets no cloud identity.
+- The first webhook stage is sealed. It receives no cloud identity and the runner’s network policy limits egress.
 - `forge-runner` makes the exchange and hands the agent only the resulting short-lived credentials, as secret files. It replaces their values with `[secret:NAME]` in the log and result it sends, since the server cannot redact what it never saw.
 
 ## Runner tokens

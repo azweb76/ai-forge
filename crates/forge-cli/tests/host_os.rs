@@ -132,7 +132,7 @@ fn a_host_runner_runs_a_session_for_its_own_os() {
     write(
         &factory,
         "factory.yaml",
-        "schemaVersion: \"0.1\"\nname: Native\nrepositories: []\nworkerDefaults:\n  model: default-model\n  runner: native\n",
+        "schemaVersion: \"0.2.0\"\nname: Native\nrepositories: []\nworkerDefaults:\n  model: default-model\n  runner: native\n",
     );
     write(
         &factory,

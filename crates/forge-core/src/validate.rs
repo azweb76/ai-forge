@@ -19,13 +19,17 @@ pub struct Checked {
     pub report: Report,
 }
 
+pub(crate) fn missing_secret_message(name: &str) -> String {
+    format!("secret `{name}` is not in factory.yaml secrets, so Forge will not send it")
+}
+
 pub fn check(root: &Path) -> Checked {
     let mut sink = Sink::default();
     let tree = loader::load(root, &mut sink);
     let mut blueprint = None;
     if let Some(f) = tree.factory.as_ref().and_then(|f| f.data.as_ref()) {
         match f.value.get("schemaVersion") {
-            Some(Value::String(v)) if v == "0.1" => {
+            Some(Value::String(v)) if v == "0.2.0" => {
                 let mut c = Ctx::new(&tree, f, &mut sink);
                 c.run();
                 blueprint = c.blueprint;
@@ -38,11 +42,8 @@ pub fn check(root: &Path) -> Checked {
                 "/schemaVersion",
                 f.pos("/schemaVersion"),
                 match other {
-                    None => "factory.yaml has no schemaVersion; this server reads 0.1".to_string(),
-                    Some(Value::Number(n)) if n.to_string() == "0.1" => {
-                        "schemaVersion is the number 0.1; write it as the string \"0.1\"".to_string()
-                    }
-                    Some(v) => format!("schemaVersion is {v}; this server reads \"0.1\""),
+                    None => "factory.yaml has no schemaVersion; this server reads 0.2.0".to_string(),
+                    Some(v) => format!("schemaVersion is {v}; this server reads \"0.2.0\""),
                 },
             ),
         }
@@ -191,288 +192,62 @@ impl<'a> Ctx<'a> {
 
     fn run(&mut self) {
         self.schema_checks();
+        self.runtime_capabilities();
         self.repositories();
         self.workers();
         self.blueprint_rules();
         self.automations();
-        self.intake_providers();
-        self.forge_hosts();
         self.webhooks();
         self.scorers();
         self.suites();
         self.secrets_and_mcp();
         self.skills();
-        self.context();
-        self.budget();
-        self.status_thresholds();
-        self.contributions();
     }
 
-    // ---- contributions (phase 10) -------------------------------------------------------
-
-    /// `x-forge.repositoryPolicy` and `x-forge.branchPrefix` in `factory.yaml`, each worker's
-    /// `x-forge.contribute`, each stage's `x-forge.openPullRequest`, and each automation's
-    /// `x-forge.repository` and `x-forge.repositoryLabels`.
-    fn contributions(&mut self) {
-        let f = self.f;
-        for (ptr, msg) in crate::hosts::check_policy(&f.value) {
-            self.err("x-forge-repository-policy", FACTORY, Some(f), &ptr, msg);
-        }
-        if let Some(p) = f.value.pointer("/x-forge/branchPrefix")
-            && !p.as_str().is_some_and(crate::hosts::branch_prefix_ok)
-        {
-            self.err(
-                "x-forge-branch-prefix",
-                FACTORY,
-                Some(f),
-                "/x-forge/branchPrefix",
-                "x-forge.branchPrefix must be a plain branch prefix, such as `forge/`",
-            );
-        }
-        let t = self.tree;
-        let mut contributing = false;
-        for w in &t.workers {
-            let Some(m) = &w.data else { continue };
-            let v = m.front.value.pointer("/x-forge/contribute");
-            match v {
-                None | Some(Value::Bool(_)) => {}
-                Some(Value::String(s)) if s == "agent" || s == "managed" => {}
-                Some(_) => self.err(
-                    "x-forge-contribute",
-                    &w.file,
-                    Some(&m.front),
-                    "/x-forge/contribute",
-                    "x-forge.contribute must be true, false or `agent`",
-                ),
-            }
-            if crate::hosts::Contribute::of(&m.front.value) != crate::hosts::Contribute::None {
-                contributing = true;
-            }
-        }
-        let stages: Vec<(String, Value)> = self
-            .blueprint
-            .as_ref()
-            .map(|bp| {
-                bp.stages
-                    .iter()
-                    .filter_map(|st| f.value.pointer(&st.pointer).map(|n| (st.pointer.clone(), n.clone())))
-                    .collect()
-            })
-            .unwrap_or_default();
-        for (ptr, node) in stages {
-            let Some(o) = node.pointer("/x-forge/openPullRequest") else {
-                continue;
-            };
-            let base = format!("{ptr}/x-forge/openPullRequest");
-            let Some(map) = o.as_object() else {
-                self.err(
-                    "x-forge-open-pull-request",
-                    FACTORY,
-                    Some(f),
-                    &base,
-                    "x-forge.openPullRequest must be a mapping",
-                );
-                continue;
-            };
-            for (k, v) in map {
-                let ok = match k.as_str() {
-                    "title" => v.is_string(),
-                    "draft" => v.is_boolean(),
-                    "labels" | "reviewers" => v.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
-                    _ => {
-                        self.warn(
-                            "x-forge-open-pull-request",
-                            FACTORY,
-                            Some(f),
-                            &format!("{base}/{k}"),
-                            format!("x-forge.openPullRequest.{k} is not a setting the server knows; it is ignored"),
-                        );
-                        true
+    fn runtime_capabilities(&mut self) {
+        fn inspect(value: &Value, pointer: &str, unsupported: &mut Vec<(String, &'static str)>) {
+            if let Some(fields) = value.as_object() {
+                for (key, child) in fields {
+                    let path = format!("{pointer}/{}", escape_pointer(key));
+                    match key.as_str() {
+                        "x-forge" => unsupported.push((path, "Forge-specific extensions have been removed")),
+                        "hooks" if child.as_array().is_some_and(|hooks| !hooks.is_empty()) =>
+                            unsupported.push((path, "this runtime cannot enforce hook sources")),
+                        "extends" if pointer.is_empty() || pointer == "/blueprint" ||
+                            (pointer.starts_with("/blueprint/") && pointer.contains("/stages/")) =>
+                            unsupported.push((path, "this runtime cannot resolve imported factory components")),
+                        _ => inspect(child, &path, unsupported),
                     }
-                };
-                if !ok {
-                    self.err(
-                        "x-forge-open-pull-request",
-                        FACTORY,
-                        Some(f),
-                        &format!("{base}/{k}"),
-                        format!("x-forge.openPullRequest.{k} has the wrong type"),
-                    );
                 }
-            }
-            if !contributing {
-                self.warn(
-                    "x-forge-open-pull-request",
-                    FACTORY,
-                    Some(f),
-                    &base,
-                    "a stage opens a pull request, but no worker sets x-forge.contribute, so no branch is ever pushed",
-                );
-            }
-        }
-        for a in &t.automations {
-            let Some(m) = &a.data else { continue };
-            let v = &m.front.value;
-            if let Some(r) = v.pointer("/x-forge/repository")
-                && r.as_str() != Some("delivery")
-            {
-                self.err(
-                    "x-forge-repository",
-                    &a.file,
-                    Some(&m.front),
-                    "/x-forge/repository",
-                    "x-forge.repository must be `delivery`",
-                );
-            }
-            if let Some(l) = v.pointer("/x-forge/repositoryLabels") {
-                let prefix_ok = l.get("prefix").is_none_or(Value::is_string);
-                let map_ok = l.get("map").is_none_or(|m| {
-                    m.as_object().is_some_and(|m| {
-                        m.values()
-                            .all(|t| t.as_str().is_some_and(|t| crate::hosts::parse_path(t).is_ok()))
-                    })
-                });
-                if !l.is_object() || !prefix_ok || !map_ok {
-                    self.err(
-                        "x-forge-repository-labels",
-                        &a.file,
-                        Some(&m.front),
-                        "/x-forge/repositoryLabels",
-                        "x-forge.repositoryLabels takes `prefix` (a string) and `map` (label to host/owner/name)",
-                    );
+            } else if let Some(entries) = value.as_array() {
+                for (i, child) in entries.iter().enumerate() {
+                    inspect(child, &format!("{pointer}/{i}"), unsupported);
                 }
             }
         }
-    }
 
-    fn context(&mut self) {
-        let f = self.f;
-        let Some(context) = f.value.pointer("/x-forge/context") else {
-            return;
-        };
-        let Some(settings) = context.as_object() else {
-            self.err(
-                "context",
-                FACTORY,
-                Some(f),
-                "/x-forge/context",
-                "x-forge.context must be a mapping",
-            );
-            return;
-        };
-        for (key, value) in settings {
-            let pointer = format!("/x-forge/context/{key}");
-            match key.as_str() {
-                "repositoryRoot" | "skillCatalog" if !value.is_boolean() => {
-                    self.err(
-                        "context",
-                        FACTORY,
-                        Some(f),
-                        &pointer,
-                        format!("{key} must be a boolean"),
-                    );
-                }
-                "directory"
-                    if context["repositoryRoot"] != true
-                        || !value.as_str().is_some_and(crate::runs::plain_context_directory) =>
-                {
-                    self.err(
-                        "context-directory",
-                        FACTORY,
-                        Some(f),
-                        &pointer,
-                        "directory requires repositoryRoot: true and a relative directory inside the checkout",
-                    );
-                }
-                "repositoryRoot" | "skillCatalog" | "directory" => {}
-                _ => self.warn(
-                    "context",
-                    FACTORY,
-                    Some(f),
-                    &pointer,
-                    format!("Unknown context setting {key} is ignored"),
-                ),
+        let tree = self.tree;
+        let mut documents = vec![(FACTORY, self.f)];
+        documents.extend(tree.workers.iter().filter_map(|r| r.data.as_ref().map(|m| (r.file.as_str(), &m.front))));
+        documents.extend(tree.automations.iter().filter_map(|r| r.data.as_ref().map(|m| (r.file.as_str(), &m.front))));
+        documents.extend(tree.scorers.iter().filter_map(|r| r.data.as_ref().map(|m| (r.file.as_str(), &m.front))));
+        documents.extend(tree.runners.iter().filter_map(|r| r.data.as_ref().map(|doc| (r.file.as_str(), doc))));
+        documents.extend(tree.webhooks.iter().filter_map(|r| r.data.as_ref().map(|doc| (r.file.as_str(), doc))));
+        for suite in &tree.suites {
+            if let Some(doc) = &suite.suite.data {
+                documents.push((suite.suite.file.as_str(), doc));
+            }
+            documents.extend(suite.tasks.iter().filter_map(|task| task.data.as_ref().map(|doc| (task.file.as_str(), doc))));
+        }
+        for (file, doc) in documents {
+            let mut unsupported = Vec::new();
+            inspect(&doc.value, "", &mut unsupported);
+            for (pointer, message) in unsupported {
+                self.err("unsupported-factory-capability", file, Some(doc), &pointer, message);
             }
         }
-    }
-
-    // ---- x-forge.status (phase 11) ----------------------------------------------------------
-
-    /// `x-forge.status` holds the fleet health thresholds: positive whole numbers.
-    fn status_thresholds(&mut self) {
-        let f = self.f;
-        let Some(b) = f.value.pointer("/x-forge/status") else {
-            return;
-        };
-        let Some(map) = b.as_object() else {
-            self.err(
-                "x-forge-status",
-                FACTORY,
-                Some(f),
-                "/x-forge/status",
-                "x-forge.status must be a mapping",
-            );
-            return;
-        };
-        for (k, v) in map {
-            let ptr = format!("/x-forge/status/{k}");
-            if !crate::fleet::THRESHOLD_KEYS.contains(&k.as_str()) {
-                self.warn(
-                    "x-forge-status",
-                    FACTORY,
-                    Some(f),
-                    &ptr,
-                    format!("x-forge.status.{k} is not a threshold the server knows; it is ignored"),
-                );
-            } else if v.as_i64().is_none_or(|n| n <= 0) {
-                self.err(
-                    "x-forge-status",
-                    FACTORY,
-                    Some(f),
-                    &ptr,
-                    format!("x-forge.status.{k} must be a positive whole number"),
-                );
-            }
-        }
-    }
-
-    // ---- x-forge.budget (phase 2) -----------------------------------------------------------
-
-    /// `x-forge.budget` holds positive whole numbers for the three limits the run engine knows.
-    fn budget(&mut self) {
-        let f = self.f;
-        let Some(b) = f.value.pointer("/x-forge/budget") else {
-            return;
-        };
-        let Some(map) = b.as_object() else {
-            self.err(
-                "x-forge-budget",
-                FACTORY,
-                Some(f),
-                "/x-forge/budget",
-                "x-forge.budget must be a mapping",
-            );
-            return;
-        };
-        for (k, v) in map {
-            let ptr = format!("/x-forge/budget/{k}");
-            if !["maxStageVisits", "maxAttemptsPerVisit", "maxWallClockMinutes"].contains(&k.as_str()) {
-                self.warn(
-                    "x-forge-budget",
-                    FACTORY,
-                    Some(f),
-                    &ptr,
-                    format!("x-forge.budget.{k} is not a budget the server knows; it is ignored"),
-                );
-            } else if v.as_i64().is_none_or(|n| n <= 0) {
-                self.err(
-                    "x-forge-budget",
-                    FACTORY,
-                    Some(f),
-                    &ptr,
-                    format!("x-forge.budget.{k} must be a positive whole number"),
-                );
-            }
+        if tree.root.join("imports").is_dir() {
+            self.err("unsupported-factory-capability", "imports", None, "", "this runtime cannot resolve imported factory components");
         }
     }
 
@@ -656,7 +431,7 @@ impl<'a> Ctx<'a> {
     fn workers(&mut self) {
         let t = self.tree;
         let f = self.f;
-        self.runner_ref(FACTORY, f, "/workerDefaults/runner");
+        self.runner_ref(FACTORY, f, &format!("/{}/runner", crate::resolve::worker_defaults_key(&f.value)));
         self.runner_ref(FACTORY, f, "/scorerDefaults/runner");
 
         if t.workers.is_empty() {
@@ -706,7 +481,19 @@ impl<'a> Ctx<'a> {
         }
 
         let has_blueprint = f.value.get("blueprint").is_some();
-        let defaults_harness = f.value.pointer("/workerDefaults/harness").is_some_and(Value::is_object);
+        let defaults_key = crate::resolve::worker_defaults_key(&f.value);
+        for worker in &t.workers {
+            let Some(markdown) = &worker.data else { continue };
+            if crate::resolve::resolve(&f.value, &worker.id, &markdown.front.value)
+                .is_err_and(|error| error.ends_with("has no model or harness to inherit"))
+            {
+                self.err(
+                    "model-xor-harness", FACTORY, Some(f), &format!("/{defaults_key}"),
+                    format!("worker `{}` needs a model or harness in its definition or the factory defaults", worker.id),
+                );
+            }
+        }
+        let defaults_harness = f.value[crate::resolve::worker_defaults_key(&f.value)]["harness"].is_object();
         for w in &t.workers {
             let Some(m) = &w.data else { continue };
             let doc = &m.front;
@@ -1097,122 +884,9 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Each provider an automation trigger names, other than `webhook` and `schedule`, needs
-    /// `x-forge.providers.<provider>.secretName`, and `slack`, `linear` and `jira` also need their
-    /// type under `integrations`; otherwise the server refuses every event from them.
-    fn intake_providers(&mut self) {
-        let t = self.tree;
-        let f = self.f;
-        let integrations: Vec<String> = f
-            .value
-            .get("integrations")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|i| s(i, "type"))
-            .collect();
-        for a in &t.automations {
-            let Some(m) = &a.data else { continue };
-            let doc = &m.front;
-            let Some(triggers) = doc.value.get("triggers").and_then(Value::as_array) else {
-                continue;
-            };
-            let mut seen: BTreeSet<String> = BTreeSet::new();
-            for (i, tr) in triggers.iter().enumerate() {
-                let Some(provider) = s(tr, "provider") else { continue };
-                if matches!(provider.as_str(), "webhook" | "schedule") || !seen.insert(provider.clone()) {
-                    continue;
-                }
-                let tp = format!("/triggers/{i}/provider");
-                // Only the providers the server takes events from are checked here.
-                if !crate::intake::EVENT_PROVIDERS.contains(&provider.as_str()) {
-                    continue;
-                }
-                if !matches!(provider.as_str(), "github" | "gitlab") && !integrations.contains(&provider) {
-                    self.warn(
-                        "provider-integration",
-                        &a.file,
-                        Some(doc),
-                        &tp,
-                        format!(
-                            "factory.yaml does not list `{provider}` under integrations, so the server takes no {provider} events and this trigger never fires"
-                        ),
-                    );
-                }
-                let named = f
-                    .value
-                    .pointer(&format!("/x-forge/providers/{provider}/secretName"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|n| !n.trim().is_empty());
-                if !named {
-                    self.warn(
-                        "provider-secret",
-                        &a.file,
-                        Some(doc),
-                        &tp,
-                        format!(
-                            "factory.yaml has no x-forge.providers.{provider}.secretName, so the server refuses every {provider} event and this trigger never fires"
-                        ),
-                    );
-                }
-            }
-        }
-    }
-
-    /// `x-forge.forgeHosts` maps a host name to a kind of code host. A value that names no kind
-    /// is ignored by the server, so the host stays unknown.
-    fn forge_hosts(&mut self) {
-        let f = self.f;
-        let Some(v) = f.value.pointer("/x-forge/forgeHosts") else {
-            return;
-        };
-        let Some(map) = v.as_object() else {
-            self.err(
-                "x-forge-forge-hosts",
-                FACTORY,
-                Some(f),
-                "/x-forge/forgeHosts",
-                "x-forge.forgeHosts must map host names to a kind of code host",
-            );
-            return;
-        };
-        let kinds = crate::hosts::KINDS.join(", ");
-        for (host, kind) in map {
-            let ptr = format!("/x-forge/forgeHosts/{}", escape_pointer(host));
-            let ok = kind.as_str().is_some_and(|k| crate::hosts::KINDS.contains(&k));
-            if !ok {
-                self.err(
-                    "x-forge-forge-hosts",
-                    FACTORY,
-                    Some(f),
-                    &ptr,
-                    format!("x-forge.forgeHosts.{host} must be one of {kinds}; the server ignores any other value"),
-                );
-            }
-            if host.contains(['/', '@']) || host.trim().is_empty() {
-                self.err(
-                    "x-forge-forge-hosts",
-                    FACTORY,
-                    Some(f),
-                    &ptr,
-                    format!("`{host}` must be a bare host name, such as git.example.com"),
-                );
-            }
-        }
-    }
-
-    /// A delivery's run holds only `x-forge.runSecrets`, else its target worker's secrets. Warns
-    /// when a stage the run can reach needs a secret outside that cap.
+    /// A webhook run inherits the target worker's secret cap.
     fn run_secrets(&mut self, file: &str, doc: &Document, worker: Option<&str>, stage: Option<&str>) {
         let v = &doc.value;
-        let named = crate::runs::run_secrets(v);
-        if let Some(list) = v.pointer("/x-forge/runSecrets").and_then(Value::as_array) {
-            for (i, name) in list.iter().enumerate() {
-                if let Some(name) = name.as_str() {
-                    self.secret(file, doc, &format!("/x-forge/runSecrets/{i}"), name);
-                }
-            }
-        }
         let external = v
             .get("triggers")
             .and_then(Value::as_array)
@@ -1282,33 +956,25 @@ impl<'a> Ctx<'a> {
                 ));
             }
         }
-        let cap = match named {
-            Some(c) => c,
-            None => match (stage, &target) {
-                (Some(st), _) => match bp.and_then(|b| b.stage(st)) {
-                    Some(s) => resolved(&s.worker.clone()),
-                    None => return,
-                },
-                (None, Some(w)) => resolved(w),
-                _ => return,
+        let cap = match (stage, &target) {
+            (Some(st), _) => match bp.and_then(|b| b.stage(st)) {
+                Some(s) => resolved(&s.worker),
+                None => return,
             },
+            (None, Some(w)) => resolved(w),
+            _ => return,
         };
         let mut seen = BTreeSet::new();
         for (place, w) in reach {
             for secret in resolved(&w) {
                 if !cap.contains(&secret) && seen.insert((w.clone(), secret.clone())) {
-                    let pointer = if v.pointer("/x-forge/runSecrets").is_some() {
-                        "/x-forge/runSecrets"
-                    } else {
-                        ""
-                    };
                     self.warn(
                         "run-secrets-cap",
                         file,
                         Some(doc),
-                        pointer,
+                        "",
                         format!(
-                            "{place} uses worker `{w}`, which needs secret `{secret}`, but a run this automation starts from a delivery holds only [{}]; add it to x-forge.runSecrets if the stage should have it",
+                            "{place} uses worker `{w}`, which needs secret `{secret}`, but a run this automation starts from a delivery holds only [{}]",
                             cap.join(", ")
                         ),
                     );
@@ -1661,7 +1327,10 @@ impl<'a> Ctx<'a> {
 
         // (file, document, pointers to secret-bearing places)
         let mut places: Vec<(&str, &Document, &'static str)> =
-            vec![(FACTORY, f, "/workerDefaults"), (FACTORY, f, "/scorerDefaults")];
+            vec![
+                (FACTORY, f, if f.value.get("workerDefaults").is_some() { "/workerDefaults" } else { "/agentDefaults" }),
+                (FACTORY, f, "/scorerDefaults"),
+            ];
         for w in &t.workers {
             if let Some(m) = &w.data {
                 places.push((&w.file, &m.front, ""));
@@ -1740,7 +1409,7 @@ impl<'a> Ctx<'a> {
                 file,
                 Some(doc),
                 pointer,
-                format!("secret `{name}` is not in factory.yaml secrets, so Forge will not send it"),
+                missing_secret_message(name),
             );
         }
     }

@@ -61,7 +61,6 @@ export default function Access() {
         </SelectField>
       ) : null}
       <OperatorTokens key={`op-${forge.id}`} forge={forge} api={forge.api!} />
-      <RunnerTokens key={`rt-${forge.id}`} api={forge.api!} />
       {hasContributions(forge.phases) ? <CodeHosts key={`ch-${forge.id}`} api={forge.api!} /> : null}
       {forge.id === null ? <ForgeLinks api={forge.api!} /> : null}
     </>
@@ -195,135 +194,6 @@ function OperatorTokens({ forge, api }: { forge: Forge; api: Client }) {
   );
 }
 
-function RunnerTokens({ api }: { api: Client }) {
-  const [tokens, setTokens] = useState<Schemas["RunnerTokenView"][] | null>(null);
-  const [endpoints, setEndpoints] = useState<Schemas["EndpointView"][]>([]);
-  const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [tokenEnv, setTokenEnv] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [created, setCreated] = useState<Schemas["RunnerTokenCreated"] | null>(null);
-  const load = useCallback(async () => {
-    const [t, r] = await Promise.all([api.GET("/runner-tokens", { params: { query: { kind: "all" } } }), api.GET("/runners", {})]);
-    if (t.data) setTokens(t.data.tokens);
-    else setError(describe(t.error));
-    if (r.data) setEndpoints(r.data.endpoints.filter((e) => e.shared));
-  }, [api]);
-  useEffect(() => {
-    void load();
-  }, [load]);
-  async function create(e: FormEvent) {
-    e.preventDefault();
-    setError(null);
-    const { data, error } = await api.POST("/runner-tokens", { body: { endpoints: [...picked], tokenEnv: tokenEnv.trim() || undefined } });
-    if (data) {
-      setCreated(data);
-      setPicked(new Set());
-      await load();
-    } else setError(describe(error));
-  }
-  async function revoke(id: string) {
-    if (!window.confirm(`Revoke runner token ${id}? Runners that use it get 401 at once.`)) return;
-    const { error } = await api.DELETE("/runner-tokens/{tokenId}", { params: { path: { tokenId: id } } });
-    if (error) setError(describe(error));
-    await load();
-  }
-  return (
-    <Panel label="Runner tokens">
-      <Typography variant="h2" gutterBottom>
-        Runner tokens
-      </Typography>
-      <Hint>
-        A shared token serves several shared endpoints from one runner. An endpoint token belongs to one endpoint and is issued
-        on the factory&apos;s Runners page.
-      </Hint>
-      {error ? <Notice tone="bad">{error}</Notice> : null}
-      {created ? <Shown created={created} onClose={() => setCreated(null)} /> : null}
-      {tokens === null ? (
-        <Hint>Loading…</Hint>
-      ) : tokens.length === 0 ? (
-        <Hint>No runner token yet.</Hint>
-      ) : (
-        <DataTable label="Runner tokens">
-          <TableHead>
-            <TableRow>
-              <TableCell>Id</TableCell>
-              <TableCell>Kind</TableCell>
-              <TableCell>Endpoints</TableCell>
-              <TableCell>Variable</TableCell>
-              <TableCell>Created</TableCell>
-              <TableCell>State</TableCell>
-              <TableCell />
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {tokens.map((t) => (
-              <TableRow key={t.id}>
-                <TableCell>
-                  <code>{t.id}</code>
-                </TableCell>
-                <TableCell>{t.kind ?? "shared"}</TableCell>
-                <TableCell>{t.endpoints.map((e) => `${e.factory}/${e.name}`).join(", ")}</TableCell>
-                <TableCell>
-                  <code>{t.tokenEnv}</code>
-                </TableCell>
-                <TableCell>
-                  <When at={t.createdAt} />
-                </TableCell>
-                <TableCell>{t.revokedAt ? <Tone tone="bad">revoked</Tone> : "active"}</TableCell>
-                <TableCell>
-                  {t.revokedAt ? null : (
-                    <Button startIcon={<DeleteOutlined />} size="small" color="error" onClick={() => revoke(t.id)}>
-                      Revoke
-                    </Button>
-                  )}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </DataTable>
-      )}
-      <form onSubmit={create}>
-        <Typography variant="h3" sx={{ mt: 3, mb: 1 }}>
-          New shared runner token
-        </Typography>
-        {endpoints.length === 0 ? (
-          <Hint>No endpoint is shared. Share one from its factory&apos;s Runners page first.</Hint>
-        ) : (
-          <>
-            <Stack direction="row" useFlexGap sx={{ flexWrap: "wrap" }} aria-label="Shared endpoints">
-              {endpoints.map((e) => {
-                const key = `${e.factory}/${e.name}`;
-                return (
-                  <FormControlLabel
-                    key={key}
-                    control={
-                      <Checkbox
-                        checked={picked.has(key)}
-                        onChange={(ev) => {
-                          const next = new Set(picked);
-                          if (ev.target.checked) next.add(key);
-                          else next.delete(key);
-                          setPicked(next);
-                        }}
-                      />
-                    }
-                    label={key}
-                  />
-                );
-              })}
-            </Stack>
-            <Field id="runner-token-env" label="Token variable (optional)" value={tokenEnv} onChange={(e) => setTokenEnv(e.target.value)} placeholder="FORGE_RUNNER_TOKEN" sx={{ maxWidth: 360 }} />
-            <Button startIcon={<Add />} variant="contained" type="submit" disabled={picked.size === 0} sx={{ mt: 1 }}>
-              Create shared token
-            </Button>
-          </>
-        )}
-      </form>
-    </Panel>
-  );
-}
-
-/** Links to other forges, stored on this forge so that everyone who opens this console sees them. */
 function ForgeLinks({ api }: { api: Client }) {
   const { refresh } = useForges();
   const [links, setLinks] = useState<Schemas["ForgeLink"][] | null>(null);
@@ -405,9 +275,9 @@ function ForgeLinks({ api }: { api: Client }) {
           Link a forge
         </Typography>
         <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
-          <Field id="link-id" label="Id" value={id} onChange={(e) => setId(e.target.value)} placeholder="eu-west" />
-          <Field id="link-label" label="Label" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="EU west" />
-          <Field id="link-url" label="Base URL" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://forge-eu.example.com" />
+          <Field id="link-id" name="id" label="Linked Forge ID" value={id} onChange={(e) => setId(e.target.value)} placeholder="eu-west" />
+          <Field id="link-label" name="label" label="Linked Forge display name" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="EU west" />
+          <Field id="link-url" name="url" label="Linked Forge base URL" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://forge-eu.example.com" />
         </Stack>
         <Button startIcon={<AddLink />} variant="contained" type="submit" disabled={!id.trim() || !url.trim()} sx={{ mt: 1 }}>
           Link forge

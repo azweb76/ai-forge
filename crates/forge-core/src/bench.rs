@@ -28,54 +28,6 @@ pub const CORRECTNESS: &str = "forge:correctness";
 /// The configuration name of a trial in a suite that declares no configurations.
 pub const DEFAULT_CONFIGURATION: &str = "default";
 
-fn model_api(key: &str) -> Option<&'static str> {
-    match key {
-        "ANTHROPIC_API_KEY" => Some("api.anthropic.com"),
-        "OPENAI_API_KEY" => Some("api.openai.com"),
-        "GEMINI_API_KEY" => Some("generativelanguage.googleapis.com"),
-        _ => None,
-    }
-}
-
-/// Apply the same constraints to every worker and judge of an opt-in grounding
-/// trial. The runner receives no git credential, cloud identity or MCP config.
-/// The normal runner network policy still applies to denied model hosts.
-pub(crate) fn isolate(packet: &mut Map<String, Value>, secrets: &mut Vec<String>) {
-    packet.insert("grounding".into(), json!(true));
-    packet.remove("contribute");
-    packet.remove("cloud");
-    packet.insert("mcpServers".into(), json!({}));
-    let mut policy = json!({"allowedHosts":[]});
-    if let Some(denied) = packet.get("networkPolicy").and_then(|p| p.get("deniedHosts")) {
-        policy["deniedHosts"] = denied.clone();
-    }
-    packet.insert("networkPolicy".into(), policy);
-    if let Some(hosts) = packet.get_mut("modelHosts").and_then(Value::as_array_mut) {
-        hosts.retain(|h| {
-            matches!(
-                h.as_str(),
-                Some("api.anthropic.com" | "api.openai.com" | "generativelanguage.googleapis.com")
-            )
-        });
-    }
-    let auth = packet
-        .get("harness")
-        .and_then(|h| h.pointer("/auth/secretName"))
-        .and_then(Value::as_str);
-    let judge = packet.get("scorer").and_then(Value::as_str) == Some(CORRECTNESS);
-    secrets.retain(|s| {
-        (judge || Some(s.as_str()) == auth)
-            && model_api(s).is_some_and(|host| {
-                packet
-                    .get("modelHosts")
-                    .and_then(Value::as_array)
-                    .is_some_and(|hosts| hosts.iter().any(|h| h == host))
-            })
-    });
-    packet.insert("secrets".into(), json!(secrets));
-}
-
-/// The `createBenchmarkTrial` request body.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrialRequest {
@@ -104,8 +56,7 @@ pub struct Plan {
     /// The correctness judge, resolved now: model, runner, its runner file, MCP servers, network
     /// policy, and the task's success criteria.
     pub judge: Value,
-    /// The configuration's `x-forge.factoryRef`: a git ref of the factory to run instead.
-    pub factory_ref: Option<String>,
+
 }
 
 fn invalid(checked: &Checked) -> EngineError {
@@ -127,24 +78,6 @@ fn text(v: &Value, key: &str) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .map(str::to_string)
-}
-
-/// The code forge for a `startingRepoRefs` host: `x-forge.forgeHosts` in `factory.yaml`, then
-/// the public hosts of GitHub, GitLab and Bitbucket.
-fn forge_for_host(factory: &Value, host: &str) -> Option<String> {
-    if let Some(f) = factory
-        .pointer("/x-forge/forgeHosts")
-        .and_then(|m| m.get(host))
-        .and_then(Value::as_str)
-    {
-        return Some(f.to_string());
-    }
-    match host {
-        "github.com" => Some("github".into()),
-        "gitlab.com" => Some("gitlab".into()),
-        "bitbucket.org" => Some("bitbucket".into()),
-        _ => None,
-    }
 }
 
 /// Reads the task's `startingRepoRefs` as `{ codeForge, owner, name, ref }`.
@@ -195,18 +128,12 @@ fn starting_refs(factory: &Value, task: &Value, file: &str) -> R<Vec<Value>> {
         };
         let forge = match (forge, host) {
             (Some(f), _) => f,
-            (None, Some(h)) => match forge_for_host(factory, &h) {
-                Some(f) => f,
-                None => {
-                    bad.push(diagnostic(
-                        "starting-repo-host",
-                        file,
-                        &pointer,
-                        format!("no code forge is known for host `{h}`; map it in factory.yaml x-forge.forgeHosts"),
-                    ));
-                    continue;
-                }
-            },
+            (None, Some(h)) => crate::hosts::listed_repositories(factory)
+                .into_iter()
+                .find(|(forge, named_owner, named_repo, _)| {
+                    crate::hosts::host_for_forge(forge) == h && *named_owner == owner && *named_repo == name
+                })
+                .map_or(h, |(forge, _, _, _)| forge),
             (None, None) => unreachable!("one form or the other"),
         };
         out.push(json!({
@@ -275,7 +202,7 @@ pub fn plan(checked: &Checked, suite: &str, req: &TrialRequest) -> R<Plan> {
         },
     };
 
-    let mut front = if let Some(w) = text(&doc, "worker") {
+    let front = if let Some(w) = text(&doc, "worker") {
         json!({ "worker": w })
     } else if let Some(st) = text(&doc, "stage") {
         json!({ "stage": st })
@@ -295,24 +222,6 @@ pub fn plan(checked: &Checked, suite: &str, req: &TrialRequest) -> R<Plan> {
         overrides.insert(w, Value::Object(m));
     }
     let refs = starting_refs(&factory, &tdoc, &task.file)?;
-    if let Some(option) = doc.pointer("/x-forge/grounding") {
-        if !option.is_boolean() {
-            return Err(EngineError::BadRequest("x-forge.grounding must be a boolean".into()));
-        }
-        if option == true {
-            if refs.is_empty()
-                || refs.iter().any(|r| {
-                    let sha = r["ref"].as_str().unwrap_or_default();
-                    !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|b| b.is_ascii_hexdigit())
-                })
-            {
-                return Err(EngineError::BadRequest(
-                    "Grounding trials require full commit IDs in startingRepoRefs.".into(),
-                ));
-            }
-            front["grounding"] = json!(true);
-        }
-    }
 
     let cs = doc.get("correctnessScorer").cloned().unwrap_or(json!({}));
     let defaults = factory.get("scorerDefaults").cloned().unwrap_or(json!({}));
@@ -333,32 +242,16 @@ pub fn plan(checked: &Checked, suite: &str, req: &TrialRequest) -> R<Plan> {
             .and_then(|x| x.data.as_ref())
             .map(|d| d.value.clone())
     });
-    let mut judge = json!({
+    let judge = json!({
         "model": model,
         "runner": runner,
         "runnerSpec": runner_spec,
         "mcpServers": defaults.get("mcpServers").filter(|v| v.is_object()).cloned().unwrap_or(json!({})),
         "networkPolicy": factory.get("networkPolicy").filter(|v| v.is_object()).cloned(),
-        "modelHosts": crate::resolve::model_hosts(&factory, crate::resolve::DEFAULT_EXECUTOR),
+        "modelHosts": crate::resolve::model_hosts(crate::resolve::DEFAULT_EXECUTOR),
         "criteria": text(&tdoc, "successCriteria").unwrap_or_default(),
         "file": file,
     });
-    // The correctness judge has no harness auth. Only an explicitly declared
-    // model key for its configured API can reach this opt-in judge.
-    if front["grounding"] == true
-        && let Some(allowed) = factory["secrets"].as_array()
-        && let Some(names) = defaults["secrets"].as_array()
-        && let Some(hosts) = judge["modelHosts"].as_array()
-        && let Some(key) = names.iter().find(|name| {
-            allowed.contains(name)
-                && name
-                    .as_str()
-                    .and_then(model_api)
-                    .is_some_and(|api| hosts.iter().any(|h| h == api))
-        })
-    {
-        judge["modelSecret"] = key.clone();
-    }
     Ok(Plan {
         suite: suite.to_string(),
         suite_name: text(&doc, "name").unwrap_or_else(|| suite.to_string()),
@@ -370,24 +263,16 @@ pub fn plan(checked: &Checked, suite: &str, req: &TrialRequest) -> R<Plan> {
         overrides,
         refs,
         judge,
-        factory_ref: config
-            .pointer("/x-forge/factoryRef")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_string),
     })
 }
 
-/// Starts the trial's run on `checked` (the live tree, or the tree at the configuration's
-/// `x-forge.factoryRef`) and stores the trial. `factory_commit` is the commit that ref resolved
-/// to, when there is one. Returns the trial's view.
+/// Starts the trial against the factory's current checked definition.
 pub fn create(
     tx: &Transaction,
     env: &Env,
     factory: &str,
     checked: &Checked,
     plan: &Plan,
-    factory_commit: Option<String>,
 ) -> R<Value> {
     let executors = runs::load_executors(tx, factory)?;
     let Some(judge_argv) = executors.get(resolve::DEFAULT_EXECUTOR).cloned() else {
@@ -426,25 +311,6 @@ pub fn create(
         schedule: None,
     };
     let run = runs::create_run(tx, env, factory, checked, &request, Some(origin))?;
-    if plan.front["grounding"] == true {
-        // Fail before committing the run if the trial or its judge needs a
-        // host runner. A host executor can inherit the operator's git login.
-        let judge = plan.judge["runner"].as_str().unwrap_or(runs::HOST_RUNNER);
-        if let Some(why) = runs::provider_refuses("docker", judge, plan.judge.get("runnerSpec")) {
-            return Err(EngineError::Unprocessable(
-                format!("Grounding judge needs Docker. {why}"),
-                vec![],
-            ));
-        }
-    }
-    if let Some(c) = &factory_commit {
-        // A tree checked out from a ref is not a git checkout itself; the snapshot keeps its commit.
-        tx.execute(
-            "UPDATE factory_snapshots SET git_commit = ?2
-             WHERE id = (SELECT snapshot_id FROM runs WHERE id = ?1) AND git_commit IS NULL",
-            params![run, c],
-        )?;
-    }
     let (hash, commit, mut execs, mut runners) = runs::run_record(tx, &run)?;
     // The judge's harness and runner are part of what the trial ran.
     execs.insert(resolve::DEFAULT_EXECUTOR.to_string(), judge_argv);
@@ -466,9 +332,9 @@ pub fn create(
             plan.configuration,
             run,
             Value::Array(plan.refs.clone()).to_string(),
-            factory_commit.or(commit),
+            commit,
             hash,
-            plan.factory_ref,
+            Option::<String>::None,
             json!(execs).to_string(),
             json!(runners).to_string(),
             plan.judge.to_string(),
@@ -659,7 +525,7 @@ pub fn view(conn: &Connection, id: &str, now: i64) -> R<Value> {
 }
 
 /// Where two trials' records differ, apart from the configuration under test: a configuration
-/// with `x-forge.factoryRef` runs another revision on purpose, a harness or runner that only one
+/// A harness or runner that only one
 /// trial uses is the configuration's choice, and a runner's image is compared by digest when
 /// both runners reported one.
 pub fn differences(a: &Value, b: &Value) -> Vec<String> {

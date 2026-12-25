@@ -1,5 +1,6 @@
 //! Factories (phase 4b): one forge hosts several factory trees, each with a short id.
 
+use crate::runs::EngineError;
 use std::path::{Component, Path, PathBuf};
 
 /// A factory id: lower-case letters, digits and `-`, 1 to 40 characters, starting with a letter
@@ -35,6 +36,40 @@ pub fn absolute(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// A new factory is stored next to the server database, under factories/<id>.
+pub(crate) fn managed_root(db: &Path) -> PathBuf {
+    absolute(db.parent().unwrap_or_else(|| Path::new("."))).join("factories")
+}
+
+pub(crate) fn create_factory_directory(root: &Path, directory: &Path) -> Result<(), EngineError> {
+    match std::fs::create_dir(root) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => {
+            return Err(EngineError::Conflict(format!(
+                "could not create the factories directory {}: {error}",
+                root.display()
+            )));
+        }
+    }
+    if !std::fs::symlink_metadata(root).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(EngineError::Conflict(format!(
+            "{} must be a real directory",
+            root.display()
+        )));
+    }
+    std::fs::create_dir(directory).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            EngineError::Conflict(format!(
+                "{} already exists. Import it explicitly to use it.",
+                directory.display()
+            ))
+        } else {
+            EngineError::Conflict(format!("could not create {}: {error}", directory.display()))
+        }
+    })
 }
 
 /// The `name` in a factory's `factory.yaml`, when it has one.

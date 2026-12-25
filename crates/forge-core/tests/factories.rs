@@ -2,6 +2,42 @@
 
 mod common;
 
+#[tokio::test]
+async fn adding_without_a_source_creates_a_subdirectory_beside_the_database() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = forge_core::factories::absolute(temp.path());
+    let existing = base.join("existing");
+    std::fs::create_dir(&existing).unwrap();
+    let db = base.join("forge.sqlite");
+    let config = server::Config::build(None, None, db.to_str(), None, None, None).unwrap();
+    let state = state_on(config, &existing, server::Options::default());
+    let app = server::app(state);
+    let add = |id: &'static str| {
+        let uri = format!("/factories/{id}");
+        let request = authed("PUT", &uri)
+            .header("content-type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        send_json(&app, request)
+    };
+    let (response, factory) = add("planning").await;
+    assert_eq!(response.status(), 201, "{factory}");
+    let location = base.join("factories/planning");
+    assert_eq!(factory["source"], location.to_str().unwrap());
+    assert!(location.is_dir());
+    std::fs::write(location.join("existing.txt"), "keep this").unwrap();
+    assert_eq!(add("planning").await.0.status(), 409);
+    assert_eq!(
+        std::fs::read_to_string(location.join("existing.txt")).unwrap(),
+        "keep this"
+    );
+
+    let occupied = base.join("factories/occupied");
+    std::fs::create_dir(&occupied).unwrap();
+    assert_eq!(add("occupied").await.0.status(), 409);
+    assert!(occupied.is_dir());
+}
+
 use axum::Router;
 use axum::body::Body;
 use common::*;

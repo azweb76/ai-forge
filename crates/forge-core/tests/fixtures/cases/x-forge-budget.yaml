@@ -1,7 +1,7 @@
 # x-forge.budget limits are positive whole numbers.
 base: minimal
 expect:
-  - {severity: error, rule: x-forge-budget}
+  - {severity: error, rule: unsupported-factory-capability}
 patch:
   - file: factory.yaml
     replace: "repositories: []\n"

@@ -71,7 +71,7 @@ flowchart TB
 - A code host's credential (a GitHub App key or a host token) is an environment variable of `forge serve`, named by the code host row, never in a factory's `secrets`, so no session can ask for it.
 - The server mints a token per session and repository when a runner claims it, and never stores it. On a GitHub App host it is limited to that repository, `contents: read` or `contents: write`, for at most an hour.
 - With `contribute: true` the agent never sees a write token: the runner pushes one branch, the run's own, with `--force-with-lease`, never the base branch, with the token in git's environment, never in argv, a URL or a file. With `contribute: agent` the agent holds the token until it expires.
-- A repository named by an operator, a URL or an issue label must pass `x-forge.repositoryPolicy`. A repository can refuse Forge with `.forge/contribute.yaml`.
+- A run can access only repositories in the factory’s saved repository list.
 - Forge never merges, approves, or pushes to a base branch.
 
 ## Fencing the agent
@@ -85,8 +85,8 @@ flowchart TB
 ## Untrusted text
 
 - A packet has **instructions** (worker, stage, skill and automation prompts) and **materials** (the intent from an event, earlier outputs, diffs, logs). Materials are wrapped and labelled as data, and an instruction found in them is not followed.
-- A run from an event gets only the automation's `x-forge.runSecrets`, or its target worker's secrets.
-- `x-forge.untrustedIntake: true` seals the first stage that works: no network but the model API, read-only repository access, no cloud identity.
+- A webhook run receives only secrets declared by its target worker. The factory root controls the allowed secret names.
+- The first webhook stage is sealed. It receives no cloud identity and the runner’s network policy limits egress.
 - A scorer's judge gets no secrets unless its file declares them, and must answer with one of its labels.
 - A gate with a `when` sentence opens on an agent's judgement. A review that must always happen needs a gate with no `when`; `forge validate` lists every `when` gate.
 

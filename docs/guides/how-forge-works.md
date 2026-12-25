@@ -7,7 +7,7 @@ group: Start here
 
 # How Forge works
 
-Forge is a control plane for [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec) v0.1. You describe a software team as files, a **factory**: who the workers are, what each one is told, and the order of the work, its **blueprint**. You hand Forge a request, and Forge walks it through the blueprint, one **stage** at a time. Each stage runs as an agent on a **runner**, in a fresh checkout of the repositories the work needs. People answer **gates** along the way and merge the pull request at the end. Forge never merges.
+Forge is a control plane for [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec) v0.2.0. You describe a software team as files, a **factory**: who the workers are, what each one is told, and the order of the work, its **blueprint**. You hand Forge a request, and Forge walks it through the blueprint, one **stage** at a time. Each stage runs as an agent on a **runner**, in a fresh checkout of the repositories the work needs. People answer **gates** along the way and merge the pull request at the end. Forge never merges.
 
 ## The pieces
 
@@ -136,7 +136,13 @@ stateDiagram-v2
 
 A session waits as `ready` until a runner claims it, is `preparing` while the runner clones and runs setup, `running` while the agent works, and `finished` or `failed` after. A runner holds a **lease** on the session and renews it with heartbeats. If the runner stops answering, the lease runs out and the session is ready again for another runner. A failed attempt is retried until the worker's visit has failed `maxAttemptsPerVisit` times (3 by default); then the run fails.
 
-Every run has a budget in `x-forge.budget`: at most `maxStageVisits` visits (25), `maxAttemptsPerVisit` attempts per visit (3), and `maxWallClockMinutes` (240). Time spent `gated` does not count.
+Every run is limited to 25 stage visits, 3 attempts per visit, and 240 minutes of running time. Time spent waiting at a gate does not count.
+
+### Rerun a failed run
+
+Open the failed manual run in the console. **Rerun all** starts a new run from the beginning with the same intent and repositories. **Rerun failed** restarts the failed stage and then follows the blueprint. It keeps earlier outputs and answered gates. Gates reached from the failed stage onward need fresh answers. Both choices keep the original run and use the current executors.
+
+Use **Rerun all** if the factory definition changed, the failure did not belong to a runnable stage, or earlier repository changes cannot be restored. Reruns use clean workspaces.
 
 ## Packets: what an agent is told
 

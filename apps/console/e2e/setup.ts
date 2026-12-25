@@ -1,5 +1,5 @@
 // Starts `forge serve` (with the console from apps/console/out) on a copy of
-// examples/spec-driven that runs on the host runner, a `forge agent`, and one run.
+// examples/spec-driven that runs on the built-in host runner.
 import { spawn, execFileSync } from "node:child_process";
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -106,7 +106,11 @@ export default async function setup() {
       FORGE_FACTORY: factory,
       FORGE_DB: join(root, "forge.sqlite"),
       FORGE_CONSOLE_DIR: consoleDir,
-      FORGE_LOCAL_RUNNERS: "off",
+      FORGE_LOCAL_RUNNERS: "on",
+      HOSTNAME: "e2e-machine",
+      FORGE_DOCKER: join(root, "no-docker"),
+      FORGE_AGENT_REPO_URL: `file://${root}/srv/{owner}/{name}.git`,
+      FORGE_RUNNER_ALLOWED_EXECUTABLES: "/bin/sh",
       FORGE_EXECUTORS: JSON.stringify({ "claude-code": ["/bin/sh", script], default: ["/bin/sh", script] }),
       GITHUB_TOKEN: "ghp_e2e",
       ANTHROPIC_API_KEY: "sk-e2e",
@@ -116,13 +120,11 @@ export default async function setup() {
     stdio: ["ignore", "inherit", "pipe"],
   });
   let token = "";
-  let runner = "";
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("forge serve did not start")), 20_000);
     const lines = createInterface({ input: serve.stderr! });
     lines.on("line", (line) => {
       if (line.startsWith("forge_op_")) token = line.trim();
-      else if (line.startsWith("forge_rn_")) runner = line.trim();
       else process.stderr.write(`[serve] ${line}\n`);
       if (line.includes("listening on")) {
         clearTimeout(timer);
@@ -141,27 +143,14 @@ export default async function setup() {
     }
   }
 
-  const agent = spawn(forge, ["agent", "--machine", "e2e-machine", "--workdir", join(root, "agent"), "--poll-seconds", "1"], {
-    env: {
-      ...process.env,
-      FORGE_API: api,
-      FORGE_RUNNER_TOKEN: runner,
-      FORGE_RUNNER_ALLOWED_EXECUTABLES: "/bin/sh",
-      FORGE_AGENT_REPO_URL: `file://${root}/srv/{owner}/{name}.git`,
-    },
-    stdio: ["ignore", "inherit", "inherit"],
-  });
-
   const state: E2EState = {
     api,
     token,
-    runner,
     factory,
-    pids: [agent.pid!, serve.pid!],
+    pids: [serve.pid!],
     root,
   };
   mkdirSync(dirname(stateFile), { recursive: true });
   writeFileSync(stateFile, JSON.stringify(state, null, 2));
   serve.unref();
-  agent.unref();
 }

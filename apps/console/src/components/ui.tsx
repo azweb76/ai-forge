@@ -100,7 +100,7 @@ export function HealthChip({ health, reasons }: { health: string; reasons?: { me
 }
 
 /** Calls `fn` now and every `ms` while the tab is visible. */
-export function useVisiblePoll(fn: () => Promise<void> | void, ms: number, deps: unknown[] = []) {
+export function useVisiblePoll(fn: (signal: AbortSignal) => Promise<void> | void, ms: number, deps: unknown[] = []) {
   const [visible, setVisible] = useState(true);
   useEffect(() => {
     const read = () => setVisible(document.visibilityState !== "hidden");
@@ -124,23 +124,23 @@ export function age(iso?: string | null, until?: number): string {
 }
 
 /** Calls `fn` now and every `ms` while `active` holds. */
-export function usePoll(fn: () => Promise<void> | void, ms: number, active = true, deps: unknown[] = []) {
+export function usePoll(fn: (signal: AbortSignal) => Promise<void> | void, ms: number, active = true, deps: unknown[] = []) {
   const saved = useRef(fn);
   saved.current = fn;
   useEffect(() => {
     if (!active) return;
-    let stopped = false;
+    const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = async () => {
       try {
-        await saved.current();
+        await saved.current(controller.signal);
       } finally {
-        if (!stopped) timer = setTimeout(tick, ms);
+        if (!controller.signal.aborted) timer = setTimeout(tick, ms);
       }
     };
     void tick();
     return () => {
-      stopped = true;
+      controller.abort();
       if (timer) clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -31,11 +31,10 @@ export interface paths {
         };
         get?: never;
         /**
-         * Add a factory or change one.
-         * @description Creates the factory, or changes its directory or `enabled` flag. The directory must exist
-         *     on the server's host. Two factories may not share a directory, and one factory's directory
-         *     may not sit inside another's (409). `enabled: false` refuses `createRun` and lets runs in
-         *     progress finish. A removed factory's id cannot be used again. Phase 4b.
+         * Register a factory directory.
+         * @description Omit the source to create a new factory under factories/<id> beside the database.
+         *     To import or change the registration to an existing directory, provide its path.
+         *     Factories cannot share or overlap directories. Removed factory IDs cannot be reused.
          */
         put: operations["putFactory"];
         post?: never;
@@ -67,6 +66,7 @@ export interface paths {
         put?: never;
         /**
          * Issue a runner token for shared endpoints in several factories.
+         * @deprecated
          * @description Issues a token bound to every listed endpoint. Each endpoint must exist and have
          *     `shared: true` (422 otherwise), and all must have the same provider. Turning `shared` off on
          *     an endpoint removes it from every shared token. The token is shown once. Phase 4b.
@@ -90,6 +90,7 @@ export interface paths {
         post?: never;
         /**
          * Revoke a runner token.
+         * @deprecated
          * @description Revokes the token at once: its next request gets 401, and the sessions it holds lose
          *     their lease when it expires. Give at least the first 8 characters of its id. Phase 4b;
          *     from phase 11 it also revokes an endpoint's own token.
@@ -158,7 +159,7 @@ export interface paths {
         /**
          * Validate the factory tree.
          * @description Loads the factory's tree and reports schema failures and the cross-file invariants of
-         *     Open Factory Spec v0.1 §5. A factory with errors still returns 200; `valid` is false.
+         *     Open Factory Spec v0.2.0 §5. A factory with errors still returns 200; `valid` is false.
          */
         post: operations["validateFactory"];
         delete?: never;
@@ -271,6 +272,29 @@ export interface paths {
         get: operations["getRun"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/factories/{factory}/runs/{runId}/rerun": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Fork a failed manual run.
+         * @description Creates a new run with the same intent and repository selection. All starts at the
+         *     beginning. Failed restarts the failed stage using completed earlier outputs and answered
+         *     gates. It requires the same factory snapshot and a stage whose prior repository state can
+         *     be reconstructed. Both modes use current executors and leave the original run intact.
+         */
+        post: operations["rerun"];
         delete?: never;
         options?: never;
         head?: never;
@@ -499,6 +523,7 @@ export interface paths {
         get?: never;
         /**
          * Set the agent argv for a harness type.
+         * @deprecated
          * @description Replaces the command `forge agent` runs for workers whose `harness.type` is `harness`
          *     (`default` covers the rest), and records which operator token changed it and when. On
          *     start, `FORGE_EXECUTORS` sets only harness types that have no row yet or that it set
@@ -508,6 +533,7 @@ export interface paths {
         post?: never;
         /**
          * Clear the factory's executor for a harness type.
+         * @deprecated
          * @description Removes the factory's own row, so the forge-wide default applies. Phase 11.
          */
         delete: operations["deleteExecutor"];
@@ -532,6 +558,7 @@ export interface paths {
         get: operations["getRunnerEndpoint"];
         /**
          * Configure a runner endpoint, and issue its token when asked or when it has none.
+         * @deprecated
          * @description Binds the runner name to a provider. A new endpoint, one whose token was revoked, or a
          *     request with `rotateToken` gets a new runner token, which replaces the name's old token
          *     and is shown once. Otherwise the endpoint keeps its token, so changing the provider,
@@ -543,6 +570,7 @@ export interface paths {
         post?: never;
         /**
          * Remove a runner endpoint.
+         * @deprecated
          * @description Removes the endpoint. Its own token stops working, shared tokens lose it, and a shared
          *     token left with no endpoint is revoked. Refused (409) while a session holds a lease on
          *     it. Phase 11.
@@ -595,43 +623,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Receive an event from a first-party provider such as GitHub, GitLab, Slack, Linear or Jira.
-         * @description Authenticated by the provider's signature, not a Forge credential. Each factory has its
-         *     own URL, and its secret is the value of the environment variable that `factory.yaml`
-         *     names in `x-forge.providers.<provider>.secretName`. A bad or missing signature is 401
-         *     and writes nothing. Signatures are checked with a constant-time compare.
-         *
-         *     - `github` (phase 5): `X-Hub-Signature-256`; `X-GitHub-Delivery` is the idempotency key.
-         *       `issues` with action `labeled` is the Forge event `issue_labeled`. Other events are
-         *       recorded as `unsupported`. A `ping` is answered and not recorded.
-         *     - `gitlab` (phase 8): the project's secret token, unchanged, in `X-Gitlab-Token`;
-         *       `X-Gitlab-Event-UUID` is the idempotency key. Merge requests and issues are
-         *       `merge_request_<action>` and `issue_<action>` in the past tense, such as
-         *       `merge_request_opened`; comments are `note_created` and pushes `push`. Other kinds
-         *       are recorded as `unsupported`.
-         *     - `slack` (phase 8): the Events API's `X-Slack-Signature` over
-         *       `v0:{X-Slack-Request-Timestamp}:{body}`, at most 5 minutes old. The event is the inner
-         *       `event.type`, such as `app_mention`; `event_id` is the idempotency key. A
-         *       `url_verification` request is answered with its `challenge` (200) and not recorded.
-         *       Slash commands and interactive payloads come as signed `application/x-www-form-urlencoded`
-         *       forms, under the same signature (the request body below documents only JSON, since the
-         *       generated clients take one media type). A slash command is the event `slash_command`; an
-         *       interaction is its own `type` (`block_actions`, `view_submission`, `shortcut`,
-         *       `message_action`). `trigger_id` is the idempotency key. Both are answered 200, as Slack
-         *       asks, and a slash command's answer carries `text` for the person who typed it.
-         *     - `linear` (phase 8): `Linear-Signature`, hex HMAC-SHA256 of the body, and
-         *       `webhookTimestamp` at most 5 minutes old. The event is the payload's `type` and
-         *       `action` in snake case, such as `issue_created`; `Linear-Delivery` is the idempotency
-         *       key.
-         *     - `jira` (phase 8): `X-Hub-Signature` as `sha256=<hex>`. The event is `webhookEvent`
-         *       without its `jira:` prefix, such as `issue_created`;
-         *       `X-Atlassian-Webhook-Identifier` is the idempotency key.
-         *
-         *     Slack, Linear and Jira events are taken only when the factory lists the provider under
-         *     `integrations` (404 otherwise). Each event is dispatched through `createRun` to each
-         *     enabled automation with a trigger for that provider and event whose filter matches.
-         */
+        /** Retired provider endpoint. Use a factory webhook. */
         post: operations["ingestProviderEvent"];
         delete?: never;
         options?: never;
@@ -773,8 +765,8 @@ export interface paths {
          *     intent is the task's `prompt`; it starts where the suite targets (`worker`, `stage`, or the
          *     whole task for `scopeMode: task`, which needs no blueprint), with the configuration's
          *     `model` or `harness` for the workers it names, and each repository in `startingRepoRefs`
-         *     checked out at its commit. A configuration with `x-forge.factoryRef` runs the factory as it
-         *     is at that git ref. When the run is `done`, Forge's correctness judge grades it against the
+         *     checked out at its commit. Each pinned repository must be in the factory's list.
+         *     When the run is `done`, Forge's correctness judge grades it against the
          *     task's `successCriteria` and stores `pass` or `fail` on the trial. A disabled factory
          *     answers 409.
          */
@@ -1028,6 +1020,7 @@ export interface paths {
         get?: never;
         /**
          * Set the forge-wide executor for a harness type.
+         * @deprecated
          * @description Sets the argv every factory without its own row uses for this harness type (or
          *     `default`). A row `FORGE_EXECUTORS` set is replaced, and kept on the next restart. Phase 11.
          */
@@ -1214,7 +1207,7 @@ export interface paths {
          *     `q`, with the repository `q` names exactly (`owner/name`, `host/owner/name` or a URL) first.
          *     A `forge serve` that runs its own runners searches github.com as the user signed in to
          *     `gh` when the host has no credential. Each repository says whether this factory may work
-         *     on it: listed in `factory.yaml` `repositories`, or allowed by `x-forge.repositoryPolicy`.
+         *     on it: listed in `factory.yaml` `repositories`.
          *     GitHub, GitLab and Gitea hosts only (422 for others). A search the host refuses is
          *     reported in `notes`, not as an error. Phase 10.
          */
@@ -1261,6 +1254,7 @@ export interface paths {
         put?: never;
         /**
          * Publish the console's edits as a pull request.
+         * @deprecated
          * @description Commits the changed files under the factory's directory, and only those, on
          *     `forge/factory/<factory>/<change>`, pushes the branch with a credential minted for the
          *     factory's repository, and opens the pull request to `baseBranch`, or updates the open one.
@@ -1286,6 +1280,7 @@ export interface paths {
         post?: never;
         /**
          * Discard a change.
+         * @deprecated
          * @description Resets the factory's tree to `baseBranch` and closes the change's pull request when it is
          *     open. Runs already started keep their snapshots. Phase 10.
          */
@@ -1306,6 +1301,7 @@ export interface paths {
         put?: never;
         /**
          * Fast-forward the factory's tree to its base branch.
+         * @deprecated
          * @description Fetches `baseBranch` and fast-forwards the tree, for commits merged from outside Forge.
          *     Refused (409) while the factory has a pending change or uncommitted edits. Phase 10.
          */
@@ -1613,9 +1609,8 @@ export interface components {
             /** @description What the run should do. It reaches packets as material, never as instructions. */
             intent: string;
             /**
-             * @description Repositories to prepare besides the factory's own: a deferred one the factory lists,
-             *     or, with phase 10, any repository `x-forge.repositoryPolicy` allows, named by host or
-             *     URL.
+             * @description Listed factory repositories to prepare for this run. A deferred checkout may be
+             *     selected by owner and name, host, or URL.
              */
             repositories?: components["schemas"]["RepositoryTarget"][];
             /**
@@ -1647,11 +1642,11 @@ export interface components {
             /** @description The clone URL from the code host. `FORGE_AGENT_REPO_URL` on the runner wins over it. */
             cloneUrl?: string;
             /**
-             * @description How a contribution to this repository is pushed, from `x-forge.repositoryPolicy.write`.
+             * @description How a contribution to this repository is pushed.
              * @enum {string}
              */
             write?: "direct" | "fork" | "auto";
-            /** @description `listed`, or the `repositoryPolicy.allow` pattern that let the run target it. */
+            /** @description `listed` when the factory configuration allows the checkout. */
             policy?: string;
             /** @description The branch the pull request targets, when the run named one. */
             base?: string;
@@ -1744,7 +1739,7 @@ export interface components {
             factoryCommit?: string;
             /** @description The content hash of the factory snapshot the run used. */
             snapshot: string;
-            /** @description The configuration's `x-forge.factoryRef`, when it ran another revision. */
+            /** @description Historical factory revision reference. */
             factoryRef?: string;
             /** @description The executor argv template for each harness the trial uses, the judge's included. */
             executors: {
@@ -1869,9 +1864,7 @@ export interface components {
          *     trigger and filter match. `duplicate` repeats an earlier delivery id. `disabled` came to a
          *     disabled factory or webhook. `unsupported` is an event Forge does not dispatch yet.
          *     `failed` matched, but no run could start (see `detail`). `ping` is GitHub's test delivery.
-         *     `no-repository` matched an automation with `x-forge.repository: delivery` whose delivery
-         *     named no repository and had no fallback (phase 10). `tracked` is a pull request event
-         *     that moved one of Forge's contributions (phase 10).
+         *     `no-repository` and `tracked` describe historical deliveries.
          * @enum {string}
          */
         DeliveryStatus: "dispatched" | "no-match" | "no-repository" | "duplicate" | "disabled" | "unsupported" | "tracked" | "failed" | "ping";
@@ -2321,8 +2314,7 @@ export interface components {
                 [key: string]: unknown;
             } | null;
             /**
-             * @description The hosts the session's harness calls for its model: `x-forge.modelHosts.<executor>` in
-             *     `factory.yaml`, else the hosts Forge knows for that harness type. They are platform
+             * @description The model API hosts Forge knows for the session's harness type. They are platform
              *     egress, so a `networkPolicy` that allows no other host, `{}` included, still allows
              *     them; only `deniedHosts` refuses them. Absent when none is known.
              */
@@ -2657,7 +2649,7 @@ export interface components {
             next?: string;
             /**
              * @description The URL of a pull request the agent opened, recorded on the run; or, for a stage with
-             *     `x-forge.openPullRequest` (phase 10), the `title` and `body` of the pull request Forge
+             *     An existing pull request, with its title and body when supplied.
              *     opens.
              */
             pullRequest?: string | components["schemas"]["PullRequestText"];
@@ -2722,10 +2714,14 @@ export interface components {
             updatedAt: string;
         };
         FactoryRequest: {
-            /** @description The factory's directory on the server's host. A relative path is resolved against the server's working directory. */
-            source: string;
-            /** @default true */
-            enabled: boolean;
+            /** @description The factory's directory on the server's host. Omit it when creating in the default location. A relative path is resolved against the server's working directory. */
+            source?: string;
+            /**
+             * @deprecated
+             * @description Legacy field. Omit it. A registered factory is enabled.
+             */
+            enabled?: boolean;
+            /** @deprecated */
             git?: components["schemas"]["FactoryGit"];
         };
         FactoryRecord: {
@@ -2839,7 +2835,7 @@ export interface components {
             health: components["schemas"]["Health"];
             reasons: components["schemas"]["HealthReason"][];
         };
-        /** @description From `x-forge.status` in `factory.yaml`, with defaults 60, 10 and 24. */
+        /** @description Fixed server thresholds of 60 minutes, 10 minutes and 24 hours. */
         StatusThresholds: {
             gateMinutes: number;
             readyMinutes: number;
@@ -3052,7 +3048,7 @@ export interface components {
             url: string;
             /** @description The header the sender signs with. */
             scheme: string;
-            /** @description `x-forge.providers.<provider>.secretName`, empty when unset. */
+            /** @description Historical secret name for provider intake. */
             secretName: string;
             secretSet: boolean;
             lastDelivery?: components["schemas"]["LastDelivery"];
@@ -3184,7 +3180,7 @@ export interface components {
          * @description A repository to prepare for a run (phase 10). One the factory lists, by `owner` and `name`
          *     (and `codeForge` when two forges list the same name); any other by `host`, `owner` and
          *     `name`, or by `url`. A repository the factory does not list must pass
-         *     `x-forge.repositoryPolicy`. `owner` may contain `/` for GitLab subgroups.
+         *     the factory repository list. `owner` may contain `/` for GitLab subgroups.
          */
         RepositoryTarget: {
             owner?: string;
@@ -3239,7 +3235,7 @@ export interface components {
             /** @enum {string} */
             authMethod: "githubApp" | "token" | "none";
             /** @enum {string} */
-            source: "registry" | "builtin" | "forgeHosts";
+            source: "registry" | "builtin";
             /** @description Whether the host has a pull request API. A `git` host ends at a pushed branch. */
             pullRequests: boolean;
             forkNamespace?: string;
@@ -3300,12 +3296,6 @@ export interface components {
             credential: "githubApp" | "token" | "localLogin" | "none";
             /** @description Whether the host has a credential Forge pushes and opens pull requests with. Without one, only an agent that pushes with its own token can deliver a change. */
             forgeCanPush: boolean;
-            policy: {
-                /** @description Whether factory.yaml has `x-forge.repositoryPolicy`. Without one, only listed repositories run. */
-                declared: boolean;
-                allow: string[];
-                deny: string[];
-            };
             repositories: components["schemas"]["FoundRepository"][];
             /** @description Why results may be missing, such as a search the host refused. */
             notes: string[];
@@ -3318,7 +3308,7 @@ export interface components {
             defaultBranch?: string;
             webUrl?: string;
             updatedAt?: string;
-            private: boolean;
+            private?: boolean;
             fork?: boolean;
             archived?: boolean;
             /** @description Whether the search's credential can push to it, when the host says. */
@@ -3421,13 +3411,13 @@ export interface components {
             branch: string;
             headCommit: string;
         };
-        /** @description How the session contributes (phase 10), from the worker's `x-forge.contribute`. */
+        /** @description Historical contribution information. */
         PacketContribute: {
             /** @enum {string} */
             mode: "managed" | "agent";
             branch: string;
         };
-        /** @description The title and body of the pull request Forge opens for a stage with `x-forge.openPullRequest`. */
+        /** @description Historical pull-request metadata. */
         PullRequestText: {
             title?: string;
             body?: string;
@@ -3571,6 +3561,15 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
+        /** @description This factory setting or operation has been retired. */
+        RetiredFactorySetting: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
         /** @description The body was not sent as `application/json`. */
         UnsupportedMediaType: {
             headers: {
@@ -3687,6 +3686,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
+            410: components["responses"]["RetiredFactorySetting"];
             415: components["responses"]["UnsupportedMediaType"];
             421: components["responses"]["MisdirectedRequest"];
             422: components["responses"]["Unprocessable"];
@@ -3774,6 +3774,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            410: components["responses"]["RetiredFactorySetting"];
             415: components["responses"]["UnsupportedMediaType"];
             421: components["responses"]["MisdirectedRequest"];
             422: components["responses"]["Unprocessable"];
@@ -3805,6 +3806,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            410: components["responses"]["RetiredFactorySetting"];
             421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
@@ -4228,6 +4230,45 @@ export interface operations {
             500: components["responses"]["InternalError"];
         };
     };
+    rerun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+                runId: components["parameters"]["RunId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    mode: "all" | "failed";
+                };
+            };
+        };
+        responses: {
+            /** @description The new run. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Run"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            421: components["responses"]["MisdirectedRequest"];
+            422: components["responses"]["Unprocessable"];
+            500: components["responses"]["InternalError"];
+        };
+    };
     cancelRun: {
         parameters: {
             query?: never;
@@ -4574,6 +4615,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            410: components["responses"]["RetiredFactorySetting"];
             415: components["responses"]["UnsupportedMediaType"];
             421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
@@ -4607,6 +4649,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            410: components["responses"]["RetiredFactorySetting"];
             421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
@@ -4673,6 +4716,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            410: components["responses"]["RetiredFactorySetting"];
             421: components["responses"]["MisdirectedRequest"];
             422: components["responses"]["Unprocessable"];
             500: components["responses"]["InternalError"];
@@ -4705,6 +4749,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            410: components["responses"]["RetiredFactorySetting"];
             421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
@@ -4754,41 +4799,21 @@ export interface operations {
             path: {
                 /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
                 factory: components["parameters"]["FactoryId"];
-                /** @description The provider. Phase 5 takes `github`; phase 8 adds `gitlab`, `slack`, `linear`, and `jira`. */
                 provider: string;
             };
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["IntakePayload"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description A Slack `url_verification` request, answered with its challenge, or a Slack slash command or interaction, accepted and recorded. */
-            200: {
+            /** @description Direct provider intake has been retired. */
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProviderEventAnswer"];
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Accepted and recorded, or a GitHub `ping`. */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProviderEventAnswer"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            404: components["responses"]["NotFound"];
-            415: components["responses"]["UnsupportedMediaType"];
-            421: components["responses"]["MisdirectedRequest"];
-            500: components["responses"]["InternalError"];
         };
     };
     getOidcConfiguration: {
@@ -5382,6 +5407,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            410: components["responses"]["RetiredFactorySetting"];
             415: components["responses"]["UnsupportedMediaType"];
             421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
@@ -5693,6 +5719,8 @@ export interface operations {
                 q?: string;
                 /** @description The most repositories to return, 1 to 50 (default 30). */
                 limit?: number;
+                /** @description Search the remote host for repositories to add to the factory list. */
+                discover?: boolean;
             };
             header?: never;
             path: {
@@ -5805,6 +5833,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            410: components["responses"]["RetiredFactorySetting"];
             415: components["responses"]["UnsupportedMediaType"];
             421: components["responses"]["MisdirectedRequest"];
             422: components["responses"]["Unprocessable"];
@@ -5836,6 +5865,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            410: components["responses"]["RetiredFactorySetting"];
             421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };
@@ -5864,6 +5894,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            410: components["responses"]["RetiredFactorySetting"];
             421: components["responses"]["MisdirectedRequest"];
             500: components["responses"]["InternalError"];
         };

@@ -17,28 +17,18 @@ import Typography from "@mui/material/Typography";
 import { A, DataTable, Field, Hint, Muted, Notice, Panel, Pre, Status, Tone, When, at, atForge, PageTitle } from "./ui";
 import { HelpHeading } from "./Docs";
 import { History } from "./Lists";
-import { FactoryChanges, FactoryRepository, hasContributions } from "./Contributions";
 import SaveOutlined from "@mui/icons-material/SaveOutlined";
 import PlayArrow from "@mui/icons-material/PlayArrow";
 import DeleteOutlined from "@mui/icons-material/DeleteOutlined";
-import ClearOutlined from "@mui/icons-material/ClearOutlined";
 import Add from "@mui/icons-material/Add";
-import PauseCircleOutlined from "@mui/icons-material/PauseCircleOutlined";
-import PlayCircleOutlined from "@mui/icons-material/PlayCircleOutlined";
 
-/** The tabs, with phase 10's Changes and Repositories when the forge has it. */
-export function settingsTabs(phases: number[]): [string, string][] {
+/** Factory settings and operational status. */
+export function settingsTabs(): [string, string][] {
   return [
     ["general", "General"],
     ["secrets", "Secrets"],
     ["identity", "Identity"],
     ["intake", "Intake"],
-    ...(hasContributions(phases)
-      ? ([
-          ["changes", "Changes"],
-          ["repositories", "Repositories"],
-        ] as [string, string][])
-      : []),
     ["history", "History"],
     ["danger", "Danger zone"],
   ];
@@ -46,16 +36,10 @@ export function settingsTabs(phases: number[]): [string, string][] {
 
 /** `#/factories/{factory}/settings/{tab}`. */
 export default function Settings({ session, tab, onFactoriesChanged }: { session: Session; tab: string; onFactoriesChanged: () => Promise<void> }) {
-  const TABS = settingsTabs(session.phases);
+  const TABS = settingsTabs();
   const index = Math.max(0, TABS.findIndex(([k]) => k === tab));
   let body;
   switch (TABS[index][0]) {
-    case "changes":
-      body = <FactoryChanges session={session} />;
-      break;
-    case "repositories":
-      body = <FactoryRepository session={session} onChanged={onFactoriesChanged} />;
-      break;
     case "secrets":
       body = <Secrets session={session} />;
       break;
@@ -94,12 +78,12 @@ function General({ session, onChanged }: { session: Session; onChanged: () => Pr
   const [source, setSource] = useState(record.source);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
-  async function put(enabled: boolean, src = record.source) {
+  async function put(src: string) {
     setError(null);
     setDone(null);
-    const { data, error } = await session.api.PUT("/factories/{factory}", { params: { path: { factory: session.factory } }, body: { source: src, enabled } });
+    const { data, error } = await session.api.PUT("/factories/{factory}", { params: { path: { factory: session.factory } }, body: { source: src } });
     if (data) {
-      setDone(enabled === record.enabled ? "Saved." : enabled ? "Enabled." : "Disabled.");
+      setDone("Saved.");
       await onChanged();
     } else setError(describe(error));
   }
@@ -112,9 +96,6 @@ function General({ session, onChanged }: { session: Session; onChanged: () => Pr
         <Typography gutterBottom>
           <strong>{record.displayName}</strong> <Muted>(the name in factory.yaml; edit it on <A href={at(session.factory, "/files/factory")}>factory.yaml</A>)</Muted>
         </Typography>
-        <Typography gutterBottom>
-          State: {record.enabled ? <Tone tone="good">enabled</Tone> : <Tone tone="warn">disabled</Tone>}
-        </Typography>
         {error ? <Notice tone="bad">{error}</Notice> : null}
         {done ? <Notice tone="good">{done}</Notice> : null}
         {session.admin ? (
@@ -122,7 +103,7 @@ function General({ session, onChanged }: { session: Session; onChanged: () => Pr
             <form
               onSubmit={(e: FormEvent) => {
                 e.preventDefault();
-                void put(record.enabled, source.trim());
+                void put(source.trim());
               }}
             >
               <Field id="factory-source" label="Directory on the server" value={source} onChange={(e) => setSource(e.target.value)} slotProps={{ htmlInput: { spellCheck: false } }} />
@@ -130,20 +111,10 @@ function General({ session, onChanged }: { session: Session; onChanged: () => Pr
                 Save directory
               </Button>
             </form>
-            <Typography variant="h3" sx={{ mt: 3, mb: 1 }}>
-              {record.enabled ? "Disable" : "Enable"}
-            </Typography>
-            <Hint>
-              A disabled factory starts no new runs: no runs from the console or the CLI, no schedules, and webhooks are answered but
-              not dispatched. Runs in progress continue.
-            </Hint>
-            <Button startIcon={record.enabled ? <PauseCircleOutlined /> : <PlayCircleOutlined />} variant="outlined" color={record.enabled ? "warning" : "primary"} onClick={() => put(!record.enabled)}>
-              {record.enabled ? "Disable factory" : "Enable factory"}
-            </Button>
           </>
         ) : (
           <Hint>
-            Directory <code>{record.source}</code>. Changing it or the state needs an admin token.
+            Directory <code>{record.source}</code>. Changing the registered directory needs an admin token.
           </Hint>
         )}
       </Panel>
@@ -533,185 +504,10 @@ function Danger({ session, onRemoved }: { session: Session; onRemoved: () => Pro
   );
 }
 
-/** `#/factories/{factory}/executors`: each harness the factory uses, its argv and where it comes
- * from, with set and clear; an admin also edits forge-wide defaults. */
-export function Executors({ session }: { session: Session }) {
-  const [list, setList] = useState<Schemas["ExecutorList"] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const load = useCallback(async () => {
-    const { data, error } = await session.api.GET("/factories/{factory}/executors", { params: { path: { factory: session.factory } } });
-    if (data) setList(data);
-    else setError(describe(error));
-  }, [session]);
-  useEffect(() => {
-    void load();
-  }, [load]);
-  async function setFactory(harness: string, argv: string[]) {
-    setError(null);
-    const { error } = await session.api.PUT("/factories/{factory}/executors/{harness}", { params: { path: { factory: session.factory, harness } }, body: { argv } });
-    if (error) setError(describe(error));
-    await load();
-  }
-  async function clear(harness: string) {
-    setError(null);
-    const { error } = await session.api.DELETE("/factories/{factory}/executors/{harness}", { params: { path: { factory: session.factory, harness } } });
-    if (error) setError(describe(error));
-    await load();
-  }
-  async function setDefault(harness: string, argv: string[]) {
-    setError(null);
-    const { error } = await session.api.PUT("/executors/{harness}", { params: { path: { harness } }, body: { argv } });
-    if (error) setError(describe(error));
-    await load();
-  }
-  const row = (r?: Schemas["ExecutorRow"]) =>
-    r ? (
-      <>
-        <code>{r.argv.join(" ")}</code>
-        <br />
-        <Muted variant="body2">
-          by {r.updatedBy}, <When at={r.updatedAt} />
-          {r.fromEnvironment ? " (from FORGE_EXECUTORS: a restart can overwrite it)" : ""}
-        </Muted>
-      </>
-    ) : (
-      <Muted>-</Muted>
-    );
-  return (
-    <>
-      <HelpHeading variant="h1" topic="setup.executor">
-        Executors
-      </HelpHeading>
-      {error ? <Notice tone="bad">{error}</Notice> : null}
-      <Panel label="Executors">
-        <Hint>The command line a runner starts for each harness. A factory&apos;s own row wins over the forge-wide default.</Hint>
-        {!list ? (
-          <Hint>Loading…</Hint>
-        ) : list.executors.length === 0 ? (
-          <Hint>No worker or scorer names a harness.</Hint>
-        ) : (
-          <DataTable label="Executors">
-            <TableHead>
-              <TableRow>
-                <TableCell>Harness</TableCell>
-                <TableCell>Used by</TableCell>
-                <TableCell>Source</TableCell>
-                <TableCell>This factory</TableCell>
-                <TableCell>Default</TableCell>
-                <TableCell>Set for this factory</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {list.executors.map((x) => (
-                <TableRow key={x.harness}>
-                  <TableCell>
-                    <code>{x.harness}</code>
-                  </TableCell>
-                  <TableCell>{x.usedBy.join(", ")}</TableCell>
-                  <TableCell>{x.source === "none" ? <Tone tone="bad">none</Tone> : x.source}</TableCell>
-                  <TableCell>{row(x.factoryRow)}</TableCell>
-                  <TableCell>{row(x.defaultRow)}</TableCell>
-                  <TableCell>
-                    <ArgvForm label={`argv for ${x.harness}`} initial={x.factoryRow?.argv ?? x.argv ?? []} onSave={(argv) => setFactory(x.harness, argv)} />
-                    {x.factoryRow ? (
-                      <Button startIcon={<ClearOutlined />} size="small" onClick={() => clear(x.harness)}>
-                        Clear, use the default
-                      </Button>
-                    ) : null}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </DataTable>
-        )}
-      </Panel>
-      {list?.defaults ? (
-        <Panel label="Forge-wide defaults">
-          <Typography variant="h2" gutterBottom>
-            Forge-wide defaults
-          </Typography>
-          <Hint>Every factory without its own row uses these. Admin only.</Hint>
-          <DataTable label="Defaults">
-            <TableHead>
-              <TableRow>
-                <TableCell>Harness</TableCell>
-                <TableCell>argv</TableCell>
-                <TableCell>Change</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {list.defaults.map((d) => (
-                <TableRow key={d.harness}>
-                  <TableCell>
-                    <code>{d.harness}</code>
-                  </TableCell>
-                  <TableCell>{row(d)}</TableCell>
-                  <TableCell>
-                    <ArgvForm label={`default argv for ${d.harness}`} initial={d.argv} onSave={(argv) => setDefault(d.harness ?? "", argv)} />
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </DataTable>
-          <NewDefault onSave={setDefault} />
-        </Panel>
-      ) : null}
-    </>
-  );
-}
-
-/** argv as one line of words, split on spaces. */
-function ArgvForm({ label, initial, onSave }: { label: string; initial: string[]; onSave: (argv: string[]) => Promise<void> }) {
-  const [text, setText] = useState(initial.join(" "));
-  return (
-    <Stack
-      component="form"
-      direction="row"
-      spacing={1}
-      sx={{ alignItems: "center" }}
-      onSubmit={(e: FormEvent) => {
-        e.preventDefault();
-        void onSave(text.split(/\s+/).filter(Boolean));
-      }}
-    >
-      <Field margin="none" size="small" value={text} onChange={(e) => setText(e.target.value)} slotProps={{ htmlInput: { "aria-label": label, spellCheck: false } }} sx={{ minWidth: 200 }} />
-      <Button startIcon={<SaveOutlined />} size="small" variant="outlined" type="submit" disabled={!text.trim()}>
-        Set
-      </Button>
-    </Stack>
-  );
-}
-
-function NewDefault({ onSave }: { onSave: (harness: string, argv: string[]) => Promise<void> }) {
-  const [harness, setHarness] = useState("");
-  const [argv, setArgv] = useState("");
-  return (
-    <Stack
-      component="form"
-      direction={{ xs: "column", sm: "row" }}
-      spacing={1}
-      sx={{ mt: 2 }}
-      onSubmit={(e: FormEvent) => {
-        e.preventDefault();
-        void onSave(harness.trim(), argv.split(/\s+/).filter(Boolean)).then(() => {
-          setHarness("");
-          setArgv("");
-        });
-      }}
-    >
-      <Field id="default-harness" label="Harness" value={harness} onChange={(e) => setHarness(e.target.value)} placeholder="claude-code" />
-      <Field id="default-argv" label="argv" value={argv} onChange={(e) => setArgv(e.target.value)} placeholder="claude -p" />
-      <Button startIcon={<SaveOutlined />} variant="outlined" type="submit" disabled={!harness.trim() || !argv.trim()}>
-        Set default
-      </Button>
-    </Stack>
-  );
-}
-
-/** `putFactory` with the admin token: registers a directory on the server's host as a factory. */
 export function AddFactory({ api, forge = null, onAdded }: { api: Client; forge?: string | null; onAdded: () => Promise<void> }) {
   const [id, setId] = useState("");
   const [source, setSource] = useState("");
+  const [importExisting, setImportExisting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -719,15 +515,22 @@ export function AddFactory({ api, forge = null, onAdded }: { api: Client; forge?
     e.preventDefault();
     setBusy(true);
     setError(null);
-    const { data, error } = await api.PUT("/factories/{factory}", {
-      params: { path: { factory: id.trim() } },
-      body: { source: source.trim(), enabled: true },
-    });
-    setBusy(false);
-    if (data) {
+    try {
+      const { data, error } = await api.PUT("/factories/{factory}", {
+        params: { path: { factory: id.trim() } },
+        body: importExisting ? { source: source.trim() } : {},
+      });
+      if (!data) {
+        setError(describe(error));
+        return;
+      }
       await onAdded();
       window.location.hash = atForge(forge, data.id, "/setup");
-    } else setError(describe(error));
+    } catch (error) {
+      setError(describe(error));
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -736,8 +539,12 @@ export function AddFactory({ api, forge = null, onAdded }: { api: Client; forge?
         Add a factory
       </Typography>
       <Hint>
-        A factory is a directory on the server&apos;s host. An empty directory is fine: Setup writes its <code>factory.yaml</code>.
+        Forge creates <code>factories/{id.trim() || "factory-id"}</code> beside its database. Setup saves the Local starter files there.
       </Hint>
+      <FormControlLabel
+        control={<Checkbox checked={importExisting} onChange={(event) => setImportExisting(event.target.checked)} />}
+        label="Import an existing directory instead"
+      />
       <Field
         id="factory-id"
         label="Factory id"
@@ -746,16 +553,16 @@ export function AddFactory({ api, forge = null, onAdded }: { api: Client; forge?
         placeholder="payments"
         slotProps={{ htmlInput: { spellCheck: false } }}
       />
-      <Field
+      {importExisting ? <Field
         id="factory-source"
         label="Directory on the server"
         value={source}
         onChange={(e) => setSource(e.target.value)}
         placeholder="/srv/factories/payments"
         slotProps={{ htmlInput: { spellCheck: false } }}
-      />
+      /> : null}
       {error ? <Notice tone="bad">{error}</Notice> : null}
-      <Button startIcon={<Add />} variant="contained" type="submit" disabled={busy || !id.trim() || !source.trim()} sx={{ mt: 1 }}>
+      <Button startIcon={<Add />} variant="contained" type="submit" disabled={busy || !id.trim() || (importExisting && !source.trim())} sx={{ mt: 1 }}>
         Add factory
       </Button>
     </form>

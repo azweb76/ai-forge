@@ -2,7 +2,7 @@ openapi: 3.2.1
 info:
   title: Forge Factory API
   version: 0.1.0
-  summary: Control plane for Open Factory Spec v0.1.
+  summary: Control plane for Open Factory Spec v0.2.0.
   description: |
     One Forge hosts several factories. Each factory has a short id and a tree on disk, and
     Forge walks each run's blueprint and places each stage on a runner. The CLI, the console,
@@ -91,12 +91,11 @@ paths:
       operationId: putFactory
       x-forge-phase: 4
       tags: [factories]
-      summary: Add a factory or change one.
+      summary: Register a factory directory.
       description: |
-        Creates the factory, or changes its directory or `enabled` flag. The directory must exist
-        on the server's host. Two factories may not share a directory, and one factory's directory
-        may not sit inside another's (409). `enabled: false` refuses `createRun` and lets runs in
-        progress finish. A removed factory's id cannot be used again. Phase 4b.
+        Omit the source to create a new factory under factories/<id> beside the database.
+        To import or change the registration to an existing directory, provide its path.
+        Factories cannot share or overlap directories. Removed factory IDs cannot be reused.
       security:
         - adminToken: []
       parameters:
@@ -108,6 +107,7 @@ paths:
             schema:
               $ref: "#/components/schemas/FactoryRequest"
       responses:
+        "410": { $ref: "#/components/responses/RetiredFactorySetting" }
         "200":
           description: The factory, changed.
           content:
@@ -186,6 +186,7 @@ paths:
         "500": { $ref: "#/components/responses/InternalError" }
     post:
       operationId: createRunnerToken
+      deprecated: true
       x-forge-phase: 4
       tags: [runners]
       summary: Issue a runner token for shared endpoints in several factories.
@@ -202,6 +203,7 @@ paths:
             schema:
               $ref: "#/components/schemas/RunnerTokenRequest"
       responses:
+        "410": { $ref: "#/components/responses/RetiredFactorySetting" }
         "201":
           description: The token and its endpoints. The answer is not cached.
           content:
@@ -218,6 +220,7 @@ paths:
   /runner-tokens/{tokenId}:
     delete:
       operationId: revokeRunnerToken
+      deprecated: true
       x-forge-phase: 4
       tags: [runners]
       summary: Revoke a runner token.
@@ -236,6 +239,7 @@ paths:
             type: string
             minLength: 1
       responses:
+        "410": { $ref: "#/components/responses/RetiredFactorySetting" }
         "200":
           description: The revoked token.
           content:
@@ -338,7 +342,7 @@ paths:
       summary: Validate the factory tree.
       description: |
         Loads the factory's tree and reports schema failures and the cross-file invariants of
-        Open Factory Spec v0.1 §5. A factory with errors still returns 200; `valid` is false.
+        Open Factory Spec v0.2.0 §5. A factory with errors still returns 200; `valid` is false.
       parameters:
         - $ref: "#/components/parameters/FactoryId"
       responses:
@@ -642,6 +646,47 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
+  /factories/{factory}/runs/{runId}/rerun:
+    post:
+      operationId: rerun
+      x-forge-phase: 2
+      tags: [runs]
+      summary: Fork a failed manual run.
+      description: |
+        Creates a new run with the same intent and repository selection. All starts at the
+        beginning. Failed restarts the failed stage using completed earlier outputs and answered
+        gates. It requires the same factory snapshot and a stage whose prior repository state can
+        be reconstructed. Both modes use current executors and leave the original run intact.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+        - $ref: "#/components/parameters/RunId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              additionalProperties: false
+              properties:
+                mode:
+                  type: string
+                  enum: [all, failed]
+      responses:
+        "201":
+          description: The new run.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Run"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "422": { $ref: "#/components/responses/Unprocessable" }
         "500": { $ref: "#/components/responses/InternalError" }
   /factories/{factory}/runs/{runId}/cancel:
     post:
@@ -973,6 +1018,7 @@ paths:
   /factories/{factory}/executors/{harness}:
     put:
       operationId: putExecutor
+      deprecated: true
       x-forge-phase: 4
       tags: [runners]
       summary: Set the agent argv for a harness type.
@@ -998,6 +1044,7 @@ paths:
             schema:
               $ref: "#/components/schemas/ExecutorRequest"
       responses:
+        "410": { $ref: "#/components/responses/RetiredFactorySetting" }
         "200":
           description: The executor as stored.
           content:
@@ -1013,6 +1060,7 @@ paths:
         "500": { $ref: "#/components/responses/InternalError" }
     delete:
       operationId: deleteExecutor
+      deprecated: true
       x-forge-phase: 11
       tags: [factory]
       summary: Clear the factory's executor for a harness type.
@@ -1021,6 +1069,7 @@ paths:
         - $ref: "#/components/parameters/FactoryId"
         - $ref: "#/components/parameters/Harness"
       responses:
+        "410": { $ref: "#/components/responses/RetiredFactorySetting" }
         "200":
           description: The row was removed.
           content:
@@ -1040,6 +1089,7 @@ paths:
   /factories/{factory}/runner-endpoints/{name}:
     put:
       operationId: putRunnerEndpoint
+      deprecated: true
       x-forge-phase: 3
       tags: [runners]
       summary: Configure a runner endpoint, and issue its token when asked or when it has none.
@@ -1069,6 +1119,7 @@ paths:
             schema:
               $ref: "#/components/schemas/RunnerEndpointRequest"
       responses:
+        "410": { $ref: "#/components/responses/RetiredFactorySetting" }
         "200":
           description: The endpoint, and its new token when one was issued. The answer is not cached.
           content:
@@ -1107,6 +1158,7 @@ paths:
         "500": { $ref: "#/components/responses/InternalError" }
     delete:
       operationId: deleteRunnerEndpoint
+      deprecated: true
       x-forge-phase: 11
       tags: [runners]
       summary: Remove a runner endpoint.
@@ -1118,6 +1170,7 @@ paths:
         - $ref: "#/components/parameters/FactoryId"
         - $ref: "#/components/parameters/RunnerName"
       responses:
+        "410": { $ref: "#/components/responses/RetiredFactorySetting" }
         "200":
           description: The removed endpoint.
           content:
@@ -1189,76 +1242,22 @@ paths:
       operationId: ingestProviderEvent
       x-forge-phase: 5
       tags: [intake]
-      summary: Receive an event from a first-party provider such as GitHub, GitLab, Slack, Linear or Jira.
-      description: |
-        Authenticated by the provider's signature, not a Forge credential. Each factory has its
-        own URL, and its secret is the value of the environment variable that `factory.yaml`
-        names in `x-forge.providers.<provider>.secretName`. A bad or missing signature is 401
-        and writes nothing. Signatures are checked with a constant-time compare.
-
-        - `github` (phase 5): `X-Hub-Signature-256`; `X-GitHub-Delivery` is the idempotency key.
-          `issues` with action `labeled` is the Forge event `issue_labeled`. Other events are
-          recorded as `unsupported`. A `ping` is answered and not recorded.
-        - `gitlab` (phase 8): the project's secret token, unchanged, in `X-Gitlab-Token`;
-          `X-Gitlab-Event-UUID` is the idempotency key. Merge requests and issues are
-          `merge_request_<action>` and `issue_<action>` in the past tense, such as
-          `merge_request_opened`; comments are `note_created` and pushes `push`. Other kinds
-          are recorded as `unsupported`.
-        - `slack` (phase 8): the Events API's `X-Slack-Signature` over
-          `v0:{X-Slack-Request-Timestamp}:{body}`, at most 5 minutes old. The event is the inner
-          `event.type`, such as `app_mention`; `event_id` is the idempotency key. A
-          `url_verification` request is answered with its `challenge` (200) and not recorded.
-          Slash commands and interactive payloads come as signed `application/x-www-form-urlencoded`
-          forms, under the same signature (the request body below documents only JSON, since the
-          generated clients take one media type). A slash command is the event `slash_command`; an
-          interaction is its own `type` (`block_actions`, `view_submission`, `shortcut`,
-          `message_action`). `trigger_id` is the idempotency key. Both are answered 200, as Slack
-          asks, and a slash command's answer carries `text` for the person who typed it.
-        - `linear` (phase 8): `Linear-Signature`, hex HMAC-SHA256 of the body, and
-          `webhookTimestamp` at most 5 minutes old. The event is the payload's `type` and
-          `action` in snake case, such as `issue_created`; `Linear-Delivery` is the idempotency
-          key.
-        - `jira` (phase 8): `X-Hub-Signature` as `sha256=<hex>`. The event is `webhookEvent`
-          without its `jira:` prefix, such as `issue_created`;
-          `X-Atlassian-Webhook-Identifier` is the idempotency key.
-
-        Slack, Linear and Jira events are taken only when the factory lists the provider under
-        `integrations` (404 otherwise). Each event is dispatched through `createRun` to each
-        enabled automation with a trigger for that provider and event whose filter matches.
+      summary: Retired provider endpoint. Use a factory webhook.
       security: []
       parameters:
         - $ref: "#/components/parameters/FactoryId"
         - name: provider
           in: path
           required: true
-          description: The provider. Phase 5 takes `github`; phase 8 adds `gitlab`, `slack`, `linear`, and `jira`.
           schema:
             type: string
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/IntakePayload"
       responses:
-        "200":
-          description: A Slack `url_verification` request, answered with its challenge, or a Slack slash command or interaction, accepted and recorded.
+        "410":
+          description: Direct provider intake has been retired.
           content:
-            application/json:
+            application/problem+json:
               schema:
-                $ref: "#/components/schemas/ProviderEventAnswer"
-        "202":
-          description: Accepted and recorded, or a GitHub `ping`.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ProviderEventAnswer"
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
-        "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "500": { $ref: "#/components/responses/InternalError" }
+                $ref: "#/components/schemas/Problem"
   /factories/{factory}/oidc/.well-known/openid-configuration:
     get:
       operationId: getOidcConfiguration
@@ -1441,8 +1440,8 @@ paths:
         intent is the task's `prompt`; it starts where the suite targets (`worker`, `stage`, or the
         whole task for `scopeMode: task`, which needs no blueprint), with the configuration's
         `model` or `harness` for the workers it names, and each repository in `startingRepoRefs`
-        checked out at its commit. A configuration with `x-forge.factoryRef` runs the factory as it
-        is at that git ref. When the run is `done`, Forge's correctness judge grades it against the
+        checked out at its commit. Each pinned repository must be in the factory's list.
+        When the run is `done`, Forge's correctness judge grades it against the
         task's `successCriteria` and stores `pass` or `fail` on the trial. A disabled factory
         answers 409.
       parameters:
@@ -1777,6 +1776,7 @@ paths:
   /executors/{harness}:
     put:
       operationId: putDefaultExecutor
+      deprecated: true
       x-forge-phase: 11
       tags: [factories]
       summary: Set the forge-wide executor for a harness type.
@@ -1794,6 +1794,7 @@ paths:
             schema:
               $ref: "#/components/schemas/ExecutorRequest"
       responses:
+        "410": { $ref: "#/components/responses/RetiredFactorySetting" }
         "200":
           description: The forge-wide row.
           content:
@@ -2113,7 +2114,7 @@ paths:
         `q`, with the repository `q` names exactly (`owner/name`, `host/owner/name` or a URL) first.
         A `forge serve` that runs its own runners searches github.com as the user signed in to
         `gh` when the host has no credential. Each repository says whether this factory may work
-        on it: listed in `factory.yaml` `repositories`, or allowed by `x-forge.repositoryPolicy`.
+        on it: listed in `factory.yaml` `repositories`.
         GitHub, GitLab and Gitea hosts only (422 for others). A search the host refuses is
         reported in `notes`, not as an error. Phase 10.
       parameters:
@@ -2139,6 +2140,12 @@ paths:
             type: integer
             minimum: 1
             maximum: 50
+        - name: discover
+          in: query
+          description: Search the remote host for repositories to add to the factory list.
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           description: Repositories.
@@ -2202,6 +2209,7 @@ paths:
         "500": { $ref: "#/components/responses/InternalError" }
     post:
       operationId: publishFactoryChanges
+      deprecated: true
       x-forge-phase: 10
       tags: [contributions]
       summary: Publish the console's edits as a pull request.
@@ -2220,6 +2228,7 @@ paths:
             schema:
               $ref: "#/components/schemas/PublishFactoryChangesRequest"
       responses:
+        "410": { $ref: "#/components/responses/RetiredFactorySetting" }
         "200":
           description: The change, with its pull request.
           content:
@@ -2237,6 +2246,7 @@ paths:
   /factories/{factory}/changes/{changeId}:
     delete:
       operationId: discardFactoryChange
+      deprecated: true
       x-forge-phase: 10
       tags: [contributions]
       summary: Discard a change.
@@ -2251,6 +2261,7 @@ paths:
           schema:
             type: string
       responses:
+        "410": { $ref: "#/components/responses/RetiredFactorySetting" }
         "200":
           description: The change, discarded.
           content:
@@ -2265,6 +2276,7 @@ paths:
   /factories/{factory}/sync:
     post:
       operationId: syncFactory
+      deprecated: true
       x-forge-phase: 10
       tags: [contributions]
       summary: Fast-forward the factory's tree to its base branch.
@@ -2274,6 +2286,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/FactoryId"
       responses:
+        "410": { $ref: "#/components/responses/RetiredFactorySetting" }
         "200":
           description: The tree's git status after the sync.
           content:
@@ -2475,6 +2488,12 @@ components:
             $ref: "#/components/schemas/Problem"
     Unprocessable:
       description: The request is well formed but cannot be carried out. `diagnostics` says why.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    RetiredFactorySetting:
+      description: This factory setting or operation has been retired.
       content:
         application/problem+json:
           schema:
@@ -3020,9 +3039,8 @@ components:
         repositories:
           type: array
           description: |
-            Repositories to prepare besides the factory's own: a deferred one the factory lists,
-            or, with phase 10, any repository `x-forge.repositoryPolicy` allows, named by host or
-            URL.
+            Listed factory repositories to prepare for this run. A deferred checkout may be
+            selected by owner and name, host, or URL.
           items:
             $ref: "#/components/schemas/RepositoryTarget"
         automation:
@@ -3064,10 +3082,10 @@ components:
         write:
           type: string
           enum: [direct, fork, auto]
-          description: How a contribution to this repository is pushed, from `x-forge.repositoryPolicy.write`.
+          description: How a contribution to this repository is pushed.
         policy:
           type: string
-          description: "`listed`, or the `repositoryPolicy.allow` pattern that let the run target it."
+          description: "`listed` when the factory configuration allows the checkout."
         base:
           type: string
           description: The branch the pull request targets, when the run named one.
@@ -3214,7 +3232,7 @@ components:
           description: The content hash of the factory snapshot the run used.
         factoryRef:
           type: string
-          description: The configuration's `x-forge.factoryRef`, when it ran another revision.
+          description: Historical factory revision reference.
         executors:
           type: object
           description: The executor argv template for each harness the trial uses, the judge's included.
@@ -3434,9 +3452,7 @@ components:
         trigger and filter match. `duplicate` repeats an earlier delivery id. `disabled` came to a
         disabled factory or webhook. `unsupported` is an event Forge does not dispatch yet.
         `failed` matched, but no run could start (see `detail`). `ping` is GitHub's test delivery.
-        `no-repository` matched an automation with `x-forge.repository: delivery` whose delivery
-        named no repository and had no fallback (phase 10). `tracked` is a pull request event
-        that moved one of Forge's contributions (phase 10).
+        `no-repository` and `tracked` describe historical deliveries.
     DeliverySummary:
       type: object
       required: [id, factory, sourceKind, source, event, duplicate, status, runs, receivedAt]
@@ -4189,8 +4205,7 @@ components:
           items:
             type: string
           description: |
-            The hosts the session's harness calls for its model: `x-forge.modelHosts.<executor>` in
-            `factory.yaml`, else the hosts Forge knows for that harness type. They are platform
+            The model API hosts Forge knows for the session's harness type. They are platform
             egress, so a `networkPolicy` that allows no other host, `{}` included, still allows
             them; only `deniedHosts` refuses them. Absent when none is known.
         cloud:
@@ -4765,7 +4780,7 @@ components:
         pullRequest:
           description: |
             The URL of a pull request the agent opened, recorded on the run; or, for a stage with
-            `x-forge.openPullRequest` (phase 10), the `title` and `body` of the pull request Forge
+            An existing pull request, with its title and body when supplied.
             opens.
           oneOf:
             - type: string
@@ -4879,17 +4894,18 @@ components:
     FactoryRequest:
       type: object
       additionalProperties: false
-      required: [source]
       properties:
         source:
           type: string
           minLength: 1
           maxLength: 4096
-          description: The factory's directory on the server's host. A relative path is resolved against the server's working directory.
+          description: The factory's directory on the server's host. Omit it when creating in the default location. A relative path is resolved against the server's working directory.
         enabled:
           type: boolean
-          default: true
+          deprecated: true
+          description: Legacy field. Omit it. A registered factory is enabled.
         git:
+          deprecated: true
           $ref: "#/components/schemas/FactoryGit"
     FactoryRecord:
       type: object
@@ -5102,7 +5118,7 @@ components:
     StatusThresholds:
       type: object
       required: [gateMinutes, readyMinutes, failureHours]
-      description: From `x-forge.status` in `factory.yaml`, with defaults 60, 10 and 24.
+      description: Fixed server thresholds of 60 minutes, 10 minutes and 24 hours.
       properties:
         gateMinutes:
           type: integer
@@ -5527,7 +5543,7 @@ components:
           description: The header the sender signs with.
         secretName:
           type: string
-          description: "`x-forge.providers.<provider>.secretName`, empty when unset."
+          description: Historical secret name for provider intake.
         secretSet:
           type: boolean
         lastDelivery:
@@ -5785,7 +5801,7 @@ components:
         A repository to prepare for a run (phase 10). One the factory lists, by `owner` and `name`
         (and `codeForge` when two forges list the same name); any other by `host`, `owner` and
         `name`, or by `url`. A repository the factory does not list must pass
-        `x-forge.repositoryPolicy`. `owner` may contain `/` for GitLab subgroups.
+        the factory repository list. `owner` may contain `/` for GitLab subgroups.
       properties:
         owner:
           type: string
@@ -5883,7 +5899,7 @@ components:
           enum: [githubApp, token, none]
         source:
           type: string
-          enum: [registry, builtin, forgeHosts]
+          enum: [registry, builtin]
         pullRequests:
           type: boolean
           description: Whether the host has a pull request API. A `git` host ends at a pushed branch.
@@ -5967,7 +5983,7 @@ components:
               tokens: { type: integer }
     RepositorySearch:
       type: object
-      required: [host, kind, query, credential, forgeCanPush, policy, repositories, notes]
+      required: [host, kind, query, credential, forgeCanPush, repositories, notes]
       properties:
         host:
           type: string
@@ -5982,21 +5998,6 @@ components:
         forgeCanPush:
           type: boolean
           description: Whether the host has a credential Forge pushes and opens pull requests with. Without one, only an agent that pushes with its own token can deliver a change.
-        policy:
-          type: object
-          required: [declared, allow, deny]
-          properties:
-            declared:
-              type: boolean
-              description: Whether factory.yaml has `x-forge.repositoryPolicy`. Without one, only listed repositories run.
-            allow:
-              type: array
-              items:
-                type: string
-            deny:
-              type: array
-              items:
-                type: string
         repositories:
           type: array
           items:
@@ -6008,7 +6009,7 @@ components:
             type: string
     FoundRepository:
       type: object
-      required: [host, owner, name, private, allowed, reason]
+      required: [host, owner, name, allowed, reason]
       properties:
         host:
           type: string
@@ -6206,7 +6207,7 @@ components:
     PacketContribute:
       type: object
       required: [mode, branch]
-      description: How the session contributes (phase 10), from the worker's `x-forge.contribute`.
+      description: Historical contribution information.
       properties:
         mode:
           type: string
@@ -6215,7 +6216,7 @@ components:
           type: string
     PullRequestText:
       type: object
-      description: The title and body of the pull request Forge opens for a stage with `x-forge.openPullRequest`.
+      description: Historical pull-request metadata.
       properties:
         title:
           type: string

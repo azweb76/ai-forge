@@ -1,0 +1,20 @@
+schemaVersion: "0.2.0"
+name: Local starter
+description: Turns an intent into a short action plan.
+repositories: [ { owner: azweb76, name: ai-forge-hello-world, codeForge: github } ]
+workerDefaults:
+  harness:
+    type: claude-code
+    model: sonnet
+blueprint:
+  worker: planner
+  start:
+    to: plan
+  stages:
+    plan:
+      worker: planner
+      description: Turn the intent into a practical checklist.
+      outputs: A short ordered checklist and a way to verify the result.
+      prompt:
+        file: stages/plan.md
+      to: end

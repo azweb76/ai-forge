@@ -1,4 +1,4 @@
-//! The vendored Open Factory Spec v0.1 JSON Schemas (`schemas/`, pinned to `a2e08ab`).
+//! The vendored Open Factory Spec v0.2.0 JSON Schemas (`schemas/`, pinned to `131a6e0`).
 //!
 //! Schema failures become diagnostics. Failures of a schema rule that the spec also names as an
 //! invariant get that invariant's rule id (for example `model-xor-harness`), so one problem
@@ -10,12 +10,24 @@ use jsonschema::{Registry, Validator, error::ValidationErrorKind};
 use serde_json::Value;
 use std::sync::OnceLock;
 
-pub const SPEC_COMMIT: &str = "a2e08ab586c0c962b19a74cec89781c8bd6f88fa";
+pub const SPEC_COMMIT: &str = "131a6e04ef01c287967a0470a55a9cf48b05b907";
 
 const BASE: &str =
-    "https://raw.githubusercontent.com/warpdotdev/open-factory-spec/a2e08ab586c0c962b19a74cec89781c8bd6f88fa/schemas/";
+    "https://raw.githubusercontent.com/warpdotdev/open-factory-spec/131a6e04ef01c287967a0470a55a9cf48b05b907/schemas/";
 
-const FILES: [(&str, &str); 9] = [
+const FILES: [(&str, &str); 12] = [
+    (
+        "component-exports.schema.json",
+        include_str!("../../../schemas/component-exports.schema.json"),
+    ),
+    (
+        "import.schema.json",
+        include_str!("../../../schemas/import.schema.json"),
+    ),
+    (
+        "settings.schema.json",
+        include_str!("../../../schemas/settings.schema.json"),
+    ),
     (
         "common.schema.json",
         include_str!("../../../schemas/common.schema.json"),
@@ -102,13 +114,12 @@ fn schemas() -> &'static Schemas {
         let docs: Vec<(String, Value)> = FILES
             .iter()
             .map(|(name, text)| {
-                let v: Value = serde_json::from_str(text).expect("vendored schema is JSON");
-                assert_eq!(
-                    v["$id"].as_str(),
-                    Some(format!("{BASE}{name}").as_str()),
-                    "{name} has the pinned $id"
-                );
-                (format!("{BASE}{name}"), v)
+                let mut v: Value = serde_json::from_str(text).expect("vendored schema is JSON");
+                let uri = format!("{BASE}{name}");
+                // The upstream files omit $id. Supply a stable base for relative refs without
+                // changing their vendored contents or permitting network resolution.
+                v["$id"] = Value::String(uri.clone());
+                (uri, v)
             })
             .collect();
         let mut builder = Registry::new();
@@ -191,7 +202,7 @@ fn rule_for(kind: FileKind, schema_file: &str, fragment: &str, instance: &str, k
     if fragment.contains("/blueprintStageName") {
         return named("stage-name");
     }
-    if fragment.starts_with("/$defs/blueprintStage/oneOf") {
+    if fragment.starts_with("/$defs/blueprintStage/else/oneOf") {
         return named("stage-shape");
     }
     match (kind, schema_file) {
@@ -215,7 +226,7 @@ fn rule_for(kind: FileKind, schema_file: &str, fragment: &str, instance: &str, k
             }
         }
         (FileKind::Automation, "automation.schema.json") => {
-            if fragment.starts_with("/allOf/1/") {
+            if fragment.starts_with("/allOf/2/") {
                 return None; // automation-target and automation-stage-overrides report it.
             }
             if fragment.starts_with("/$defs/trigger/allOf/") {
@@ -226,7 +237,7 @@ fn rule_for(kind: FileKind, schema_file: &str, fragment: &str, instance: &str, k
             }
         }
         (FileKind::Scorer, "scorer.schema.json") => {
-            if fragment == "/oneOf" {
+            if fragment == "/allOf/0/then/oneOf" || (fragment.starts_with("/allOf/") && keyword == "not") {
                 return named("scorer-target");
             }
             if fragment == "/properties/labels/minItems" {

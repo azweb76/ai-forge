@@ -69,7 +69,7 @@ pub async fn list_factories(state: Arc<AppState>, req: Request) -> Response {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PutFactory {
-    source: String,
+    source: Option<String>,
     #[serde(default)]
     enabled: Option<bool>,
     /// Phase 10: the factory's own repository, for publishing console edits.
@@ -77,7 +77,7 @@ struct PutFactory {
     git: Option<crate::changes::FactoryGit>,
 }
 
-/// `putFactory`: adds a factory or changes its directory or `enabled` flag.
+/// `putFactory`: adds a factory or changes its registered directory.
 pub async fn put_factory(state: Arc<AppState>, req: Request) -> Response {
     let id = segment(&req, 2);
     if !factories::id_ok(&id) {
@@ -91,17 +91,38 @@ pub async fn put_factory(state: Arc<AppState>, req: Request) -> Response {
         Ok(b) => b,
         Err(r) => return r,
     };
-    if b.source.trim().is_empty() || b.source.len() > 4096 || b.source.contains('\0') {
-        return problem(StatusCode::BAD_REQUEST, "source must be a directory path", json!({}));
-    }
-    let dir = factories::absolute(Path::new(b.source.trim()));
-    if !dir.is_dir() {
+    if state.predefined_factory_defaults && (b.enabled == Some(false) || b.git.is_some()) {
         return problem(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!("{} is not a directory on the server's host", dir.display()),
-            json!({ "diagnostics": [] }),
+            StatusCode::GONE,
+            "factory-wide pausing and publishing console edits have been retired",
+            json!({}),
         );
     }
+    let managed_root = factories::managed_root(&state.config.db);
+    let managed = b.source.is_none();
+    let dir = if let Some(source) = &b.source {
+        if source.trim().is_empty() || source.len() > 4096 || source.contains('\0') {
+            return problem(StatusCode::BAD_REQUEST, "source must be a directory path", json!({}));
+        }
+        let dir = factories::absolute(Path::new(source.trim()));
+        if !dir.is_dir() {
+            return problem(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("{} is not a directory on the server's host", dir.display()),
+                json!({ "diagnostics": [] }),
+            );
+        }
+        dir
+    } else {
+        if b.git.is_some() {
+            return problem(
+                StatusCode::BAD_REQUEST,
+                "import a directory to configure a repository",
+                json!({}),
+            );
+        }
+        managed_root.join(&id)
+    };
     let name = factories::display_name(&dir).unwrap_or_else(|| id.clone());
     let source = dir.to_string_lossy().into_owned();
     // Phase 10: a `git` block names the factory's repository; turning publishing on needs a clean
@@ -124,6 +145,9 @@ pub async fn put_factory(state: Arc<AppState>, req: Request) -> Response {
                 "the factory `{id}` was removed; its id is kept for its runs' history, so pick another id"
             )));
         }
+        if managed && existing.is_some() {
+            return Err(EngineError::Conflict(format!("factory `{id}` already exists")));
+        }
         for f in all.iter().filter(|f| f.id != id && f.removed_at.is_none()) {
             if factories::overlaps(&dir, Path::new(&f.source)) {
                 let how = if dir == Path::new(&f.source) {
@@ -142,6 +166,9 @@ pub async fn put_factory(state: Arc<AppState>, req: Request) -> Response {
         let enabled = b.enabled.unwrap_or(existing.as_ref().is_none_or(|f| f.enabled));
         // A request without `git` keeps the block the factory has.
         let git = git.or_else(|| existing.as_ref().and_then(|f| f.git.clone()));
+        if managed {
+            factories::create_factory_directory(&managed_root, &dir)?;
+        }
         tx.execute(
             "INSERT INTO factories (id, display_name, source, enabled, created_at, updated_at, git)
              VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)

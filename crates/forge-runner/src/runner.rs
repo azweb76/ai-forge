@@ -1151,17 +1151,17 @@ impl Ctx {
                 (None, Some(g)) => g.clone_url.clone(),
                 (None, None) => repo_url(&self.repo_template, &r.code_forge, &r.owner, &r.name),
             };
-            let read = cred.and_then(|g| g.read.as_ref()).map(|t| crate::push::Basic {
-                username: t.username.clone(),
-                token: t.token.clone(),
-            });
-            let clone = crate::push::clone(&url, &dest, read.as_ref());
+            let clone = crate::push::clone(&url, &dest, cred);
             let out = tokio::select! {
                 o = clone => o,
                 _ = until_lost(lease.lost.clone()) => return Ok((starts, plans)),
             };
             if let Err(e) = out {
-                let r2: Vec<(String, String)> = read.iter().map(|b| ("git".to_string(), b.token.clone())).collect();
+                let r2: Vec<_> = cred
+                    .and_then(|g| g.read.as_ref())
+                    .into_iter()
+                    .map(|b| ("git".to_string(), b.token.clone()))
+                    .collect();
                 bail!("{}/{}: {}", r.owner, r.name, redacted(format!("{e:#}"), &r2));
             }
             // A benchmark trial pins the commit to start from, in place of the default branch.

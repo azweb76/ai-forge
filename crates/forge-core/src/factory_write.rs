@@ -418,6 +418,37 @@ fn new_errors(before: &Report, after: &Report) -> Vec<Diagnostic> {
         .collect()
 }
 
+/// Some missing dependencies normally warn so partial trees can still be built. When the
+/// factory edit removes an existing dependency, those same references must block the write.
+fn protect_removed_dependencies(before: &validate::Checked, after: &mut validate::Checked) {
+    fn names(factory: &Value) -> BTreeSet<String> {
+        factory["secrets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
+    }
+    let (Some(previous), Some(current)) = (before.tree.factory_value(), after.tree.factory_value()) else {
+        return;
+    };
+    let removed_secrets: BTreeSet<_> = names(previous)
+        .difference(&names(current))
+        .map(|name| validate::missing_secret_message(name))
+        .collect();
+    if removed_secrets.is_empty() {
+        return;
+    }
+    let mut diagnostics = std::mem::take(&mut after.report.diagnostics);
+    for diagnostic in &mut diagnostics {
+        if diagnostic.rule == "secret-not-allowlisted" && removed_secrets.contains(&diagnostic.message) {
+            diagnostic.severity = Severity::Error;
+        }
+    }
+    after.report = Report::from_diagnostics(diagnostics);
+}
+
 /// Validates the tree with `content` in place of `resource` and writes it. The caller holds the
 /// server's factory-write lock, so two writes never interleave.
 pub fn put(root: &Path, resource: &str, content: &str, pre: &Preconditions) -> Result<Written, WriteError> {
@@ -445,12 +476,16 @@ pub fn put(root: &Path, resource: &str, content: &str, pre: &Preconditions) -> R
         }
     };
 
-    let before = validate::check(root).report;
+    let before = validate::check(root);
     let staged = stage(root)?;
     write_at(&staged.dir, &rel, new_text.as_bytes(), false)?;
-    let after = validate::check(&staged.dir).report;
+    let mut after = validate::check(&staged.dir);
     drop(staged);
-    let added = new_errors(&before, &after);
+    if resource == "factory" {
+        protect_removed_dependencies(&before, &mut after);
+    }
+    let after = after.report;
+    let added = new_errors(&before.report, &after);
     if !added.is_empty() {
         let first = &added[0];
         return Err(WriteError::Invalid {
@@ -567,7 +602,7 @@ pub fn delete(root: &Path, resource: &str, if_match: Option<&str>) -> Result<Del
                 },
                 first.message
             ),
-            report: after,
+            report: Report::from_diagnostics(added),
         });
     }
     if read_current(root, &rel)? != current {

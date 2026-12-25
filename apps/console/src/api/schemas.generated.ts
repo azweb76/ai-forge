@@ -2,17 +2,18 @@
 /* eslint-disable */
 export const SCHEMAS: Record<string, unknown> = {
  "automation.schema.json": {
-  "title": "automations/<name>/automation.md frontmatter (0.1)",
+  "title": "automations/<name>/automation.md frontmatter (0.2.0)",
   "description": "YAML frontmatter of an automation file. The automation's identity comes from its directory name. The Markdown body after the closing frontmatter fence is the run prompt.",
   "type": "object",
-  "required": [
-   "triggers"
-  ],
   "additionalProperties": false,
   "patternProperties": {
    "^x-": {}
   },
   "properties": {
+   "extends": {
+    "$ref": "common.schema.json#/$defs/sharedComponentExtends",
+    "description": "Imported shared automation to inherit from (<alias>/<name> or cross-source { source, path?, name })."
+   },
    "displayName": {
     "$ref": "common.schema.json#/$defs/nullableNonEmptyString",
     "description": "Optional display label. Canonical identity still comes from the directory name."
@@ -24,7 +25,7 @@ export const SCHEMAS: Record<string, unknown> = {
    },
    "worker": {
     "$ref": "common.schema.json#/$defs/nonEmptyString",
-    "description": "Directory name of the target worker. Defaults to the foreman worker when omitted. Mutually exclusive with stage."
+    "description": "Directory name of the target local worker or shared worker reference (<alias>/<name>). Defaults to the foreman worker when omitted. Mutually exclusive with stage."
    },
    "stage": {
     "$ref": "common.schema.json#/$defs/nonEmptyString",
@@ -61,6 +62,20 @@ export const SCHEMAS: Record<string, unknown> = {
   "allOf": [
    {
     "$ref": "common.schema.json#/$defs/modelXorHarnessOptional"
+   },
+   {
+    "if": {
+     "not": {
+      "required": [
+       "extends"
+      ]
+     }
+    },
+    "then": {
+     "required": [
+      "triggers"
+     ]
+    }
    },
    {
     "if": {
@@ -210,7 +225,7 @@ export const SCHEMAS: Record<string, unknown> = {
   }
  },
  "benchmark-suite.schema.json": {
-  "title": "benchmarks/<suite-slug>/suite.yaml (0.1)",
+  "title": "benchmarks/<suite-slug>/suite.yaml (0.2.0)",
   "description": "A benchmark suite manifest. The directory segment is a stable filesystem slug; name is the suite's display identity. Each entry in tasks names a file at benchmarks/<suite-slug>/tasks/<task-slug>.yaml.",
   "type": "object",
   "required": [
@@ -404,7 +419,7 @@ export const SCHEMAS: Record<string, unknown> = {
   }
  },
  "benchmark-task.schema.json": {
-  "title": "benchmarks/<suite-slug>/tasks/<task-slug>.yaml (0.1)",
+  "title": "benchmarks/<suite-slug>/tasks/<task-slug>.yaml (0.2.0)",
   "description": "One benchmark task referenced by its parent suite manifest's tasks list. The file name without extension is the task's stable slug, distinct from its title.",
   "type": "object",
   "required": [
@@ -485,9 +500,161 @@ export const SCHEMAS: Record<string, unknown> = {
   }
  },
  "common.schema.json": {
-  "title": "Shared Open Factory Spec Definitions (0.1)",
-  "description": "Reusable definitions shared across Open Factory Spec 0.1 documents.",
+  "title": "Shared Open Factory Spec Definitions (0.2.0)",
+  "description": "Reusable definitions shared across Open Factory Spec 0.2.0 documents.",
   "$defs": {
+   "sharedPlainName": {
+    "type": "string",
+    "pattern": "^[^/\\\\:*?\\[\\]\\s]+$",
+    "not": {
+     "enum": [
+      ".",
+      ".."
+     ]
+    },
+    "description": "Space-free shared component identifier used for import aliases, bundle names, and settings/<name>.yaml names."
+   },
+   "sharedComponentName": {
+    "type": "string",
+    "pattern": "^[^/\\\\:*?\\[\\]\\x00-\\x1f\\x7f-\\x9f@\\s](?:[^/\\\\:*?\\[\\]\\x00-\\x1f\\x7f-\\x9f@]*[^/\\\\:*?\\[\\]\\x00-\\x1f\\x7f-\\x9f@\\s])?$",
+    "not": {
+     "enum": [
+      ".",
+      ".."
+     ]
+    },
+    "description": "Shared component name. Interior spaces are allowed; leading/trailing whitespace, control characters, @, and path/glob delimiters are rejected."
+   },
+   "sharedImportRef": {
+    "type": "string",
+    "pattern": "^[^/\\\\:*?\\[\\]\\s@]+/[^/\\\\:*?\\[\\]\\x00-\\x1f\\x7f-\\x9f@\\s](?:[^/\\\\:*?\\[\\]\\x00-\\x1f\\x7f-\\x9f@]*[^/\\\\:*?\\[\\]\\x00-\\x1f\\x7f-\\x9f@\\s])?$",
+    "not": {
+     "pattern": "^(warp|team)/|(^|/)\\.\\.?(/|$)"
+    },
+    "description": "Imported shared component reference: <alias>/<name> without a leading @. Interior spaces are allowed in <name>; <alias> must be space-free and cannot be warp or team."
+   },
+   "sharedSettingsImportRef": {
+    "type": "string",
+    "pattern": "^[^/\\\\:*?\\[\\]\\s@]+/[^/\\\\:*?\\[\\]\\s@]+$",
+    "not": {
+     "pattern": "^(warp|team)/|(^|/)\\.\\.?(/|$)"
+    },
+    "description": "Imported shared settings reference: <alias>/<name> without a leading @. Both <alias> and <name> must be space-free; <alias> cannot be warp or team."
+   },
+   "sharedSourceRef": {
+    "type": "object",
+    "required": [
+     "source",
+     "name"
+    ],
+    "additionalProperties": false,
+    "patternProperties": {
+     "^x-": {}
+    },
+    "properties": {
+     "source": {
+      "$ref": "import.schema.json#/$defs/source"
+     },
+     "path": {
+      "$ref": "import.schema.json#/$defs/sourcePath"
+     },
+     "name": {
+      "$ref": "common.schema.json#/$defs/sharedComponentName"
+     }
+    },
+    "description": "Cross-source reference to a shared component in another shared-source repository: { source, path?, name }."
+   },
+   "sharedSettingsSourceRef": {
+    "type": "object",
+    "required": [
+     "source",
+     "name"
+    ],
+    "additionalProperties": false,
+    "patternProperties": {
+     "^x-": {}
+    },
+    "properties": {
+     "source": {
+      "$ref": "import.schema.json#/$defs/source"
+     },
+     "path": {
+      "$ref": "import.schema.json#/$defs/sourcePath"
+     },
+     "name": {
+      "$ref": "common.schema.json#/$defs/sharedPlainName"
+     }
+    },
+    "description": "Cross-source reference to a shared settings block in another shared-source repository: { source, path?, name }."
+   },
+   "sharedComponentExtends": {
+    "anyOf": [
+     {
+      "$ref": "common.schema.json#/$defs/sharedImportRef"
+     },
+     {
+      "$ref": "common.schema.json#/$defs/sharedSourceRef"
+     }
+    ],
+    "description": "Imported shared component reference (<alias>/<name>) or cross-source reference ({ source, path?, name })."
+   },
+   "sharedBlueprintRef": {
+    "anyOf": [
+     {
+      "type": "string",
+      "pattern": "^warp/[a-z0-9][a-z0-9_-]*@[^@\\s][^@\\r\\n]*$",
+      "description": "Versioned Warp-hosted shared blueprint reference: warp/<name>@<selector>. The runtime validates the version selector."
+     },
+     {
+      "$ref": "common.schema.json#/$defs/sharedImportRef"
+     },
+     {
+      "$ref": "common.schema.json#/$defs/sharedSourceRef"
+     }
+    ],
+    "description": "Shared blueprint reference: warp/<name>@<selector>, <alias>/<name>, or { source, path?, name }."
+   },
+   "sharedWorkerRef": {
+    "anyOf": [
+     {
+      "type": "string",
+      "pattern": "^warp/[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*@[^@\\s][^@\\r\\n]*$",
+      "description": "Versioned Warp-hosted shared worker reference: warp/<roster>/<name>@<selector>. The runtime validates the version selector."
+     },
+     {
+      "$ref": "common.schema.json#/$defs/sharedImportRef"
+     },
+     {
+      "$ref": "common.schema.json#/$defs/sharedSourceRef"
+     }
+    ],
+    "description": "Shared worker reference: warp/<roster>/<name>@<selector>, <alias>/<name>, or { source, path?, name }."
+   },
+   "sharedWorkerName": {
+    "type": "string",
+    "pattern": "^warp/[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*$",
+    "description": "Unversioned Warp-hosted shared worker name, for worker replacements."
+   },
+   "promptParam": {
+    "oneOf": [
+     {
+      "$ref": "common.schema.json#/$defs/nonEmptyString"
+     },
+     {
+      "type": "object",
+      "required": [
+       "text"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "text": {
+        "$ref": "common.schema.json#/$defs/nonEmptyString"
+       }
+      }
+     }
+    ],
+    "description": "A string to select a choice or supply text, or an explicit text object for a text slot."
+   },
    "nonEmptyString": {
     "type": "string",
     "minLength": 1,
@@ -549,7 +716,7 @@ export const SCHEMAS: Record<string, unknown> = {
      "custom",
      null
     ],
-    "description": "Role of a worker in the Factory. Exactly one worker in a Factory tree must declare foreman. Omitting or setting null resolves to custom."
+    "description": "Role of a worker in the Factory. Exactly one effective worker must be the foreman after resolving shared components. Omission inherits from a shared worker when present, otherwise defaults to custom; null defaults to custom."
    },
    "secretName": {
     "$ref": "common.schema.json#/$defs/nonEmptyString",
@@ -873,11 +1040,11 @@ export const SCHEMAS: Record<string, unknown> = {
    },
    "modelDefault": {
     "$ref": "common.schema.json#/$defs/nonEmptyString",
-    "description": "Model identifier shorthand for the runtime's default harness. Mutually exclusive with harness."
+    "description": "Model identifier (or router:<alias>/<name> for a shared model router where supported) shorthand for the runtime's default harness. Mutually exclusive with harness."
    },
    "modelOverride": {
     "$ref": "common.schema.json#/$defs/nullableNonEmptyString",
-    "description": "Model identifier shorthand for the runtime's default harness, or null to inherit. Mutually exclusive with harness."
+    "description": "Model identifier (or router:<alias>/<name> for a shared model router where supported) shorthand for the runtime's default harness, or null to inherit. Mutually exclusive with harness."
    },
    "modelXorHarnessRequired": {
     "oneOf": [
@@ -905,7 +1072,7 @@ export const SCHEMAS: Record<string, unknown> = {
    },
    "runnerRef": {
     "$ref": "common.schema.json#/$defs/nullableNonEmptyString",
-    "description": "Name of a runner declared under runners/<name>.yaml, or null to inherit."
+    "description": "Name of a local runner declared under runners/<name>.yaml, a shared runner reference (<alias>/<name>), or null to inherit."
    },
    "requiredRepos": {
     "type": "array",
@@ -934,6 +1101,75 @@ export const SCHEMAS: Record<string, unknown> = {
     },
     "description": "Repositories attached to the Factory that must be eagerly prepared for every run."
    },
+   "hooks": {
+    "type": "array",
+    "items": {
+     "$ref": "common.schema.json#/$defs/hookSource"
+    },
+    "description": "Ordered hook sources."
+   },
+   "hookSource": {
+    "type": "object",
+    "required": [
+     "format",
+     "path"
+    ],
+    "additionalProperties": false,
+    "patternProperties": {
+     "^x-": {}
+    },
+    "properties": {
+     "format": {
+      "$ref": "common.schema.json#/$defs/nonEmptyString",
+      "examples": [
+       "cursor"
+      ],
+      "description": "Named hook file format supported by the runtime."
+     },
+     "path": {
+      "$ref": "common.schema.json#/$defs/nonEmptyString",
+      "description": "Directory relative to the repository root if repository is set, or an absolute path for the runner OS otherwise."
+     },
+     "repository": {
+      "$ref": "common.schema.json#/$defs/requiredRepos/items",
+      "description": "Attached Factory repository containing the hook directory."
+     },
+     "strict": {
+      "type": "boolean",
+      "default": false,
+      "description": "Fail the run if the source cannot load, and deny the action if a loaded hook fails."
+     },
+     "onAsk": {
+      "type": "string",
+      "enum": [
+       "deny",
+       "fail_run"
+      ],
+      "default": "deny",
+      "description": "When no person can answer a request for approval, deny the action and either continue or fail the run."
+     },
+     "allowDeferred": {
+      "type": "boolean",
+      "default": false,
+      "description": "Allow hooks to load when the attached repository is first prepared."
+     }
+    },
+    "if": {
+     "required": [
+      "allowDeferred"
+     ],
+     "properties": {
+      "allowDeferred": {
+       "const": true
+      }
+     }
+    },
+    "then": {
+     "required": [
+      "repository"
+     ]
+    }
+   },
    "taskScopeMode": {
     "type": "string",
     "const": "task",
@@ -941,15 +1177,12 @@ export const SCHEMAS: Record<string, unknown> = {
    }
   }
  },
- "factory.schema.json": {
-  "title": "factory.yaml (0.1)",
-  "description": "The Factory root document. Exactly one factory.yaml must exist at the Factory root.",
+ "component-exports.schema.json": {
+  "title": "warp-factory-component-exports.yaml (0.2.0)",
+  "description": "Export manifest for a shared-source directory declaring optional named bundles of shared Factory components.",
   "type": "object",
   "required": [
-   "schemaVersion",
-   "name",
-   "repositories",
-   "workerDefaults"
+   "schemaVersion"
   ],
   "additionalProperties": false,
   "patternProperties": {
@@ -958,7 +1191,117 @@ export const SCHEMAS: Record<string, unknown> = {
   "properties": {
    "schemaVersion": {
     "type": "string",
-    "const": "0.1",
+    "const": "0.2.0",
+    "description": "Open Factory Spec version."
+   },
+   "displayName": {
+    "$ref": "common.schema.json#/$defs/optionalText",
+    "description": "Optional human-readable name for this shared-source directory."
+   },
+   "bundles": {
+    "type": "object",
+    "propertyNames": {
+     "$ref": "common.schema.json#/$defs/sharedPlainName"
+    },
+    "additionalProperties": {
+     "$ref": "component-exports.schema.json#/$defs/bundle"
+    },
+    "description": "Optional named bundles of shared Factory components exported by this source. Bundle names must not contain whitespace."
+   }
+  },
+  "$defs": {
+   "componentSelectorList": {
+    "type": "array",
+    "items": {
+     "type": "string",
+     "pattern": "\\S",
+     "not": {
+      "pattern": "[/\\\\:]|^\\.\\.?$"
+     }
+    }
+   },
+   "skillSelectorList": {
+    "type": "array",
+    "items": {
+     "type": "string",
+     "pattern": "\\S"
+    }
+   },
+   "bundle": {
+    "type": "object",
+    "additionalProperties": false,
+    "patternProperties": {
+     "^x-": {}
+    },
+    "properties": {
+     "blueprints": {
+      "$ref": "component-exports.schema.json#/$defs/componentSelectorList"
+     },
+     "workers": {
+      "$ref": "component-exports.schema.json#/$defs/componentSelectorList"
+     },
+     "settings": {
+      "$ref": "component-exports.schema.json#/$defs/componentSelectorList"
+     },
+     "runners": {
+      "$ref": "component-exports.schema.json#/$defs/componentSelectorList"
+     },
+     "automations": {
+      "$ref": "component-exports.schema.json#/$defs/componentSelectorList"
+     },
+     "scorers": {
+      "$ref": "component-exports.schema.json#/$defs/componentSelectorList"
+     },
+     "routers": {
+      "$ref": "component-exports.schema.json#/$defs/componentSelectorList"
+     },
+     "skills": {
+      "$ref": "component-exports.schema.json#/$defs/skillSelectorList"
+     }
+    }
+   }
+  }
+ },
+ "factory.schema.json": {
+  "title": "factory.yaml (0.2.0)",
+  "description": "The Factory root document. Exactly one factory.yaml must exist at the Factory root.",
+  "type": "object",
+  "required": [
+   "schemaVersion",
+   "name",
+   "repositories"
+  ],
+  "anyOf": [
+   {
+    "required": [
+     "workerDefaults"
+    ]
+   },
+   {
+    "required": [
+     "agentDefaults"
+    ]
+   },
+   {
+    "required": [
+     "extends"
+    ]
+   }
+  ],
+  "not": {
+   "required": [
+    "workerDefaults",
+    "agentDefaults"
+   ]
+  },
+  "additionalProperties": false,
+  "patternProperties": {
+   "^x-": {}
+  },
+  "properties": {
+   "schemaVersion": {
+    "type": "string",
+    "const": "0.2.0",
     "description": "Open Factory Spec version."
    },
    "name": {
@@ -1018,6 +1361,10 @@ export const SCHEMAS: Record<string, unknown> = {
    "mcpServers": {
     "$ref": "common.schema.json#/$defs/mcpServers"
    },
+   "hooks": {
+    "$ref": "common.schema.json#/$defs/hooks",
+    "description": "Hook sources appended to every worker's effective hook list. Workers cannot remove these sources."
+   },
    "networkPolicy": {
     "$ref": "common.schema.json#/$defs/networkPolicy"
    },
@@ -1051,35 +1398,30 @@ export const SCHEMAS: Record<string, unknown> = {
     },
     "description": "External integration providers attached to the Factory."
    },
-   "workerDefaults": {
-    "type": "object",
-    "additionalProperties": false,
-    "patternProperties": {
-     "^x-": {}
-    },
-    "description": "Execution defaults inherited by every worker (and automation) unless overridden. Exactly one of model or harness is required.",
-    "properties": {
-     "model": {
-      "$ref": "common.schema.json#/$defs/modelDefault"
-     },
-     "harness": {
-      "$ref": "common.schema.json#/$defs/harnessDefault"
-     },
-     "runner": {
-      "$ref": "common.schema.json#/$defs/runnerRef"
-     },
-     "secrets": {
-      "$ref": "common.schema.json#/$defs/secrets"
-     },
-     "mcpServers": {
-      "$ref": "common.schema.json#/$defs/mcpServers"
-     }
-    },
-    "allOf": [
+   "extends": {
+    "oneOf": [
      {
-      "$ref": "common.schema.json#/$defs/modelXorHarnessRequired"
+      "$ref": "common.schema.json#/$defs/sharedSettingsImportRef"
+     },
+     {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+       "$ref": "common.schema.json#/$defs/sharedSettingsImportRef"
+      }
      }
-    ]
+    ],
+    "description": "Shared settings block(s) to inherit from (<alias>/<name>). A Factory may declare extends alongside workerDefaults or agentDefaults; workerDefaults and agentDefaults remain mutually exclusive."
+   },
+   "workerDefaults": {
+    "$ref": "factory.schema.json#/$defs/workerDefaults",
+    "description": "Execution defaults inherited by every worker (and automation) unless overridden. Mutually exclusive with agentDefaults. May be declared alongside extends."
+   },
+   "agentDefaults": {
+    "$ref": "factory.schema.json#/$defs/workerDefaults",
+    "deprecated": true,
+    "description": "Deprecated alias of workerDefaults. Set only one of the two. May be declared alongside extends."
    },
    "scorerDefaults": {
     "type": "object",
@@ -1108,6 +1450,40 @@ export const SCHEMAS: Record<string, unknown> = {
    }
   },
   "$defs": {
+   "workerDefaults": {
+    "type": "object",
+    "additionalProperties": false,
+    "patternProperties": {
+     "^x-": {}
+    },
+    "description": "Execution defaults inherited by every worker (and automation) unless overridden. model and harness are mutually exclusive; when omitted and not inherited via extends, each worker must supply its own.",
+    "properties": {
+     "model": {
+      "$ref": "common.schema.json#/$defs/modelDefault"
+     },
+     "harness": {
+      "$ref": "common.schema.json#/$defs/harnessDefault"
+     },
+     "runner": {
+      "$ref": "common.schema.json#/$defs/runnerRef"
+     },
+     "secrets": {
+      "$ref": "common.schema.json#/$defs/secrets"
+     },
+     "mcpServers": {
+      "$ref": "common.schema.json#/$defs/mcpServers"
+     },
+     "hooks": {
+      "$ref": "common.schema.json#/$defs/hooks",
+      "description": "Default hook sources inherited when a worker omits hooks."
+     }
+    },
+    "allOf": [
+     {
+      "$ref": "common.schema.json#/$defs/modelXorHarnessOptional"
+     }
+    ]
+   },
    "cloudProviders": {
     "type": "object",
     "additionalProperties": false,
@@ -1175,20 +1551,30 @@ export const SCHEMAS: Record<string, unknown> = {
    },
    "blueprint": {
     "type": "object",
-    "required": [
-     "worker",
-     "start",
-     "stages"
-    ],
     "additionalProperties": false,
     "patternProperties": {
      "^x-": {}
     },
-    "description": "Explicit multi-stage workflow graph for the Factory. A stage is either a leaf with a prompt or a nested scope with its own start and stages.",
+    "description": "The Factory workflow, either an inline graph or an extension of a shared blueprint.",
     "properties": {
+     "extends": {
+      "$ref": "common.schema.json#/$defs/sharedBlueprintRef"
+     },
+     "params": {
+      "$ref": "factory.schema.json#/$defs/blueprintImportParams"
+     },
+     "staffing": {
+      "$ref": "factory.schema.json#/$defs/blueprintImportStaffing"
+     },
+     "workers": {
+      "$ref": "factory.schema.json#/$defs/blueprintImportWorkers"
+     },
+     "gateOverrides": {
+      "$ref": "factory.schema.json#/$defs/blueprintImportGateOverrides"
+     },
      "worker": {
       "$ref": "common.schema.json#/$defs/nonEmptyString",
-      "description": "Directory name of the worker that drives the root scope (must be the foreman worker)."
+      "description": "Local worker name or shared worker reference. Must resolve to the Factory's foreman."
      },
      "start": {
       "$ref": "factory.schema.json#/$defs/blueprintStart"
@@ -1196,7 +1582,126 @@ export const SCHEMAS: Record<string, unknown> = {
      "stages": {
       "$ref": "factory.schema.json#/$defs/blueprintStages"
      }
+    },
+    "if": {
+     "required": [
+      "extends"
+     ]
+    },
+    "then": {
+     "properties": {
+      "worker": false,
+      "start": false,
+      "stages": false
+     }
+    },
+    "else": {
+     "required": [
+      "worker",
+      "start",
+      "stages"
+     ],
+     "properties": {
+      "params": false,
+      "staffing": false,
+      "workers": false,
+      "gateOverrides": false
+     }
     }
+   },
+   "blueprintImportParams": {
+    "type": "object",
+    "propertyNames": {
+     "$ref": "factory.schema.json#/$defs/blueprintStageName"
+    },
+    "additionalProperties": {
+     "type": "object",
+     "propertyNames": {
+      "$ref": "common.schema.json#/$defs/nonEmptyString"
+     },
+     "additionalProperties": {
+      "oneOf": [
+       {
+        "$ref": "common.schema.json#/$defs/promptParam"
+       },
+       {
+        "const": {
+         "text": ""
+        }
+       }
+      ]
+     }
+    },
+    "description": "Prompt parameter values keyed by imported leaf stage name, then by parameter name."
+   },
+   "blueprintImportStaffing": {
+    "type": "object",
+    "propertyNames": {
+     "anyOf": [
+      {
+       "$ref": "factory.schema.json#/$defs/blueprintStageName"
+      },
+      {
+       "const": "foreman"
+      }
+     ]
+    },
+    "additionalProperties": {
+     "$ref": "common.schema.json#/$defs/nonEmptyString"
+    },
+    "description": "Worker overrides keyed by imported stage name; foreman selects the imported scope's root worker."
+   },
+   "blueprintImportWorkers": {
+    "type": "object",
+    "propertyNames": {
+     "anyOf": [
+      {
+       "$ref": "common.schema.json#/$defs/sharedWorkerName"
+      },
+      {
+       "$ref": "common.schema.json#/$defs/sharedPlainName"
+      }
+     ]
+    },
+    "additionalProperties": {
+     "$ref": "common.schema.json#/$defs/nonEmptyString",
+     "pattern": "^[^/@\\\\\\r\\n]+(/[^/@\\\\\\r\\n]+)?$"
+    },
+    "description": "Replacement worker names (local worker directory name or <alias>/<name> reference) keyed by unversioned shared worker name."
+   },
+   "blueprintImportGateOverrides": {
+    "type": "object",
+    "propertyNames": {
+     "$ref": "factory.schema.json#/$defs/blueprintStageName"
+    },
+    "additionalProperties": {
+     "type": "object",
+     "propertyNames": {
+      "pattern": "^\\S(?:[^/]*\\S)?$",
+      "not": {
+       "pattern": "/"
+      }
+     },
+     "additionalProperties": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+       "when": {
+        "type": "string"
+       },
+       "prompt": {
+        "$ref": "common.schema.json#/$defs/nonEmptyString"
+       },
+       "outputs": {
+        "$ref": "common.schema.json#/$defs/nonEmptyString"
+       }
+      }
+     }
+    },
+    "description": "Gate patches keyed by imported stage and gate. Null removes a gate."
    },
    "blueprintStages": {
     "type": "object",
@@ -1289,14 +1794,13 @@ export const SCHEMAS: Record<string, unknown> = {
    "blueprintStage": {
     "type": "object",
     "required": [
-     "worker",
      "to"
     ],
     "additionalProperties": false,
     "patternProperties": {
      "^x-": {}
     },
-    "description": "One stage in a blueprint scope. Must declare either prompt (a leaf stage) or both start and stages (a nested scope).",
+    "description": "One stage in a blueprint scope: a leaf, an inline nested scope, or an imported scope.",
     "properties": {
      "displayName": {
       "$ref": "common.schema.json#/$defs/nullableNonEmptyString",
@@ -1308,7 +1812,22 @@ export const SCHEMAS: Record<string, unknown> = {
      },
      "worker": {
       "$ref": "common.schema.json#/$defs/nonEmptyString",
-      "description": "Directory name of the worker executing this stage. Same-worker stages run inline; different-worker stages dispatch as child runs."
+      "description": "Local worker name or shared worker reference. Same-worker stages run inline; different-worker stages dispatch as child runs."
+     },
+     "extends": {
+      "$ref": "common.schema.json#/$defs/sharedBlueprintRef"
+     },
+     "params": {
+      "$ref": "factory.schema.json#/$defs/blueprintImportParams"
+     },
+     "staffing": {
+      "$ref": "factory.schema.json#/$defs/blueprintImportStaffing"
+     },
+     "workers": {
+      "$ref": "factory.schema.json#/$defs/blueprintImportWorkers"
+     },
+     "gateOverrides": {
+      "$ref": "factory.schema.json#/$defs/blueprintImportGateOverrides"
      },
      "inputs": {
       "type": "string",
@@ -1363,43 +1882,247 @@ export const SCHEMAS: Record<string, unknown> = {
       "$ref": "factory.schema.json#/$defs/blueprintStages"
      }
     },
-    "oneOf": [
-     {
-      "required": [
-       "prompt"
-      ],
-      "not": {
-       "anyOf": [
-        {
-         "required": [
-          "start"
-         ]
-        },
-        {
-         "required": [
-          "stages"
-         ]
-        }
-       ]
-      }
+    "if": {
+     "required": [
+      "extends"
+     ]
+    },
+    "then": {
+     "properties": {
+      "worker": false,
+      "prompt": false,
+      "start": false,
+      "stages": false
+     }
+    },
+    "else": {
+     "required": [
+      "worker"
+     ],
+     "properties": {
+      "params": false,
+      "staffing": false,
+      "workers": false,
+      "gateOverrides": false
      },
-     {
-      "required": [
-       "start",
-       "stages"
-      ],
-      "not": {
+     "oneOf": [
+      {
        "required": [
         "prompt"
-       ]
+       ],
+       "properties": {
+        "start": false,
+        "stages": false
+       }
+      },
+      {
+       "required": [
+        "start",
+        "stages"
+       ],
+       "properties": {
+        "prompt": false
+       }
+      }
+     ]
+    }
+   }
+  }
+ },
+ "import.schema.json": {
+  "title": "imports/<alias>.yaml (0.2.0)",
+  "description": "Import file selecting shared Factory components from a shared-source repository without resolving them.",
+  "type": "object",
+  "required": [
+   "source"
+  ],
+  "additionalProperties": false,
+  "patternProperties": {
+   "^x-": {}
+  },
+  "properties": {
+   "source": {
+    "$ref": "import.schema.json#/$defs/source"
+   },
+   "path": {
+    "$ref": "import.schema.json#/$defs/sourcePath"
+   },
+   "bundles": {
+    "type": "array",
+    "minItems": 1,
+    "uniqueItems": true,
+    "items": {
+     "$ref": "common.schema.json#/$defs/sharedPlainName"
+    },
+    "description": "Named bundles from the export manifest (warp-factory-component-exports.yaml) to select."
+   },
+   "blueprints": {
+    "$ref": "import.schema.json#/$defs/componentSelector"
+   },
+   "workers": {
+    "$ref": "import.schema.json#/$defs/componentSelector"
+   },
+   "settings": {
+    "$ref": "import.schema.json#/$defs/componentSelector"
+   },
+   "runners": {
+    "$ref": "import.schema.json#/$defs/componentSelector"
+   },
+   "automations": {
+    "$ref": "import.schema.json#/$defs/componentSelector"
+   },
+   "scorers": {
+    "$ref": "import.schema.json#/$defs/componentSelector"
+   },
+   "routers": {
+    "$ref": "import.schema.json#/$defs/componentSelector"
+   },
+   "skills": {
+    "$ref": "import.schema.json#/$defs/skillSelector"
+   }
+  },
+  "$defs": {
+   "source": {
+    "description": "Shared-source repository hosting the components: shorthand [<host>:]<owner>/<repo>[@<ref>] or a mapping with owner, repo, and optional codeForge and ref. The ref follows the last @, and owner and repo split at the last /, so owner may contain / (for example GitLab subgroups or an Azure DevOps org/project).",
+    "oneOf": [
+     {
+      "$ref": "import.schema.json#/$defs/sourceShorthand"
+     },
+     {
+      "type": "object",
+      "required": [
+       "owner",
+       "repo"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+       "^x-": {}
+      },
+      "properties": {
+       "owner": {
+        "$ref": "common.schema.json#/$defs/nonEmptyString",
+        "pattern": "^[^@:]+$",
+        "description": "Repository owner, organization, or namespace, without @ or :. May contain / for nested namespaces."
+       },
+       "repo": {
+        "$ref": "common.schema.json#/$defs/nonEmptyString",
+        "pattern": "^[^/@:]+$",
+        "description": "Repository name, without /, @, or :."
+       },
+       "codeForge": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "if": {
+         "type": "string"
+        },
+        "then": {
+         "$ref": "common.schema.json#/$defs/codeForge"
+        },
+        "description": "Code forge hosting the repository. Required when the Factory declares more than one code forge."
+       },
+       "ref": {
+        "$ref": "import.schema.json#/$defs/sourceRef"
+       }
       }
      }
     ]
+   },
+   "sourceShorthand": {
+    "type": "string",
+    "pattern": "^\\s*([^\\s:@/]+\\s*:\\s*)?[^@/:\\s][^@:]*/[^@/:]+(@[^@]+)?$",
+    "not": {
+     "pattern": "@\\s*[0-9a-f]{64}\\s*$"
+    },
+    "description": "[<host>:]<owner>/<repo>[@<ref>], for example github.com:acme/shared-components@v1.4.0 or acme/shared-components."
+   },
+   "sourceRef": {
+    "type": [
+     "string",
+     "null"
+    ],
+    "pattern": "^\\s*[^\\s:-][^\\s:]*\\s*$",
+    "not": {
+     "type": "string",
+     "pattern": "^\\s*[0-9a-f]{64}\\s*$"
+    },
+    "description": "40-character lowercase hexadecimal commit SHA, branch name, or tag name; a branch wins over a tag with the same name. 64-character SHAs are not supported. Omit or set null to track the default branch."
+   },
+   "sourcePath": {
+    "type": "string",
+    "minLength": 1,
+    "not": {
+     "pattern": "^/|\\\\|:|(^|/)\\.\\.(/|$)"
+    },
+    "description": "Optional shared-source directory path relative to the repository root, without leading /, \\, :, or .. segments."
+   },
+   "componentSelectorEntry": {
+    "type": "string",
+    "pattern": "\\S",
+    "not": {
+     "pattern": "[/\\\\:]|^\\.\\.?$"
+    }
+   },
+   "componentSelector": {
+    "type": "object",
+    "required": [
+     "include"
+    ],
+    "additionalProperties": false,
+    "patternProperties": {
+     "^x-": {}
+    },
+    "properties": {
+     "include": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+       "$ref": "import.schema.json#/$defs/componentSelectorEntry"
+      }
+     },
+     "exclude": {
+      "type": "array",
+      "items": {
+       "$ref": "import.schema.json#/$defs/componentSelectorEntry"
+      }
+     }
+    }
+   },
+   "skillSelectorEntry": {
+    "type": "string",
+    "pattern": "\\S",
+    "description": "A skill name from SKILL.md frontmatter, a relative path with / (without .. segments), or a glob (*, **, ?, [)."
+   },
+   "skillSelector": {
+    "type": "object",
+    "required": [
+     "include"
+    ],
+    "additionalProperties": false,
+    "patternProperties": {
+     "^x-": {}
+    },
+    "properties": {
+     "include": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+       "$ref": "import.schema.json#/$defs/skillSelectorEntry"
+      }
+     },
+     "exclude": {
+      "type": "array",
+      "items": {
+       "$ref": "import.schema.json#/$defs/skillSelectorEntry"
+      }
+     }
+    }
    }
   }
  },
  "runner.schema.json": {
-  "title": "runners/<name>.yaml (0.1)",
+  "title": "runners/<name>.yaml (0.2.0)",
   "description": "Execution environment specification for runs. The runner's identity comes from its file name.",
   "type": "object",
   "additionalProperties": false,
@@ -1407,6 +2130,10 @@ export const SCHEMAS: Record<string, unknown> = {
    "^x-": {}
   },
   "properties": {
+   "extends": {
+    "$ref": "common.schema.json#/$defs/sharedComponentExtends",
+    "description": "Imported shared runner to inherit from (<alias>/<name> or cross-source { source, path?, name })."
+   },
    "description": {
     "$ref": "common.schema.json#/$defs/optionalText"
    },
@@ -1521,65 +2248,78 @@ export const SCHEMAS: Record<string, unknown> = {
   "allOf": [
    {
     "if": {
-     "$ref": "runner.schema.json#/$defs/declaresLinuxOrDefault"
-    },
-    "then": {
-     "required": [
-      "platform"
-     ],
-     "properties": {
-      "platform": {
-       "required": [
-        "linux"
-       ],
-       "not": {
-        "required": [
-         "mac"
-        ]
-       }
-      }
+     "not": {
+      "required": [
+       "extends"
+      ]
      }
-    }
-   },
-   {
-    "if": {
-     "$ref": "runner.schema.json#/$defs/declaresMacOS"
     },
     "then": {
-     "properties": {
-      "platform": {
-       "not": {
+     "allOf": [
+      {
+       "if": {
+        "$ref": "runner.schema.json#/$defs/declaresLinuxOrDefault"
+       },
+       "then": {
         "required": [
-         "linux"
-        ]
-       }
-      }
-     }
-    }
-   },
-   {
-    "if": {
-     "$ref": "runner.schema.json#/$defs/declaresWindows"
-    },
-    "then": {
-     "properties": {
-      "platform": {
-       "not": {
-        "anyOf": [
-         {
+         "platform"
+        ],
+        "properties": {
+         "platform": {
           "required": [
            "linux"
-          ]
-         },
-         {
-          "required": [
-           "mac"
-          ]
+          ],
+          "not": {
+           "required": [
+            "mac"
+           ]
+          }
          }
-        ]
+        }
+       }
+      },
+      {
+       "if": {
+        "$ref": "runner.schema.json#/$defs/declaresMacOS"
+       },
+       "then": {
+        "properties": {
+         "platform": {
+          "not": {
+           "required": [
+            "linux"
+           ]
+          }
+         }
+        }
+       }
+      },
+      {
+       "if": {
+        "$ref": "runner.schema.json#/$defs/declaresWindows"
+       },
+       "then": {
+        "properties": {
+         "platform": {
+          "not": {
+           "anyOf": [
+            {
+             "required": [
+              "linux"
+             ]
+            },
+            {
+             "required": [
+              "mac"
+             ]
+            }
+           ]
+          }
+         }
+        }
        }
       }
-     }
+     ]
     }
    }
   ],
@@ -1663,19 +2403,21 @@ export const SCHEMAS: Record<string, unknown> = {
   }
  },
  "scorer.schema.json": {
-  "title": "scorers/<slug>/scorer.md frontmatter (0.1)",
+  "title": "scorers/<slug>/scorer.md frontmatter (0.2.0)",
   "description": "YAML frontmatter of a scorer file. The directory segment is a stable filesystem slug; the scorer's identity is the name field. The Markdown body after the closing frontmatter fence is the required evaluation rubric.",
   "type": "object",
   "required": [
-   "name",
-   "labels",
-   "passingScore"
+   "name"
   ],
   "additionalProperties": false,
   "patternProperties": {
    "^x-": {}
   },
   "properties": {
+   "extends": {
+    "$ref": "common.schema.json#/$defs/sharedComponentExtends",
+    "description": "Imported shared scorer to inherit from (<alias>/<name> or cross-source { source, path?, name })."
+   },
    "name": {
     "$ref": "common.schema.json#/$defs/nonEmptyString",
     "description": "Scorer identity and display name (unique across the Factory)."
@@ -1690,7 +2432,7 @@ export const SCHEMAS: Record<string, unknown> = {
     "items": {
      "$ref": "common.schema.json#/$defs/nonEmptyString"
     },
-    "description": "Directory names of workers scored by this definition. Mutually exclusive with stages and scopeMode."
+    "description": "Directory names of local workers or shared worker references (<alias>/<name>) scored by this definition. Mutually exclusive with stages and scopeMode."
    },
    "stages": {
     "type": "array",
@@ -1766,61 +2508,102 @@ export const SCHEMAS: Record<string, unknown> = {
     "$ref": "common.schema.json#/$defs/mcpServers"
    }
   },
-  "oneOf": [
+  "allOf": [
    {
-    "required": [
-     "workers"
-    ],
-    "not": {
-     "anyOf": [
+    "if": {
+     "not": {
+      "required": [
+       "extends"
+      ]
+     }
+    },
+    "then": {
+     "required": [
+      "labels",
+      "passingScore"
+     ],
+     "oneOf": [
+      {
+       "required": [
+        "workers"
+       ],
+       "not": {
+        "anyOf": [
+         {
+          "required": [
+           "stages"
+          ]
+         },
+         {
+          "required": [
+           "scopeMode"
+          ]
+         }
+        ]
+       }
+      },
       {
        "required": [
         "stages"
-       ]
+       ],
+       "not": {
+        "anyOf": [
+         {
+          "required": [
+           "workers"
+          ]
+         },
+         {
+          "required": [
+           "scopeMode"
+          ]
+         }
+        ]
+       }
       },
       {
        "required": [
         "scopeMode"
-       ]
+       ],
+       "not": {
+        "anyOf": [
+         {
+          "required": [
+           "workers"
+          ]
+         },
+         {
+          "required": [
+           "stages"
+          ]
+         }
+        ]
+       }
       }
      ]
     }
    },
    {
-    "required": [
-     "stages"
-    ],
     "not": {
-     "anyOf": [
-      {
-       "required": [
-        "workers"
-       ]
-      },
-      {
-       "required": [
-        "scopeMode"
-       ]
-      }
+     "required": [
+      "workers",
+      "stages"
      ]
     }
    },
    {
-    "required": [
-     "scopeMode"
-    ],
     "not": {
-     "anyOf": [
-      {
-       "required": [
-        "workers"
-       ]
-      },
-      {
-       "required": [
-        "stages"
-       ]
-      }
+     "required": [
+      "workers",
+      "scopeMode"
+     ]
+    }
+   },
+   {
+    "not": {
+     "required": [
+      "stages",
+      "scopeMode"
      ]
     }
    }
@@ -1833,8 +2616,83 @@ export const SCHEMAS: Record<string, unknown> = {
    }
   }
  },
+ "settings.schema.json": {
+  "title": "settings/<name>.yaml (0.2.0)",
+  "description": "Sparse shared Factory settings block. Each authored top-level key replaces the entire inherited value.",
+  "type": "object",
+  "additionalProperties": false,
+  "patternProperties": {
+   "^x-": {}
+  },
+  "not": {
+   "required": [
+    "workerDefaults",
+    "agentDefaults"
+   ]
+  },
+  "properties": {
+   "extends": {
+    "oneOf": [
+     {
+      "$ref": "settings.schema.json#/$defs/settingsParentRef"
+     },
+     {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+       "$ref": "settings.schema.json#/$defs/settingsParentRef"
+      }
+     }
+    ],
+    "description": "Shared settings block(s) to inherit from: a space-free name in the same source or a { source, path?, name } mapping for another source."
+   },
+   "description": {
+    "$ref": "factory.schema.json#/properties/description"
+   },
+   "secrets": {
+    "$ref": "factory.schema.json#/properties/secrets"
+   },
+   "mcpServers": {
+    "$ref": "factory.schema.json#/properties/mcpServers"
+   },
+   "hooks": {
+    "$ref": "factory.schema.json#/properties/hooks"
+   },
+   "networkPolicy": {
+    "$ref": "factory.schema.json#/properties/networkPolicy"
+   },
+   "cloudProviders": {
+    "$ref": "factory.schema.json#/properties/cloudProviders"
+   },
+   "integrations": {
+    "$ref": "factory.schema.json#/properties/integrations"
+   },
+   "workerDefaults": {
+    "$ref": "factory.schema.json#/properties/workerDefaults"
+   },
+   "agentDefaults": {
+    "$ref": "factory.schema.json#/properties/agentDefaults"
+   },
+   "scorerDefaults": {
+    "$ref": "factory.schema.json#/properties/scorerDefaults"
+   }
+  },
+  "$defs": {
+   "settingsParentRef": {
+    "anyOf": [
+     {
+      "$ref": "common.schema.json#/$defs/sharedPlainName"
+     },
+     {
+      "$ref": "common.schema.json#/$defs/sharedSettingsSourceRef"
+     }
+    ]
+   }
+  }
+ },
  "webhook.schema.json": {
-  "title": "webhooks/<name>.yaml (0.1)",
+  "title": "webhooks/<name>.yaml (0.2.0)",
   "description": "Custom webhook ingress source. The source's identity comes from its file name. Secret material is never embedded; secretName references a secret managed by the runtime.",
   "type": "object",
   "required": [
@@ -1909,7 +2767,7 @@ export const SCHEMAS: Record<string, unknown> = {
   ]
  },
  "worker.schema.json": {
-  "title": "workers/<name>/worker.md frontmatter (0.1)",
+  "title": "workers/<name>/worker.md frontmatter (0.2.0)",
   "description": "YAML frontmatter of a worker file. The worker's identity comes from its directory name. The Markdown body after the closing frontmatter fence is the worker's prompt.",
   "type": "object",
   "additionalProperties": false,
@@ -1917,6 +2775,19 @@ export const SCHEMAS: Record<string, unknown> = {
    "^x-": {}
   },
   "properties": {
+   "extends": {
+    "$ref": "common.schema.json#/$defs/sharedWorkerRef",
+    "description": "Shared worker to use as the base of this local worker."
+   },
+   "params": {
+    "type": "object",
+    "propertyNames": {
+     "$ref": "common.schema.json#/$defs/nonEmptyString"
+    },
+    "additionalProperties": {
+     "$ref": "common.schema.json#/$defs/promptParam"
+    }
+   },
    "description": {
     "$ref": "common.schema.json#/$defs/optionalText"
    },
@@ -1949,9 +2820,18 @@ export const SCHEMAS: Record<string, unknown> = {
    "requiredRepos": {
     "$ref": "common.schema.json#/$defs/requiredRepos"
    },
+   "hooks": {
+    "$ref": "common.schema.json#/$defs/hooks",
+    "description": "Replaces workerDefaults.hooks, including with an empty list. Factory-level hooks are still appended."
+   },
    "networkPolicy": {
     "$ref": "common.schema.json#/$defs/networkPolicy"
    }
+  },
+  "dependentRequired": {
+   "params": [
+    "extends"
+   ]
   },
   "allOf": [
    {

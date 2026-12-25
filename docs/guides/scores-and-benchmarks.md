@@ -74,9 +74,6 @@ configurations:
     workers:
       - worker: implementer
         harness: { type: claude-code, model: opus }
-  - name: last-week
-    x-forge:
-      factoryRef: v1.4.0       # the factory as it was at this git ref
 tasks: [dry-run-flag]
 ```
 
@@ -98,14 +95,14 @@ A **trial** is one task in one configuration:
 ```mermaid
 flowchart LR
   task["Task<br/>prompt + pinned commits"] --> trial["Trial run<br/>in one configuration"]
-  config["Configuration<br/>model, harness or factoryRef"] --> trial
+  config["Configuration<br/>model or harness"] --> trial
   trial --> judge["Correctness judge<br/>against successCriteria"]
   judge --> result["pass or fail,<br/>scorer labels, visits, time"]
 ```
 
 - The trial is a run whose intent is the task's `prompt`, started at the suite's worker or stage, or walking the whole blueprint for `scopeMode: task`.
-- Each repository in `startingRepoRefs` is checked out at its pinned commit, so trials of a task start from the same place. A host other than `github.com`, `gitlab.com` or `bitbucket.org` needs an entry in `x-forge.forgeHosts`.
-- A configuration's `model` or `harness` replaces the named workers'. `x-forge.factoryRef` runs the factory as it was at that git ref, to compare factory changes.
+- Each repository in `startingRepoRefs` is checked out at its pinned commit, so trials of a task start from the same place.
+- A configuration's `model` or `harness` replaces the named workers'.
 - When the run is `done`, Forge's correctness judge grades it `pass` or `fail` against `successCriteria`, with the suite's `correctnessScorer` model, else `scorerDefaults`.
 
 Start trials on the factory's **Benchmarks** page, or with `POST /factories/<factory>/benchmarks/<suite>/trials` and `{"task": "dry-run-flag", "configuration": "opus"}`. The page shows one row per configuration for each task, with the latest trial's correctness, scorer labels, stage visits and wall-clock time.
@@ -114,27 +111,4 @@ Each trial records what it ran on: the factory revision, the executor argv for e
 
 ## Grounding trials
 
-To test one change to the worker's context, set `x-forge: {grounding: true}`
-in a dedicated benchmark suite. Pin **every** prepared repository in the task's
-`startingRepoRefs` using a full commit ID. Every repository must be prepared
-by the factory. Give the worker and correctness judge Linux Docker runners with
-their tools preinstalled. Start the trial explicitly from **Benchmarks**.
-[Agent Readiness](agent-readiness.md) never launches a trial.
-
-Grounding sessions require Docker. Forge disables contributions and pull request
-creation, supplies no Git credentials, cloud identity or MCP servers, and limits
-network access to supported model hosts subject to existing denials. The worker
-can receive its declared model key under `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`
-or `GEMINI_API_KEY`. Use a trusted runner and clean image. Use a publicly
-readable checkout or an isolated read-only mirror. For the correctness judge,
-set `x-forge.modelHosts.default` to the model API host. List its matching key
-in both the factory's `secrets` and `scorerDefaults.secrets`. The judge gets
-only the first matching model key. Ordinary benchmarks retain their original
-access. A trial can incur model charges.
-
-Use one question about an existing symbol and another about an absent symbol.
-Keep the task, commit, budget, model and harness fixed. Change one source of
-context, then compare results with the offline evaluator documented in
-`design/phases/12-agent-readiness.md`. Count retries and failures even when
-the final answer is correct. The evaluator checks recorded evidence and
-requires separate baseline and candidate files.
+Use standard benchmark tasks with `startingRepoRefs` to pin each checkout to a commit. Every pinned repository must also be in the factory’s list. Use the same task and pinned commits when comparing configurations.

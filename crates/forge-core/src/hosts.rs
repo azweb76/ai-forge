@@ -2,12 +2,12 @@
 //!
 //! A code host is a forge-wide row in `code_hosts`: its kind, API and clone URLs, how Forge
 //! authenticates to it, and where forks go. `github.com`, `gitlab.com` and `bitbucket.org` exist
-//! from the first start with no credential. A factory's `x-forge.forgeHosts` adds hosts of a kind
-//! with no credential. Everything here is pure: the HTTP calls are in [`crate::codehost`].
+//! from the first start with no credential. Operators can register other hosts. The HTTP calls
+//! are in [`crate::codehost`].
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 /// The kinds of code host Forge knows.
 pub const KINDS: [&str; 5] = ["github", "gitlab", "bitbucket", "gitea", "git"];
@@ -266,9 +266,8 @@ pub fn check_spec(host: &str, spec: &HostSpec) -> Vec<String> {
     bad
 }
 
-/// Every host: the registry's rows, then the built-in hosts that have no row, then the
-/// factory's `x-forge.forgeHosts` that name neither.
-pub fn all(conn: &Connection, factory: Option<&Value>) -> rusqlite::Result<Vec<Host>> {
+/// Every registered host and any built-in host that has no override.
+pub fn all(conn: &Connection) -> rusqlite::Result<Vec<Host>> {
     let mut out: Vec<Host> = Vec::new();
     let mut st = conn.prepare("SELECT host, spec FROM code_hosts ORDER BY host")?;
     let rows: Vec<(String, String)> = st
@@ -288,33 +287,11 @@ pub fn all(conn: &Connection, factory: Option<&Value>) -> rusqlite::Result<Vec<H
             out.push(b);
         }
     }
-    if let Some(map) = factory
-        .and_then(|f| f.pointer("/x-forge/forgeHosts"))
-        .and_then(Value::as_object)
-    {
-        for (host, kind) in map {
-            let Some(kind) = kind.as_str() else { continue };
-            if KINDS.contains(&kind) && !out.iter().any(|h| &h.host == host) {
-                out.push(Host {
-                    host: host.clone(),
-                    spec: HostSpec {
-                        kind: kind.into(),
-                        api_url: None,
-                        clone_url: None,
-                        auth: Auth::default(),
-                        fork_namespace: None,
-                        author: None,
-                    },
-                    source: "forgeHosts",
-                });
-            }
-        }
-    }
     Ok(out)
 }
 
-pub fn find(conn: &Connection, factory: Option<&Value>, host: &str) -> rusqlite::Result<Option<Host>> {
-    Ok(all(conn, factory)?.into_iter().find(|h| h.host == host))
+pub fn find(conn: &Connection, host: &str) -> rusqlite::Result<Option<Host>> {
+    Ok(all(conn)?.into_iter().find(|h| h.host == host))
 }
 
 pub fn put(conn: &Connection, host: &str, spec: &HostSpec, now: i64) -> rusqlite::Result<bool> {
@@ -339,6 +316,24 @@ pub fn host_for_forge(code_forge: &str) -> String {
         "bitbucket" => "bitbucket.org".into(),
         other => other.to_ascii_lowercase(),
     }
+}
+
+pub fn default_code_forge(factory: &Value) -> &str {
+    factory["codeForges"].as_array().and_then(|hosts| hosts.first())
+        .and_then(Value::as_str).unwrap_or("github")
+}
+
+/// The factory file is the source of repository access. The tuple holds code forge, owner,
+/// repository name, and whether checkout is deferred.
+pub fn listed_repositories(factory: &Value) -> Vec<(String, String, String, bool)> {
+    factory["repositories"].as_array().into_iter().flatten().filter_map(|repo| {
+        Some((
+            repo["codeForge"].as_str().unwrap_or_else(|| default_code_forge(factory)).into(),
+            repo["owner"].as_str()?.into(),
+            repo["name"].as_str()?.into(),
+            repo["deferred"].as_bool().unwrap_or(false),
+        ))
+    }).collect()
 }
 
 // ---- naming a repository ------------------------------------------------------------------
@@ -436,49 +431,6 @@ pub struct Target {
 
 // ---- patterns and policy ------------------------------------------------------------------
 
-/// Whether one path segment matches a pattern segment with `*` wildcards inside it.
-fn seg_match(pat: &str, s: &str) -> bool {
-    let parts: Vec<&str> = pat.split('*').collect();
-    if parts.len() == 1 {
-        return pat == s;
-    }
-    let mut rest = s;
-    for (i, p) in parts.iter().enumerate() {
-        if i == 0 {
-            let Some(r) = rest.strip_prefix(p) else { return false };
-            rest = r;
-        } else if i == parts.len() - 1 {
-            return rest.ends_with(p);
-        } else if let Some(at) = rest.find(p) {
-            rest = &rest[at + p.len()..];
-        } else {
-            return false;
-        }
-    }
-    true
-}
-
-fn segs_match(pat: &[&str], path: &[&str]) -> bool {
-    match (pat.first(), path.first()) {
-        (None, None) => true,
-        (Some(&"**"), _) => {
-            // `**` takes one or more segments, so `host/**` never matches the host alone.
-            (1..=path.len()).any(|n| segs_match(&pat[1..], &path[n..]))
-        }
-        (Some(p), Some(s)) => seg_match(p, s) && segs_match(&pat[1..], &path[1..]),
-        _ => false,
-    }
-}
-
-/// Whether `host/owner/name` matches a pattern: `*` matches within one segment, `**` one or
-/// more whole segments. The name is always the last segment.
-pub fn pattern_matches(pattern: &str, repo: &RepoId) -> bool {
-    let path = repo.path();
-    let p: Vec<&str> = pattern.trim().trim_end_matches('/').split('/').collect();
-    let s: Vec<&str> = path.split('/').collect();
-    segs_match(&p, &s)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteMode {
     Direct,
@@ -496,123 +448,6 @@ impl WriteMode {
     }
 }
 
-/// `x-forge.repositoryPolicy`.
-#[derive(Debug, Clone)]
-pub struct Policy {
-    pub allow: Vec<String>,
-    pub deny: Vec<String>,
-    pub write: WriteMode,
-    pub max_open: Option<i64>,
-    /// Whether the factory has a policy at all. Without one, only listed repositories run.
-    pub declared: bool,
-}
-
-impl Policy {
-    pub fn of(factory: &Value) -> Policy {
-        let p = factory.pointer("/x-forge/repositoryPolicy");
-        let list = |k: &str| -> Vec<String> {
-            p.and_then(|p| p.get(k))
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        };
-        Policy {
-            allow: list("allow"),
-            deny: list("deny"),
-            write: match p.and_then(|p| p.get("write")).and_then(Value::as_str) {
-                Some("direct") => WriteMode::Direct,
-                Some("fork") => WriteMode::Fork,
-                _ => WriteMode::Auto,
-            },
-            max_open: p.and_then(|p| p.get("maxOpenContributions")).and_then(Value::as_i64),
-            declared: p.is_some(),
-        }
-    }
-
-    /// Why a repository the factory does not list may or may not be targeted.
-    pub fn decide(&self, repo: &RepoId) -> Result<String, String> {
-        if let Some(d) = self.deny.iter().find(|d| pattern_matches(d, repo)) {
-            return Err(format!(
-                "{} matches `{d}` in x-forge.repositoryPolicy.deny",
-                repo.path()
-            ));
-        }
-        match self.allow.iter().find(|a| pattern_matches(a, repo)) {
-            Some(a) => Ok(format!("allowed by `{a}`")),
-            None if !self.declared => Err(format!(
-                "{} is not in factory.yaml repositories, and the factory has no x-forge.repositoryPolicy",
-                repo.path()
-            )),
-            None => Err(format!(
-                "{} matches nothing in x-forge.repositoryPolicy.allow",
-                repo.path()
-            )),
-        }
-    }
-}
-
-/// Checks `x-forge.repositoryPolicy` in `factory.yaml`. Returns `(pointer, message)` pairs.
-pub fn check_policy(v: &Value) -> Vec<(String, String)> {
-    let mut bad = Vec::new();
-    let Some(p) = v.pointer("/x-forge/repositoryPolicy") else {
-        return bad;
-    };
-    let Some(m) = p.as_object() else {
-        bad.push((
-            "/x-forge/repositoryPolicy".into(),
-            "x-forge.repositoryPolicy must be a mapping".into(),
-        ));
-        return bad;
-    };
-    for (k, val) in m {
-        let ptr = format!("/x-forge/repositoryPolicy/{k}");
-        match k.as_str() {
-            "allow" | "deny" => match val.as_array() {
-                Some(a) => {
-                    for (i, pat) in a.iter().enumerate() {
-                        match pat.as_str() {
-                            Some(s) if s.split('/').count() >= 3 && !s.split('/').any(str::is_empty) => {}
-                            _ => bad.push((
-                                format!("{ptr}/{i}"),
-                                "a pattern is host/owner/name, with `*` for one segment and `**` for any".into(),
-                            )),
-                        }
-                    }
-                }
-                None => bad.push((ptr, format!("x-forge.repositoryPolicy.{k} must be a list of patterns"))),
-            },
-            "write" => {
-                if !matches!(val.as_str(), Some("direct" | "fork" | "auto")) {
-                    bad.push((ptr, "write must be direct, fork or auto".into()));
-                }
-            }
-            "maxOpenContributions" => {
-                if val.as_i64().is_none_or(|n| n <= 0) {
-                    bad.push((ptr, "maxOpenContributions must be a positive whole number".into()));
-                }
-            }
-            _ => bad.push((
-                ptr,
-                format!("x-forge.repositoryPolicy.{k} is not a setting the server knows"),
-            )),
-        }
-    }
-    bad
-}
-
-/// The branch a run contributes on: `x-forge.branchPrefix` (default `forge/`) and the run id.
-pub fn branch_for(factory: &Value, run: &str) -> String {
-    let prefix = factory
-        .pointer("/x-forge/branchPrefix")
-        .and_then(Value::as_str)
-        .filter(|p| branch_prefix_ok(p))
-        .unwrap_or("forge/");
-    format!("{prefix}{run}")
-}
-
 pub fn branch_prefix_ok(p: &str) -> bool {
     !p.is_empty()
         && p.len() <= 100
@@ -621,59 +456,6 @@ pub fn branch_prefix_ok(p: &str) -> bool {
         && !p.starts_with(['/', '.', '-'])
         && !p.contains("..")
         && !p.contains("//")
-}
-
-/// How a worker contributes: `x-forge.contribute` in its frontmatter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Contribute {
-    /// Read access only.
-    None,
-    /// The runner pushes the agent's commits; the agent gets a read credential at most.
-    Managed,
-    /// The agent gets the write token, as `FORGE_GIT_TOKEN`.
-    Agent,
-}
-
-impl Contribute {
-    pub fn of(front: &Value) -> Contribute {
-        match front.pointer("/x-forge/contribute") {
-            Some(Value::Bool(true)) => Contribute::Managed,
-            Some(Value::String(s)) if s == "agent" => Contribute::Agent,
-            Some(Value::String(s)) if s == "managed" || s == "true" => Contribute::Managed,
-            _ => Contribute::None,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Contribute::None => "none",
-            Contribute::Managed => "managed",
-            Contribute::Agent => "agent",
-        }
-    }
-}
-
-/// Repository labels on an automation: `x-forge.repositoryLabels`.
-pub fn repos_from_labels(front: &Value, labels: &[String]) -> Vec<Result<RepoId, String>> {
-    let cfg = front.pointer("/x-forge/repositoryLabels");
-    let prefix = cfg
-        .and_then(|c| c.get("prefix"))
-        .and_then(Value::as_str)
-        .unwrap_or("repo:");
-    let map: Map<String, Value> = cfg
-        .and_then(|c| c.get("map"))
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let mut out = Vec::new();
-    for l in labels {
-        if let Some(rest) = (!prefix.is_empty()).then(|| l.strip_prefix(prefix)).flatten() {
-            out.push(parse_path(rest).map_err(|e| format!("label `{l}`: {e}")));
-        } else if let Some(target) = map.get(l).and_then(Value::as_str) {
-            out.push(parse_path(target).map_err(|e| format!("x-forge.repositoryLabels.map.{l}: {e}")));
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -708,45 +490,6 @@ mod tests {
     }
 
     #[test]
-    fn patterns() {
-        let t = r("github.com/acme/tools");
-        assert!(pattern_matches("github.com/acme/*", &t));
-        assert!(pattern_matches("github.com/*/*", &t));
-        assert!(!pattern_matches("github.com/other/*", &t));
-        assert!(pattern_matches("github.com/acme/to*", &t));
-        assert!(!pattern_matches("github.com/acme/secrets-*", &t));
-        let deep = r("git.example.com/platform/a/b/svc");
-        assert!(pattern_matches("git.example.com/platform/**", &deep));
-        assert!(!pattern_matches("git.example.com/platform/*", &deep));
-        assert!(pattern_matches("git.example.com/**/svc", &deep));
-    }
-
-    #[test]
-    fn policy() {
-        let f = json!({ "x-forge": { "repositoryPolicy": {
-            "allow": ["github.com/acme/*"], "deny": ["github.com/acme/secrets-*"], "write": "fork"
-        }}});
-        let p = Policy::of(&f);
-        assert_eq!(p.write, WriteMode::Fork);
-        assert!(p.decide(&r("github.com/acme/tools")).is_ok());
-        assert!(p.decide(&r("github.com/acme/secrets-x")).unwrap_err().contains("deny"));
-        assert!(p.decide(&r("github.com/other/x")).is_err());
-        assert!(Policy::of(&json!({})).decide(&r("github.com/acme/tools")).is_err());
-        assert!(check_policy(&f).is_empty());
-        let bad = json!({ "x-forge": { "repositoryPolicy": { "allow": ["acme/*"], "write": "yes", "x": 1 } } });
-        assert_eq!(check_policy(&bad).len(), 3);
-    }
-
-    #[test]
-    fn labels() {
-        let front = json!({ "x-forge": { "repositoryLabels": { "map": { "tools": "github.com/acme/tools" } } } });
-        let got = repos_from_labels(&front, &["repo:gitlab.com/g/s/p".into(), "tools".into(), "bug".into()]);
-        assert_eq!(got.len(), 2);
-        assert_eq!(got[0].as_ref().unwrap().owner, "g/s");
-        assert_eq!(got[1].as_ref().unwrap(), &r("github.com/acme/tools"));
-    }
-
-    #[test]
     fn hosts_check() {
         let spec: HostSpec = serde_json::from_value(json!({
             "kind": "github", "forkNamespace": "bot",
@@ -756,10 +499,6 @@ mod tests {
         assert!(check_spec("github.com", &spec)[0].contains("pullRequestUser"));
         assert!(!host_name_ok("Git.Example.com"));
         assert!(host_name_ok("git.example.com:8443"));
-        assert_eq!(branch_for(&json!({}), "run_1"), "forge/run_1");
-        assert_eq!(
-            branch_for(&json!({ "x-forge": { "branchPrefix": "bots/forge-" } }), "run_1"),
-            "bots/forge-run_1"
-        );
+
     }
 }

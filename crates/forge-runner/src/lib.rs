@@ -11,6 +11,7 @@ pub mod client {
 }
 
 pub mod api;
+mod claude;
 pub mod cloud;
 pub mod diff;
 pub mod docker;

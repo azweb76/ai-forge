@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 /// `listCodeHosts`: the registry, then the built-in hosts it does not replace.
 pub async fn list_code_hosts(state: Arc<AppState>, _req: Request) -> Response {
-    match tx(&state, |tx, _| Ok(hosts::all(tx, None)?)).await {
+    match tx(&state, |tx, _| Ok(hosts::all(tx)?)).await {
         Ok(list) => json_ok(json!({ "hosts": list.iter().map(hosts::Host::view).collect::<Vec<_>>() })),
         Err(r) => r,
     }
@@ -181,7 +181,7 @@ pub async fn get_contribution(state: Arc<AppState>, req: Request) -> Response {
 }
 
 /// `searchRepositories`: repositories on a code host for the console's picker, each with whether
-/// this factory may work on it (listed in factory.yaml, or allowed by `x-forge.repositoryPolicy`).
+/// this factory may work on it (listed in factory.yaml).
 pub async fn search_repositories(state: Arc<AppState>, req: Request) -> Response {
     let ctx = factory_ctx(&req);
     let q = query(&req, "q")
@@ -199,33 +199,48 @@ pub async fn search_repositories(state: Arc<AppState>, req: Request) -> Response
         Err(r) => return r,
     };
     let factory = checked.tree.factory_value().cloned().unwrap_or(Value::Null);
-    let default_forge = factory
-        .get("codeForges")
-        .and_then(Value::as_array)
-        .and_then(|a| a.first())
-        .and_then(Value::as_str)
-        .unwrap_or("github")
-        .to_string();
     let host_name = query(&req, "host")
         .map(|h| crate::intake::percent_decode(&h).trim().to_ascii_lowercase())
         .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| hosts::host_for_forge(&default_forge));
-    let f = factory.clone();
+        .unwrap_or_else(|| hosts::host_for_forge(hosts::default_code_forge(&factory)));
     let h = host_name.clone();
-    let host = match tx(&state, move |tx, _| Ok(hosts::find(tx, Some(&f), &h)?)).await {
+    let host = match tx(&state, move |tx, _| Ok(hosts::find(tx, &h)?)).await {
         Ok(Some(h)) => h,
         Ok(None) => {
             return problem(
                 StatusCode::NOT_FOUND,
-                format!("`{host_name}` is not a known code host; add it with putCodeHost or x-forge.forgeHosts"),
+                format!("`{host_name}` is not a known code host; register it under Access → Code hosts"),
                 json!({}),
             );
         }
         Err(r) => return r,
     };
+    let listed = hosts::listed_repositories(&factory);
+    if query(&req, "discover").as_deref() != Some("true") {
+        let exact = hosts::parse_url(&q).ok();
+        let query = q.to_ascii_lowercase();
+        let repositories: Vec<_> = listed.iter()
+            .filter(|(forge, _, _, _)| hosts::host_for_forge(forge) == host.host)
+            .filter(|(_, owner, name, _)| {
+                exact.as_ref().map_or_else(
+                    || format!("{owner}/{name}").to_ascii_lowercase().contains(&query),
+                    |id| id.host == host.host && id.owner == *owner && id.name == *name,
+                )
+            })
+            .take(limit)
+            .map(|(_, owner, name, _)| json!({
+                "host": host.host, "owner": owner, "name": name, "allowed": true,
+                "reason": "listed in factory.yaml repositories",
+            }))
+            .collect();
+        return json_ok(json!({
+            "host": host.host, "kind": host.kind(), "query": q, "credential": "none",
+            "forgeCanPush": false, "repositories": repositories, "notes": [],
+        }));
+    }
     // A local forge serve searches GitHub as the user signed in to gh, as its runs do.
-    let fallback = (state.local_login() && host.host == "github.com")
-        .then(|| state.secret("GITHUB_TOKEN").or_else(|| state.secret("GH_TOKEN")))
+    let fallback = (host.host == "github.com" && !host.can_write())
+        .then(|| state.local_github_token())
         .flatten();
     let st = state.clone();
     let secrets = move |n: &str| st.secret(n);
@@ -238,22 +253,6 @@ pub async fn search_repositories(state: Arc<AppState>, req: Request) -> Response
         Ok(f) => f,
         Err(e) => return problem(StatusCode::UNPROCESSABLE_ENTITY, e, json!({})),
     };
-    let policy = hosts::Policy::of(&factory);
-    let listed: Vec<(String, String)> = factory
-        .get("repositories")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|r| {
-            hosts::host_for_forge(r.get("codeForge").and_then(Value::as_str).unwrap_or(&default_forge)) == host.host
-        })
-        .filter_map(|r| {
-            Some((
-                r.get("owner")?.as_str()?.to_string(),
-                r.get("name")?.as_str()?.to_string(),
-            ))
-        })
-        .collect();
     let repositories: Vec<Value> = found
         .repositories
         .into_iter()
@@ -263,13 +262,13 @@ pub async fn search_repositories(state: Arc<AppState>, req: Request) -> Response
                 owner: r["owner"].as_str().unwrap_or("").to_string(),
                 name: r["name"].as_str().unwrap_or("").to_string(),
             };
-            let (allowed, reason) = if listed.iter().any(|(o, n)| *o == id.owner && *n == id.name) {
-                (true, "listed in factory.yaml repositories".to_string())
+            let allowed = listed.iter().any(|(f, o, n, _)| {
+                hosts::host_for_forge(f) == id.host && *o == id.owner && *n == id.name
+            });
+            let reason = if allowed {
+                "listed in factory.yaml repositories".to_string()
             } else {
-                match policy.decide(&id) {
-                    Ok(why) => (true, why),
-                    Err(why) => (false, why),
-                }
+                format!("{} is not in factory.yaml repositories", id.path())
             };
             r["host"] = json!(id.host);
             r["allowed"] = json!(allowed);
@@ -283,7 +282,6 @@ pub async fn search_repositories(state: Arc<AppState>, req: Request) -> Response
         "query": q,
         "credential": found.credential,
         "forgeCanPush": host.can_write(),
-        "policy": { "declared": policy.declared, "allow": policy.allow, "deny": policy.deny },
         "repositories": repositories,
         "notes": found.notes,
     }))

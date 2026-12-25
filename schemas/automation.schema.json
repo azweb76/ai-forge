@@ -1,17 +1,17 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/warpdotdev/open-factory-spec/a2e08ab586c0c962b19a74cec89781c8bd6f88fa/schemas/automation.schema.json",
-  "title": "automations/<name>/automation.md frontmatter (0.1)",
+  "title": "automations/<name>/automation.md frontmatter (0.2.0)",
   "description": "YAML frontmatter of an automation file. The automation's identity comes from its directory name. The Markdown body after the closing frontmatter fence is the run prompt.",
   "type": "object",
-  "required": [
-    "triggers"
-  ],
   "additionalProperties": false,
   "patternProperties": {
     "^x-": {}
   },
   "properties": {
+    "extends": {
+      "$ref": "common.schema.json#/$defs/sharedComponentExtends",
+      "description": "Imported shared automation to inherit from (<alias>/<name> or cross-source { source, path?, name })."
+    },
     "displayName": {
       "$ref": "common.schema.json#/$defs/nullableNonEmptyString",
       "description": "Optional display label. Canonical identity still comes from the directory name."
@@ -23,7 +23,7 @@
     },
     "worker": {
       "$ref": "common.schema.json#/$defs/nonEmptyString",
-      "description": "Directory name of the target worker. Defaults to the foreman worker when omitted. Mutually exclusive with stage."
+      "description": "Directory name of the target local worker or shared worker reference (<alias>/<name>). Defaults to the foreman worker when omitted. Mutually exclusive with stage."
     },
     "stage": {
       "$ref": "common.schema.json#/$defs/nonEmptyString",
@@ -60,6 +60,20 @@
   "allOf": [
     {
       "$ref": "common.schema.json#/$defs/modelXorHarnessOptional"
+    },
+    {
+      "if": {
+        "not": {
+          "required": [
+            "extends"
+          ]
+        }
+      },
+      "then": {
+        "required": [
+          "triggers"
+        ]
+      }
     },
     {
       "if": {

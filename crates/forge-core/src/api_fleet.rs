@@ -723,15 +723,6 @@ pub async fn list_factory_secrets(state: Arc<AppState>, req: Request) -> Respons
 }
 
 /// The header or scheme a provider's sender signs with.
-fn provider_scheme(p: &str) -> &'static str {
-    match p {
-        "github" => "X-Hub-Signature-256 (HMAC-SHA256 of the body)",
-        "slack" => "X-Slack-Signature and X-Slack-Request-Timestamp (Slack signing secret)",
-        "linear" => "Linear-Signature (HMAC-SHA256 of the body)",
-        "jira" => "X-Hub-Signature: sha256=... (the webhook secret)",
-        _ => "",
-    }
-}
 
 /// The next time a five-field schedule fires after `now`, within a year.
 fn next_fire(s: &crate::cron::Schedule, now: i64) -> Option<i64> {
@@ -752,7 +743,6 @@ pub async fn get_factory_intake(state: Arc<AppState>, req: Request) -> Response 
     let api = state.config.api.clone();
     let f = ctx.id.clone();
     let base = format!("{api}/factories/{}", f);
-    let factory = checked.tree.factory_value().cloned().unwrap_or(Value::Null);
     // Webhooks.
     let webhooks: Vec<(String, Value)> = checked
         .tree
@@ -765,24 +755,10 @@ pub async fn get_factory_intake(state: Arc<AppState>, req: Request) -> Response 
             )
         })
         .collect();
-    // Providers: those factory.yaml configures and those triggers name.
-    let mut providers: BTreeSet<String> = factory
-        .pointer("/x-forge/providers")
-        .and_then(Value::as_object)
-        .map(|m| m.keys().cloned().collect())
-        .unwrap_or_default();
-    let mut automations = Vec::new();
-    for a in &checked.tree.automations {
+    let automations: Vec<_> = checked.tree.automations.iter().map(|a| {
         let front = a.data.as_ref().map(|m| m.front.value.clone()).unwrap_or(Value::Null);
-        for t in front.get("triggers").and_then(Value::as_array).into_iter().flatten() {
-            if let Some(p) = t.get("provider").and_then(Value::as_str)
-                && ["github", "slack", "linear", "jira"].contains(&p)
-            {
-                providers.insert(p.to_string());
-            }
-        }
-        automations.push((a.id.clone(), a.file.clone(), a.etag.clone(), front));
-    }
+        (a.id.clone(), a.file.clone(), a.etag.clone(), front)
+    }).collect();
     let every_next: BTreeMap<String, i64> = state
         .scheduler
         .lock()
@@ -829,24 +805,6 @@ pub async fn get_factory_intake(state: Arc<AppState>, req: Request) -> Response 
                 v["lastDelivery"] = d;
             }
             wh.push(v);
-        }
-        let mut pv = Vec::new();
-        for p in &providers {
-            let secret = factory
-                .pointer(&format!("/x-forge/providers/{p}/secretName"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let mut v = json!({
-                "provider": p,
-                "url": format!("{base}/providers/{p}/events"),
-                "scheme": provider_scheme(p),
-                "secretName": secret,
-                "secretSet": !secret.is_empty() && st.secret(secret).is_some(),
-            });
-            if let Some(d) = last_delivery("provider", p)? {
-                v["lastDelivery"] = d;
-            }
-            pv.push(v);
         }
         let mut au = Vec::new();
         for (id, file, etag, front) in &automations {
@@ -908,7 +866,7 @@ pub async fn get_factory_intake(state: Arc<AppState>, req: Request) -> Response 
             }
             au.push(v);
         }
-        Ok(json!({ "webhooks": wh, "providers": pv, "automations": au }))
+        Ok(json!({ "webhooks": wh, "providers": [], "automations": au }))
     })
     .await;
     match res {

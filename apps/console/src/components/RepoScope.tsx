@@ -9,12 +9,10 @@ import Typography from "@mui/material/Typography";
 import { Hint, Notice, Panel, SelectField } from "./ui";
 import { HelpHeading } from "./Docs";
 import { signedIn, useForges, type Forge } from "./forges";
+import { hostForCodeForge } from "./codeHosts";
 import { RepositoryPicker, repositoryPath, searchRepositories, type SearchOutcome, type SearchQuery } from "./RepositoryPicker";
 
 export type Found = Schemas["FoundRepository"];
-
-/** The hosts the picker can search. */
-const SEARCHABLE = ["github", "gitlab", "gitea"];
 
 /** Build a console address for a factory and optionally a repository. */
 export function repoScopeHref(page: "work" | "agent-readiness", factory?: string, forge?: string | null, repo?: string): string {
@@ -150,7 +148,7 @@ function RepositoryScope({
     const controller = new AbortController();
     void api.GET("/code-hosts", { signal: controller.signal }).then(({ data }) => {
       if (!controller.signal.aborted) {
-        setHosts((data?.hosts ?? []).filter((h) => githubOnly ? h.kind === "github" : SEARCHABLE.includes(h.kind)));
+        setHosts((data?.hosts ?? []).filter((h) => !githubOnly || h.kind === "github"));
       }
     }).catch(() => { if (!controller.signal.aborted) setHosts([]); });
     return () => controller.abort();
@@ -190,11 +188,12 @@ function RepositoryScope({
     return () => controller.abort();
   }, [api, choose, factory, link, linkHost, linkHostAllowed, linkName, linkParts.length, resolveLink, waitForHosts]);
 
-  const doc = view?.factory?.document as { codeForges?: string[] } | undefined;
+  const doc = view?.factory?.document as { codeForges?: string[]; repositories?: { codeForge?: string }[] } | undefined;
   const codeForge = doc?.codeForges?.[0] ?? "github";
-  const defaultHost = codeForge === "github" ? "github.com" : codeForge === "gitlab" ? "gitlab.com" : codeForge;
-  const hostNames = (hosts ?? []).map((entry) => entry.host);
-  const preferredHost = hostNames.includes(defaultHost) ? defaultHost : (hostNames[0] ?? "github.com");
+  const defaultHost = hostForCodeForge(codeForge);
+  const availableHosts = new Set(doc?.repositories?.map((repo) => hostForCodeForge(repo.codeForge ?? codeForge)));
+  const listedHosts = (hosts ?? []).filter((host) => availableHosts.has(host.host));
+  const preferredHost = availableHosts.has(defaultHost) ? defaultHost : listedHosts[0]?.host ?? defaultHost;
   const github = chosen?.host === "github.com" || hosts?.some((host) => host.kind === "github" && host.host === chosen?.host) === true;
 
   return (
@@ -220,7 +219,7 @@ function RepositoryScope({
       {dialog ? (
         <RepositoryPicker
           target={target}
-          hosts={hosts ?? []}
+          hosts={listedHosts}
           githubOnly={githubOnly}
           host={chosen?.host ?? preferredHost}
           chosen={chosen}
@@ -228,7 +227,6 @@ function RepositoryScope({
           recent={recentRepositories.get(factoryKey) ?? []}
           onCancel={() => setDialog(null)}
           onChoose={choose}
-          onAllowed={(repo) => { choose(repo); void loadView(); }}
         />
       ) : null}
       {children({ target, repo: chosen, github, view, viewError, loadView })}

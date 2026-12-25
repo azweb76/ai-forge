@@ -10,7 +10,6 @@ use common::*;
 use forge_core::server::{self, AppState, Options};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 
 const SHA: &str = "4b825dc642cb6eb9a060e54bf8d69288f6c4f2a1";
@@ -54,7 +53,7 @@ fn no_blueprint(factory: &Path) {
     };
     write(
         "factory.yaml",
-        "schemaVersion: \"0.1\"\nname: Solo\ncodeForges: [github]\nrepositories:\n  - owner: acme\n    name: widgets\n\
+        "schemaVersion: \"0.2.0\"\nname: Solo\ncodeForges: [github]\nrepositories:\n  - owner: acme\n    name: widgets\n\
          secrets: [ANTHROPIC_API_KEY]\nworkerDefaults:\n  harness:\n    type: claude-code\n    model: sonnet\n    auth:\n      source: secret\n      secretName: ANTHROPIC_API_KEY\n\
          scorerDefaults:\n  model: judge-model\n",
     );
@@ -76,7 +75,7 @@ fn no_blueprint(factory: &Path) {
 }
 
 struct Forge {
-    dir: tempfile::TempDir,
+    _dir: tempfile::TempDir,
     state: Arc<AppState>,
     app: Router,
     machine: String,
@@ -96,7 +95,7 @@ impl Forge {
         );
         let f = Forge {
             app: server::app(state.clone()),
-            dir,
+            _dir: dir,
             state,
             machine: String::new(),
         };
@@ -489,32 +488,6 @@ async fn create_benchmark_trial_checks_its_request() {
 }
 
 #[tokio::test]
-async fn a_starting_host_needs_a_known_code_forge() {
-    let f = Forge::with(|d| {
-        example_on_host(d);
-        edit(
-            &d.join("benchmarks/implementation-bench/tasks/dry-run-flag.yaml"),
-            "github.com:acme/widgets",
-            "git.acme.dev:acme/widgets",
-        );
-    })
-    .await;
-    let (s, b) = f.start_raw("dry-run-flag", "sonnet").await;
-    assert_eq!(s, 422, "{b:#}");
-    assert_eq!(b["diagnostics"][0]["rule"], "starting-repo-host", "{b:#}");
-
-    // x-forge.forgeHosts maps the host to a code forge the factory uses.
-    let yaml = f.dir.path().join("factory.yaml");
-    edit(
-        &yaml,
-        "x-forge:\n",
-        "x-forge:\n  forgeHosts:\n    git.acme.dev: github\n",
-    );
-    let t = f.start("sonnet").await;
-    assert_eq!(t["startingRepoRefs"][0]["codeForge"], "github");
-}
-
-#[tokio::test]
 async fn the_judge_needs_a_model() {
     let f = Forge::with(|d| {
         example_on_host(d);
@@ -555,226 +528,18 @@ async fn a_factory_scorer_cannot_take_the_judges_name() {
     );
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
 
 #[tokio::test]
-async fn a_configuration_can_run_the_factory_at_another_git_ref() {
-    // The factory lives in a subdirectory of its repository.
-    let dir = tempfile::tempdir().unwrap();
-    let repo = dir.path().to_path_buf();
-    let root = repo.join("factory");
-    std::fs::create_dir_all(&root).unwrap();
-    example_on_host(&root);
-    git(&repo, &["init", "--quiet"]);
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "--quiet", "-m", "v1"]);
-    let v1 = git(&repo, &["rev-parse", "HEAD"]);
-    git(&repo, &["tag", "v1"]);
-    let state = state_with(
-        &root,
-        Options {
-            lease_seconds: 60,
-            secrets: secrets(),
-            ..Options::default()
-        },
-    );
-    let app = server::app(state.clone());
-    let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    state
-        .db()
-        .put_executor("claude-code", &argv(&["claude", "--model", "{model}"]), "t")
-        .unwrap();
-    state
-        .db()
-        .put_executor("default", &argv(&["judge", "--model", "{model}"]), "t")
-        .unwrap();
-
-    // After v1, the implementer's instructions change, and a configuration runs v1.
-    edit(
-        &root.join("workers/implementer/worker.md"),
-        "keep commits",
-        "keep every commit",
-    );
-    edit(
-        &root.join("benchmarks/implementation-bench/suite.yaml"),
-        "  - name: opus\n",
-        "  - name: v1\n    x-forge:\n      factoryRef: v1\n  - name: opus\n",
-    );
-    let (s, now) = post_as(
-        &app,
-        TOKEN,
-        SUITE,
-        json!({ "task": "dry-run-flag", "configuration": "sonnet" }),
-    )
-    .await;
-    assert_eq!(s, 201, "{now:#}");
-    // At v1 the suite has no `v1` configuration, but the trial plans from the live suite and runs
-    // the factory as it was.
-    let (s, old) = post_as(
-        &app,
-        TOKEN,
-        SUITE,
-        json!({ "task": "dry-run-flag", "configuration": "v1" }),
-    )
-    .await;
-    assert_eq!(s, 201, "{old:#}");
-    assert_matches_schema("BenchmarkTrial", &old);
-    assert_eq!(old["record"]["factoryRef"], "v1");
-    assert_eq!(old["record"]["factoryCommit"], v1);
-    assert_ne!(old["record"]["snapshot"], now["record"]["snapshot"]);
-
-    let (resp, run) = send_json(
-        &app,
-        authed(
-            "GET",
-            &format!("/factories/default/runs/{}", old["run"].as_str().unwrap()),
-        )
-        .body(Body::empty())
-        .unwrap(),
-    )
-    .await;
-    assert_eq!(resp.status(), 200);
-    assert_eq!(run["snapshot"]["gitCommit"], v1, "{:#}", run["snapshot"]);
-
-    // A run of another revision is not marked for its factory revision.
-    let (resp, cmp) = send_json(
-        &app,
-        authed("GET", "/factories/default/benchmarks/implementation-bench/trials")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(resp.status(), 200);
-    assert_eq!(row(&cmp, "dry-run-flag", "v1")["comparable"], true, "{cmp:#}");
-
-    // A ref that names nothing is a diagnostic, and no run starts.
-    edit(
-        &root.join("benchmarks/implementation-bench/suite.yaml"),
-        "factoryRef: v1",
-        "factoryRef: v9",
-    );
-    let (s, b) = post_as(
-        &app,
-        TOKEN,
-        SUITE,
-        json!({ "task": "dry-run-flag", "configuration": "v1" }),
-    )
-    .await;
-    assert_eq!(s, 422, "{b:#}");
-    assert_eq!(b["diagnostics"][0]["rule"], "factory-ref");
-    // The factory's own checkout is untouched.
-    assert!(
-        git(&repo, &["status", "--porcelain", "--", "factory/workers"])
-            .ends_with("factory/workers/implementer/worker.md")
-    );
-    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), v1);
-}
-
-fn enable_grounding(dir: &Path) {
-    edit(
-        &dir.join("factory.yaml"),
-        "x-forge:\n",
-        "scorerDefaults:\n  secrets: [GITHUB_TOKEN, ANTHROPIC_API_KEY]\nx-forge:\n  modelHosts:\n    default: [api.anthropic.com, github.com]\n",
-    );
-    edit(
-        &dir.join("benchmarks/implementation-bench/suite.yaml"),
-        "worker: implementer",
-        "worker: implementer\nx-forge:\n  grounding: true",
-    );
-    edit(
-        &dir.join("workers/implementer/worker.md"),
-        "workerRole: implement",
-        "workerRole: implement\nx-forge:\n  contribute: agent",
-    );
-}
-
-#[tokio::test]
-async fn grounding_rejects_a_host_runner_before_queuing_a_session() {
+async fn a_benchmark_pin_cannot_add_an_unlisted_checkout() {
     let f = Forge::with(|dir| {
         example_on_host(dir);
-        enable_grounding(dir);
-    })
-    .await;
+        edit(
+            &dir.join("benchmarks/implementation-bench/tasks/dry-run-flag.yaml"),
+            "github.com:acme/widgets@",
+            "github.com:acme/unlisted@",
+        );
+    }).await;
     let (status, problem) = f.start_raw("dry-run-flag", "sonnet").await;
-    assert_eq!(status, 422, "{problem:#}");
-    assert!(problem.to_string().contains("grounding-runner"));
-    assert!(f.claim().await.is_none());
-}
-
-#[tokio::test]
-async fn grounding_claims_are_isolated_for_worker_and_judge() {
-    use forge_core::tokens;
-    let f = Forge::with(|dir| {
-        copy_tree(&example(), dir);
-        enable_grounding(dir);
-    })
-    .await;
-    let token = "forge_rn_docker_0987654321";
-    f.state
-        .db()
-        .put_runner_endpoint(DEFAULT, "linux", "docker", &tokens::hash(token), "TEST_TOKEN")
-        .unwrap();
-    let (status, reg) = post_as(
-        &f.app,
-        token,
-        "/runners/register",
-        json!({"machine":"isolation-test","provider":"docker","names":["linux"]}),
-    )
-    .await;
-    assert_eq!(status, 200, "{reg:#}");
-    let trial = f.start("sonnet").await;
-    for kind in ["stage", "scorer"] {
-        let (status, claim) = post_as(&f.app, token, "/sessions/claim", json!({"machineId":reg["machineId"]})).await;
-        assert_eq!(status, 200, "{claim:#}");
-        let s = &claim["session"];
-        assert_eq!(s["kind"], kind, "{claim:#}");
-        let packet = &s["packet"];
-        assert_eq!(packet["grounding"], true);
-        assert!(packet["contribute"].is_null() && packet["cloud"].is_null() && s["gitCredentials"].is_null());
-        assert!(s["secrets"]["GITHUB_TOKEN"].is_null());
-        assert!(s["secrets"]["ANTHROPIC_API_KEY"].is_string(), "{kind}");
-        assert_eq!(packet["modelHosts"], json!(["api.anthropic.com"]));
-        assert_eq!(packet["mcpServers"], json!({}));
-        assert_eq!(packet["networkPolicy"]["allowedHosts"], json!([]));
-        let result = if kind == "stage" {
-            assert_eq!(packet["repositories"][0]["revision"], SHA);
-            json!({"outputs":"Evidence from the pinned files."})
-        } else {
-            json!({"label":"pass"})
-        };
-        let (status, accepted) = post_as(
-            &f.app,
-            token,
-            &format!("/sessions/{}/result", s["sessionId"].as_str().unwrap()),
-            json!({"leaseId":s["leaseId"],"exitCode":0,"result":result}),
-        )
-        .await;
-        assert_eq!(status, 200, "{accepted:#}");
-        assert_eq!(accepted["outcome"], "accepted");
-    }
-    let run = f
-        .get(&format!("/factories/default/runs/{}", trial["run"].as_str().unwrap()))
-        .await;
-    assert!(run["pullRequest"].is_null());
+    assert_eq!(status, 422, "{problem}");
+    assert!(problem.to_string().contains("acme/unlisted is not in factory.yaml repositories"));
 }

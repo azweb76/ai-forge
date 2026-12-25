@@ -11,13 +11,13 @@
 // switcher, old addresses redirect, Gates spans factories, a worker form creates and deletes, and
 // Access issues an operator token. See design/phases/11-fleet-console.md.
 import { expect, test, type Page } from "@playwright/test";
-import { spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { parse } from "yaml";
-import { api, e2eState, repoRoot } from "./env";
+import type { Schemas } from "../src/api/client";
+import { api, e2eState } from "./env";
 
 test.describe.configure({ mode: "serial" });
 
@@ -80,7 +80,7 @@ test("the console lists the run, follows its log, and answers the gate", async (
   const gate = page.getByRole("region", { name: "Gate spec/freeze" });
   await expect(gate).toBeVisible({ timeout: 60_000 });
   await expect(page.getByTestId("run-stage")).toHaveText("spec");
-  await gate.getByLabel("Answer").fill("approved");
+  await gate.getByLabel("Gate answer").fill("approved");
   await gate.getByRole("button", { name: "Answer gate" }).click();
   await expect(gate).toBeHidden();
 
@@ -131,7 +131,7 @@ test("saving a worker prompt writes worker.md, and a stale save keeps the editor
   await go(page, "#/factories/default/files");
   await page.getByRole("link", { name: "workers/implementer", exact: true }).click();
   await page.getByRole("tab", { name: "YAML" }).click();
-  const source = page.getByLabel("Source");
+  const source = page.getByLabel("Markdown source");
   await expect(source).toHaveValue(readFileSync(file, "utf8"));
   await source.fill((await source.inputValue()) + "\nRun the whole test suite before you finish.\n");
   await page.getByRole("button", { name: "Save", exact: true }).click();
@@ -202,8 +202,7 @@ test("a cross-site form post to putExecutor is refused", async ({ page }) => {
     method: "PUT",
     body: JSON.stringify({ argv: ["/bin/sh", join(e2eState().root, "fake-agent.sh")] }),
   });
-  expect(put.status).toBe(200);
-  expect(put.body.updatedBy).toMatch(/^operator token [0-9a-f]{12}$/);
+  expect(put.status).toBe(410);
 });
 
 test("the console page carries a strict policy", async ({ page }) => {
@@ -227,14 +226,41 @@ test("the color scheme follows the system until one is picked, and the pick surv
   try {
     await page.goto("/console/");
     const html = page.locator("html");
+    await expect(page.locator('meta[name="color-scheme"]')).toHaveAttribute("content", "light dark");
     await expect(html).toHaveClass(/\bdark\b/);
+    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(18, 18, 18)");
     await expect(page.getByRole("button", { name: "Match the system" })).toHaveAttribute("aria-pressed", "true");
-    await page.getByRole("button", { name: "Light", exact: true }).click();
+    const light = page.getByRole("button", { name: "Light", exact: true });
+    await light.focus();
+    await page.evaluate(() => {
+      document.body.dataset.themeColorTransitions = "0";
+      document.addEventListener("transitionrun", (event) => {
+        if (event.propertyName.includes("color")) {
+          const count = Number(document.body.dataset.themeColorTransitions);
+          document.body.dataset.themeColorTransitions = String(count + 1);
+        }
+      });
+    });
+    await light.press("Enter");
     await expect(html).toHaveClass(/\blight\b/);
+    await expect(html).toHaveCSS("color-scheme", "light only");
+    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(244, 246, 248)");
+    await expect(page.locator(".MuiPaper-root").first()).toHaveCSS("background-color", "rgb(255, 255, 255)");
+    await page.evaluate(() => new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    }));
+    await expect(page.locator("body")).toHaveAttribute("data-theme-color-transitions", "0");
     // InitColorSchemeScript applies the saved pick before the page paints, under the page's policy.
     await page.reload();
     await expect(html).toHaveClass(/\blight\b/);
     await expect(page.getByRole("button", { name: "Light", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(244, 246, 248)");
+    await page.emulateMedia({ colorScheme: "light" });
+    await expect(light).toHaveAttribute("aria-pressed", "true");
+    await expect(html).toHaveClass(/\blight\b/);
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect(light).toHaveAttribute("aria-pressed", "true");
+    await expect(html).toHaveClass(/\blight\b/);
     await page.getByRole("button", { name: "Match the system" }).click();
     await expect(html).toHaveClass(/\bdark\b/);
   } finally {
@@ -294,27 +320,6 @@ test("Gates lists gated runs from two factories and Needs a person links to them
     expect(r.status).toBe(201);
     return r.body.id;
   };
-  // payments needs a machine of its own: its host endpoint gets a token, and a second agent serves it.
-  const { api: forgeApi, root } = e2eState();
-  const issued = await api<{ token: string }>("/factories/payments/runner-endpoints/host", {
-    method: "PUT",
-    body: JSON.stringify({ provider: "host", shared: false, rotateToken: true }),
-  });
-  expect(issued.status).toBe(200);
-  const agent = spawn(
-    process.env.FORGE_BIN ?? join(repoRoot, "target/debug/forge"),
-    ["agent", "--machine", "e2e-payments", "--workdir", join(root, "agent-payments"), "--poll-seconds", "1"],
-    {
-      env: {
-        ...process.env,
-        FORGE_API: forgeApi,
-        FORGE_RUNNER_TOKEN: issued.body.token,
-        FORGE_RUNNER_ALLOWED_EXECUTABLES: "/bin/sh",
-        FORGE_AGENT_REPO_URL: `file://${root}/srv/{owner}/{name}.git`,
-      },
-      stdio: "ignore",
-    },
-  );
   const ids = { default: await start("default"), payments: await start("payments") };
   try {
     // Each run reaches the freeze gate once its intake and spec sessions finish.
@@ -338,7 +343,6 @@ test("Gates lists gated runs from two factories and Needs a person links to them
   } finally {
     await api(`/factories/default/runs/${ids.default}/cancel`, { method: "POST" });
     await api(`/factories/payments/runs/${ids.payments}/cancel`, { method: "POST" });
-    agent.kill();
   }
 });
 
@@ -350,7 +354,7 @@ test("a worker created from the Workers form writes worker.md, and a worker a st
   await page.getByLabel("New worker name").fill("reviewer");
   await page.getByRole("button", { name: "Create worker" }).click();
   await expect(page.getByRole("tab", { name: "Form" })).toHaveAttribute("aria-selected", "true");
-  await page.getByLabel("description").fill("Reviews the change.");
+  await page.getByLabel("Description").fill("Reviews the change.");
   await page.getByLabel("Prompt").fill("You review the change and say what to fix.\n");
   await page.getByRole("button", { name: "Create", exact: true }).click();
   await expect(page.getByRole("main").getByRole("status")).toContainText("Saved workers/reviewer/worker.md");
@@ -383,15 +387,38 @@ test("an admin creates an operator token for one factory on Access, and History 
   await expect(page.getByRole("table", { name: "Audit log" }).getByRole("row").filter({ hasText: "createOperatorToken" }).first()).toBeVisible();
 });
 
-test("an admin registers a code host on Access, and a factory shows Contributions and Changes", async ({ page }) => {
+test("GitHub App setup links to private registration with only delivery permissions", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Access" }).click();
+  const hosts = page.getByRole("region", { name: "Code hosts" });
+  await hosts.getByRole("row").filter({ hasText: "github.com" }).getByRole("button", { name: "Edit" }).click();
+  await hosts.getByLabel("Authentication method").selectOption("githubApp");
+  const link = hosts.getByRole("link", { name: "Create GitHub App" });
+  await expect(link).toBeVisible();
+  await expect(link).toHaveAttribute("target", "_blank");
+  const registration = new URL((await link.getAttribute("href"))!);
+  expect(registration.origin + registration.pathname).toBe("https://github.com/settings/apps/new");
+  expect(Object.fromEntries(registration.searchParams)).toEqual({
+    description: expect.any(String),
+    contents: "write",
+    pull_requests: "write",
+    public: "false",
+    request_oauth_on_install: "false",
+    webhook_active: "false",
+  });
+  await expect(hosts.getByLabel("GitHub App ID")).toBeVisible();
+  await expect(hosts.getByLabel("Private key secret name")).toBeVisible();
+});
+
+test("an admin registers a code host on Access, and a factory shows Contributions", async ({ page }) => {
   await signIn(page);
   await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Access" }).click();
   const hosts = page.getByRole("region", { name: "Code hosts" });
   await expect(hosts.getByRole("table", { name: "Code hosts" })).toContainText("github.com");
   await hosts.getByRole("button", { name: "Add code host" }).click();
-  await hosts.getByLabel("Host", { exact: true }).fill("git.e2e.test");
-  await hosts.getByLabel("Kind").selectOption("git");
-  await hosts.getByLabel("Credential").selectOption("token");
+  await hosts.getByLabel("Repository hostname", { exact: true }).fill("git.e2e.test");
+  await hosts.getByLabel("Code host platform").selectOption("git");
+  await hosts.getByLabel("Authentication method").selectOption("token");
   await hosts.getByLabel("Token secret name").fill("E2E_HOST_TOKEN");
   await hosts.getByRole("button", { name: "Save and check" }).click();
   await expect(hosts.getByText("Saved git.e2e.test")).toBeVisible();
@@ -404,9 +431,9 @@ test("an admin registers a code host on Access, and a factory shows Contribution
   await go(page, "#/factories/default");
   await page.getByRole("region", { name: "Pages" }).getByRole("link", { name: "Contributions" }).click();
   await expect(page.getByRole("heading", { name: "Contributions", exact: true })).toBeVisible();
-  await go(page, "#/factories/default/settings/changes");
-  await expect(page.getByRole("tab", { name: "Changes" })).toBeVisible();
-  await expect(page.getByText("Set the factory's repository")).toBeVisible();
+  await go(page, "#/factories/default/settings");
+  await expect(page.getByRole("tab", { name: "General" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Changes" })).toHaveCount(0);
 });
 
 test("a signed Sentry delivery shows its matched automation and its run", async ({ page }) => {
@@ -443,16 +470,16 @@ test("a signed Sentry delivery shows its matched automation and its run", async 
   expect(r.status).toBe(200);
 });
 
-test("benchmark trials compare per configuration and mark a different executor argv", async ({ page }) => {
-  // Three trials, each a stage session and a judge on the one agent.
+test("benchmark trials compare per configuration", async ({ page }) => {
+  // Each trial uses the built-in runner for its stage and judge sessions.
   test.setTimeout(360_000);
   await signIn(page, "/console/#/factories/default/benchmarks", "Benchmarks");
   await page.getByRole("table", { name: "Suites" }).getByRole("link", { name: "Implementation bench" }).click();
   await expect(page.getByRole("heading", { name: "Implementation bench" })).toBeVisible();
 
   const start = async (configuration: string) => {
-    await page.getByLabel("Task").selectOption("dry-run-flag");
-    await page.getByLabel("Configuration").selectOption(configuration);
+    await page.getByLabel("Benchmark task").selectOption("dry-run-flag");
+    await page.getByLabel("Benchmark configuration").selectOption(configuration);
     await page.getByRole("button", { name: "Start trial" }).click();
     await expect(page.getByRole("status").filter({ hasText: `Started ${configuration} on dry-run-flag` })).toBeVisible();
   };
@@ -467,39 +494,9 @@ test("benchmark trials compare per configuration and mark a different executor a
   await expect(row("sonnet").getByRole("cell").last()).toHaveText("yes");
   await expect(row("opus").getByRole("cell").last()).toHaveText("yes");
 
-  // The operator changes the claude-code argv; the next sonnet trial ran something else.
-  const script = join(e2eState().root, "fake-agent.sh");
-  const put = await api("/factories/default/executors/claude-code", {
-    method: "PUT",
-    body: JSON.stringify({ argv: ["/bin/sh", script, "--verbose"] }),
-  });
-  expect(put.status).toBe(200);
-  try {
-    await start("sonnet");
-    await expect(row("sonnet")).toContainText("latest of 2");
-    await expect(row("sonnet")).toContainText("pass", { timeout: 90_000 });
-    await expect(row("sonnet")).toHaveClass(/differs/);
-    await expect(row("sonnet")).toContainText("differs: executor argv for claude-code");
-    await expect(row("opus")).not.toHaveClass(/differs/);
-
-    const cmp = await api<{ tasks: { rows: { configuration: string; comparable: boolean; differs: string[] }[] }[] }>(
-      "/factories/default/benchmarks/implementation-bench/trials",
-    );
-    expect(cmp.body.tasks[0].rows).toEqual([
-      expect.objectContaining({ configuration: "sonnet", comparable: false, differs: ["executor argv for claude-code"] }),
-      expect.objectContaining({ configuration: "opus", comparable: true }),
-    ]);
-
-    // The run view links back to its trial.
-    await row("sonnet").getByRole("link").first().click();
-    await expect(page.getByTestId("run-trial")).toContainText("implementation-bench");
-    await expect(page.getByTestId("run-trial")).toContainText("configuration sonnet");
-  } finally {
-    await api("/factories/default/executors/claude-code", {
-      method: "PUT",
-      body: JSON.stringify({ argv: ["/bin/sh", script] }),
-    });
-  }
+  await row("sonnet").getByRole("link").first().click();
+  await expect(page.getByTestId("run-trial")).toContainText("implementation-bench");
+  await expect(page.getByTestId("run-trial")).toContainText("configuration sonnet");
 });
 
 async function cancel(id: string) {
@@ -523,9 +520,9 @@ test("the guides open from the nav and from a page's help button", async ({ page
 
   // The index's search finds a section, and a guide's diagrams draw under the console's policy.
   await page.getByRole("link", { name: "All guides" }).click();
-  await page.getByLabel("Search the guides").fill("forkNamespace");
-  await page.getByRole("region", { name: "Search results" }).getByRole("link", { name: /Let Forge fork/ }).click();
-  await expect(page).toHaveURL(/#\/docs\/push-and-pull-requests\/let-forge-fork$/);
+  await page.getByLabel("Search the guides").fill("publish");
+  await page.getByRole("region", { name: "Search results" }).getByRole("link", { name: /Review and publish changes/ }).click();
+  await expect(page).toHaveURL(/#\/docs\/push-and-pull-requests\/review-and-publish-changes$/);
   await page.getByRole("navigation", { name: "Guides" }).getByRole("link", { name: "How Forge works" }).click();
   await expect(page.getByRole("navigation", { name: "On this page" }).getByRole("link", { name: "A run" })).toBeVisible();
   const diagram = page.getByRole("group", { name: "Diagram" }).first();
@@ -533,197 +530,42 @@ test("the guides open from the nav and from a page's help button", async ({ page
   await expect(diagram).toContainText("forge serve");
 });
 
-test("Work on a repo finds a repository, allows it in factory.yaml, and starts a run on it", async ({ page }) => {
-  // A fake GitHub API: the token's own repositories and a search.
-  const repo = (owner: string, name: string, description: string) => ({
-    name,
-    owner: { login: owner },
-    private: name === "gadgets",
-    default_branch: "main",
-    description,
-    html_url: `https://github.com/${owner}/${name}`,
-    permissions: { push: true },
-  });
-  const hub: Server = createServer((req, res) => {
-    const url = new URL(req.url ?? "/", "http://x");
-    res.setHeader("Content-Type", "application/json");
-    if (url.pathname === "/user/repos") res.end(JSON.stringify([repo("acme", "widgets", "The widgets"), repo("acme", "gadgets", "Gadgets for widgets")]));
-    else if (url.pathname === "/search/repositories") res.end(JSON.stringify({ items: [repo("someone", "gadget-kit", "A kit")] }));
-    else if (url.pathname === "/user") res.end(JSON.stringify({ login: "e2e" }));
-    else {
-      res.statusCode = 404;
-      res.end(JSON.stringify({ message: "Not Found" }));
-    }
-  });
-  await new Promise<void>((r) => hub.listen(0, "127.0.0.1", () => r()));
-  const hubUrl = `http://127.0.0.1:${(hub.address() as { port: number }).port}`;
-  const { factory, root } = e2eState();
+test("Work on a repo shows only factory repositories and never edits the list", async ({ page }) => {
+  const { factory } = e2eState();
   const yamlPath = join(factory, "factory.yaml");
   const original = readFileSync(yamlPath, "utf8");
-  const put = await api("/code-hosts/github.com", {
-    method: "PUT",
-    body: JSON.stringify({ kind: "github", apiUrl: hubUrl, cloneUrl: `file://${root}/srv/{owner}/{name}.git`, auth: { token: { secretName: "GITHUB_TOKEN" } } }),
-  });
-  expect(put.status).toBe(201);
-  let runId = "";
-  try {
-    await signIn(page);
-    await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Work on a repo" }).click();
-    await expect(page.getByRole("heading", { name: "Work on a repository", exact: true })).toBeVisible();
-    await page.getByLabel("Factory", { exact: true }).selectOption({ label: "default" });
-    await page.getByRole("button", { name: "Choose repository", exact: true }).click();
-    const chooser = page.getByRole("dialog", { name: "Choose repository" });
-    const list = chooser.getByRole("list", { name: "Repositories" });
-    // An empty search lists what the token reaches, with the policy's answer.
-    await expect(list.getByRole("button", { name: /acme\/widgets/ })).toContainText("listed in factory.yaml repositories");
-    await chooser.getByLabel("Search github.com").fill("gadget");
-    await expect(list.getByRole("button", { name: /someone\/gadget-kit/ })).toBeVisible();
-    const gadgets = list.getByRole("button", { name: /acme\/gadgets/ });
-    await expect(gadgets).toContainText("Needs approval");
-    await gadgets.click();
-    // Allowing it writes factory.yaml's repository policy.
-    await chooser.getByRole("button", { name: "Allow this repository" }).click();
-    await expect(chooser).toBeHidden();
-    const saved = parse(readFileSync(yamlPath, "utf8"));
-    const previousAllow = parse(original)["x-forge"]?.repositoryPolicy?.allow ?? [];
-    expect(saved["x-forge"].repositoryPolicy.allow).toEqual([...previousAllow, "github.com/acme/gadgets"]);
-    await page.getByLabel("Intent").fill("Add a gadget counter");
-    await page.getByLabel("Base branch (optional)").fill("main");
-    await page.getByRole("button", { name: "Start the run" }).click();
-    await expect(page).toHaveURL(/#\/factories\/default\/runs\/run_/);
-    runId = decodeURIComponent(page.url().split("/runs/")[1]);
-    const run = await api<{ intent: string; repositories: { host?: string; owner: string; name: string; base?: string }[] }>(`/factories/default/runs/${runId}`);
-    expect(run.body.intent).toBe("Add a gadget counter");
-    expect(run.body.repositories.find((r) => r.name === "gadgets")).toMatchObject({ host: "github.com", owner: "acme" });
-  } finally {
-    if (runId) await api(`/factories/default/runs/${runId}/cancel`, { method: "POST" });
-    await api("/code-hosts/github.com", { method: "DELETE" });
-    writeFileSync(yamlPath, original);
-    hub.close();
-  }
-});
-
-test("Agent Readiness changes repositories with explicit approval and keeps the previous choice on dismissal", async ({ page }) => {
-  const widgets = "github.com/acme/widgets";
-  const gadgets = "github.com/acme/gadgets";
-  const deny = ["github.com/acme/blocked"];
-  const source = [
-    "x-forge:",
-    "  repositoryPolicy:",
-    "    allow:",
-    `      - ${widgets}`,
-    "    deny:",
-    `      - ${deny[0]}`,
-  ].join("\n");
-  const etag = '"factory-e2e"';
-  const writes: string[] = [];
-  let saved = false;
-  const searchesAfterSave: string[] = [];
-
-  await page.route("**/factories/default/tree?source=true", (route) =>
-    route.fulfill({ json: { factory: { source, etag } } }),
-  );
-  await page.route("**/factories/default/tree/factory", async (route) => {
-    expect(route.request().method()).toBe("PUT");
-    expect(route.request().headers()["if-match"]).toBe(etag);
-    const { content } = route.request().postDataJSON();
-    writes.push(content);
-    if (writes.length === 1) {
-      await route.fulfill({ status: 422, json: { detail: "The factory file could not be saved." } });
-      return;
-    }
-    saved = true;
-    await route.fulfill({ json: { etag: '"factory-saved"' } });
-  });
   await page.route("**/factories/default/repository-search?*", (route) => {
-    const query = new URL(route.request().url()).searchParams.get("q") ?? "";
-    if (saved) {
-      searchesAfterSave.push(query);
-      if (query === "acme/gadgets" && searchesAfterSave.filter((value) => value === query).length === 1) {
-        return route.fulfill({ status: 503, json: { detail: "Repository access could not be checked." } });
-      }
-    }
-    return route.fulfill({
-      json: {
-        host: "github.com",
-        kind: "github",
-        query,
-        credential: "token",
-        forgeCanPush: true,
-        policy: { declared: true, allow: saved ? [widgets, gadgets] : [widgets], deny },
-        repositories: [
-          { name: "widgets", allowed: true, reason: `allowed by ${widgets}` },
-          { name: "gadgets", allowed: saved, reason: saved ? `allowed by ${gadgets}` : "no allow pattern matches" },
-          { name: "blocked", allowed: false, reason: `denied by ${deny[0]} in x-forge.repositoryPolicy.deny` },
-        ].map((repo) => ({ host: "github.com", owner: "acme", private: true, defaultBranch: "main", ...repo }))
-          .filter((repo) => !query || `${repo.owner}/${repo.name}`.includes(query)),
-        notes: [],
-      },
-    });
+    expect(new URL(route.request().url()).searchParams.has("discover")).toBe(false);
+    return route.fulfill({ json: {
+      host: "github.com", kind: "github", credential: "none", notes: [],
+      repositories: [
+        { host: "github.com", owner: "acme", name: "widgets", allowed: true, reason: "Listed" },
+        { host: "github.com", owner: "acme", name: "gadgets", allowed: false, reason: "Unlisted" },
+      ],
+    } });
   });
-
-  await signIn(page, "/console/#/agent-readiness?factory=default", "Agent Readiness");
-  const dialog = page.getByRole("dialog", { name: "Choose repository" });
-  const repositories = dialog.getByRole("list", { name: "Repositories" });
-  const assessment = page.getByRole("region", { name: "Assessment scope" });
-  const change = page.getByRole("button", { name: "Change repository", exact: true });
-  const allow = dialog.getByRole("button", { name: "Allow this repository" });
-  const gadgetRow = repositories.getByRole("button", { name: /acme\/gadgets/ });
-
+  await signIn(page);
+  await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Work on a repo" }).click();
+  await page.getByLabel("Factory", { exact: true }).selectOption({ label: "default" });
   await page.getByRole("button", { name: "Choose repository", exact: true }).click();
-  await expect(repositories.getByRole("button", { name: /acme\/widgets/ })).toBeVisible();
-  const search = dialog.getByLabel("Search github.com");
-  await search.press("ArrowDown");
-  await search.press("Enter");
-  await expect(dialog).toBeHidden();
-  await expect(assessment).toContainText(widgets);
-
-  await change.click();
-  const blocked = repositories.getByRole("button", { name: /acme\/blocked/ });
-  await expect(blocked).toContainText("Blocked by policy");
-  await blocked.click();
-  await expect(dialog.getByRole("link", { name: "Review deny rules" })).toBeVisible();
-  await expect(allow).toHaveCount(0);
-  await dialog.getByRole("button", { name: "Cancel" }).click();
-  await expect(dialog).toBeHidden();
-  await expect(assessment).toContainText(widgets);
-  await expect(change).toBeFocused();
-
-  await change.click();
-  await expect(gadgetRow).toContainText("Needs approval");
-  await gadgetRow.press("Enter");
-  await expect(allow).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(dialog).toBeHidden();
-  await expect(assessment).toContainText(widgets);
-  expect(writes).toEqual([]);
-
-  await change.click();
-  await gadgetRow.click();
-  await allow.click();
-  await expect(dialog.getByRole("alert")).toContainText("The factory file could not be saved.");
-  await expect(allow).toBeEnabled();
-  expect(writes).toHaveLength(1);
-  await allow.click();
-  const recheck = dialog.getByRole("button", { name: "Recheck access" });
-  await expect(dialog.getByRole("alert")).toContainText("Repository access could not be checked.");
-  await expect(recheck).toBeEnabled();
-  expect(writes).toHaveLength(2);
-  await recheck.click();
-  await expect(dialog).toBeHidden();
-  await expect(assessment).toContainText(gadgets);
-  expect(searchesAfterSave.filter((query) => query === "acme/gadgets")).toHaveLength(2);
-  expect(writes).toHaveLength(2);
-  for (const content of writes) {
-    expect(parse(content)["x-forge"].repositoryPolicy).toEqual({ allow: [widgets, gadgets], deny });
+  const picker = page.getByRole("dialog", { name: "Choose repository" });
+  const list = picker.getByRole("list", { name: "Repositories" });
+  await expect(list.getByRole("button", { name: /acme\/widgets/ })).toBeVisible();
+  await expect(list.getByRole("button", { name: /acme\/gadgets/ })).toHaveCount(0);
+  await list.getByRole("button", { name: /acme\/widgets/ }).click();
+  await expect(picker).toBeHidden();
+  for (const name of ["Run request", "Base branch (optional)"]) {
+    const input = page.getByRole("textbox", { name, exact: true });
+    await input.focus();
+    const gapCoversLabel = await input.evaluate((field) => {
+      const root = field.closest(".MuiTextField-root");
+      const label = root?.querySelector("label")?.getBoundingClientRect();
+      const gap = root?.querySelector("fieldset > legend")?.getBoundingClientRect();
+      return Boolean(label && gap && gap.left <= label.left && gap.right >= label.right);
+    });
+    expect(gapCoversLabel, `Focus outline leaves room for ${name}`).toBe(true);
   }
-
-  await change.click();
-  const recent = dialog.getByRole("list", { name: "Recent" });
-  await recent.getByRole("button", { name: /acme\/widgets/ }).press("Enter");
-  await expect(dialog).toBeHidden();
-  await expect(assessment).toContainText(widgets);
-  expect(writes).toHaveLength(2);
+  expect(readFileSync(yamlPath, "utf8")).toBe(original);
 });
 
 test("Agent Readiness rechecks configuration and discards reports from a changed scope", async ({ page }) => {
@@ -735,7 +577,6 @@ test("Agent Readiness rechecks configuration and discards reports from a changed
         query: new URL(route.request().url()).searchParams.get("q") ?? "",
         credential: "token",
         forgeCanPush: true,
-        policy: { declared: true, allow: ["github.com/acme/widgets"], deny: [] },
         repositories: [
           { host: "github.com", owner: "acme", name: "widgets", private: true, defaultBranch: "main", allowed: true, reason: "listed in factory.yaml repositories" },
         ],
@@ -836,7 +677,6 @@ test("the repository dialog keeps approval visible on a phone and distinguishes 
     return route.fulfill({
       json: {
         host: "github.com", kind: "github", query, credential: "token", forgeCanPush: false,
-        policy: { declared: true, allow: [], deny: [] },
         notes: denied ? ["github.com answered 403: access denied"] : [],
         repositories: denied ? [] : Array.from({ length: 30 }, (_, i) => ({
           host: "github.com", owner: "acme", name: `project-${i}`, private: false, allowed: false,
@@ -860,4 +700,361 @@ test("the repository dialog keeps approval visible on a phone and distinguishes 
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeInViewport({ ratio: 1 });
   await expect(dialog).toHaveJSProperty("scrollLeft", 0);
   expect(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+});
+
+const activityAt = "2025-06-01T12:00:00Z";
+const activitySummary: Schemas["RunSummary"] = {
+  id: "run_activity",
+  factory: "default",
+  status: "running",
+  intent: "Check the console run activity",
+  stage: "assess",
+  stageVisits: 1,
+  createdAt: activityAt,
+  updatedAt: activityAt,
+};
+const activitySession: Schemas["SessionView"] = {
+  id: "ses_assess",
+  kind: "stage",
+  visit: 1,
+  stage: "assess",
+  status: "ready",
+  attempt: 0,
+  runner: "linux",
+  createdAt: activityAt,
+};
+
+function activityRun(sessions: Schemas["SessionView"][], overrides: Partial<Schemas["Run"]> = {}): Schemas["Run"] {
+  return {
+    ...activitySummary,
+    snapshot: { hash: "fixture", root: "/fixture" },
+    budget: { stageVisits: 1, maxStageVisits: 8, elapsedMinutes: 1, maxWallClockMinutes: 60, maxAttemptsPerVisit: 3 },
+    repositories: [],
+    visits: [{ seq: 1, scope: "blueprint", stage: "assess", worker: "reviewer", mode: "inline", status: "active", attempts: 0, artifacts: [], gates: [], scores: [] }],
+    sessions,
+    openGates: [],
+    scores: [],
+    scoring: [],
+    ...overrides,
+  };
+}
+
+function activityFactoryStatus(unserved: string[], factory = "default"): Schemas["FactoryStatusDetail"] {
+  return {
+    factory,
+    displayName: factory,
+    enabled: true,
+    health: "healthy",
+    reasons: [],
+    runs: { running: 1, gated: 0, failed24h: 0, done24h: 0 },
+    gates: { open: 0 },
+    queue: { ready: 1 },
+    runners: { machinesOnline: unserved.length ? 0 : 1, endpoints: 1, unserved },
+    intake: { deliveries24h: 0, failed24h: 0, refused24h: 0 },
+    scores: { judged7d: 0, passed7d: 0, blockedRuns: 0 },
+    definition: { valid: true },
+    thresholds: { gateMinutes: 60, readyMinutes: 10, failureHours: 24 },
+    computedAt: new Date().toISOString(),
+    series: [],
+    needs: [],
+    forge: { name: "Fixture", api: "", version: "fixture", serverPhase: 11, builtPhases: [11] },
+  };
+}
+
+/** Exercise the console without a real run, runner, or credential. */
+async function mockActivityApi(page: Page) {
+  await page.route(/\/(?:factories|fleet|forge-links|sessions)(?:\/|\?|$)/, (route) =>
+    route.fulfill({ status: 404, json: { detail: "No fixture for this endpoint" } }),
+  );
+  await page.route("**/factories", (route) =>
+    route.fulfill({
+      json: {
+        admin: false,
+        factories: ["default", "payments"].map((id) => ({
+          id, displayName: id, sourceKind: "dir", source: "/fixture", enabled: true, createdAt: activityAt, updatedAt: activityAt,
+        })),
+      } satisfies Schemas["FactoryList"],
+    }),
+  );
+  await page.route("**/fleet", (route) =>
+    route.fulfill({
+      json: {
+        forge: activityFactoryStatus([]).forge,
+        admin: false,
+        strip: { factories: 2, machinesOnline: 1, leases: 0 },
+        factories: [],
+        needs: [],
+      } satisfies Schemas["Fleet"],
+    }),
+  );
+  await page.route("**/forge-links", (route) => route.fulfill({ json: { links: [] } }));
+}
+
+async function openActivityPage(page: Page, hash: string) {
+  await page.goto(`/console/${hash}`);
+  await page.getByLabel("Operator token").fill("fixture-operator");
+  await page.getByRole("button", { name: "Sign in" }).click();
+}
+
+test("Current activity reports a runner shortage only with current evidence from the run's factory", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install();
+  await mockActivityApi(page);
+  let status: Schemas["FactoryStatusDetail"] | undefined = activityFactoryStatus(["linux"]);
+  await page.route("**/factories/default/status", (route) =>
+    status
+      ? route.fulfill({ json: { ...status, computedAt: new Date().toISOString() } })
+      : route.fulfill({ status: 503, json: { detail: "Factory status temporarily unavailable" } }),
+  );
+  const intake: Schemas["SessionView"] = { ...activitySession, id: "ses_intake", stage: "intake" };
+  const initial = activityRun([intake], { stage: "intake" });
+  initial.visits = [{ ...initial.visits[0], stage: "intake", worker: "foreman" }];
+  await page.route(`**/factories/default/runs/${activitySummary.id}`, (route) =>
+    route.fulfill({ json: initial }),
+  );
+  await page.route(`**/sessions/${intake.id}/log?*`, (route) =>
+    route.fulfill({ json: { sessionId: intake.id, status: "ready", chunks: [], last: 0 } satisfies Schemas["SessionLog"] }),
+  );
+
+  await openActivityPage(page, `#/factories/default/runs/${activitySummary.id}`);
+  const activity = page.getByRole("region", { name: "Current activity" });
+  const shortage = activity.getByText("No online machine serves default/linux.");
+  await expect(activity.getByText("Waiting for a runner")).toBeVisible();
+  await expect(shortage).toBeVisible();
+  await expect(activity).toContainText("foreman");
+  await expect(activity.getByText("Execution has not started.")).toBeVisible();
+  await expect(activity.getByRole("link", { name: "View runners" })).toHaveAttribute("href", "#/factories/default/runners");
+  await expect(activity.getByRole("link", { name: "View runners" })).toBeInViewport();
+  await expect(page.getByTestId("session-log")).toContainText("Execution has not started for this session.");
+  const intakeRow = page.getByRole("table", { name: "Sessions" }).getByRole("row").filter({ hasText: intake.id });
+  await expect(intakeRow.getByRole("cell", { name: "0", exact: true })).toBeVisible();
+
+  // Each update begins with the proven shortage, so the assertion waits for the new evidence.
+  for (const next of [activityFactoryStatus([]), undefined, activityFactoryStatus(["linux"], "payments")]) {
+    status = next;
+    await page.clock.fastForward(5000);
+    await expect(shortage).toBeHidden();
+    await expect(activity.getByText("Waiting for a runner")).toBeVisible();
+    status = activityFactoryStatus(["linux"]);
+    await page.clock.fastForward(5000);
+    await expect(shortage).toBeVisible();
+  }
+
+  // Hold the next status response so the last observation ages out while the run is still ready.
+  let respond: (() => Promise<void>) | undefined;
+  await page.route("**/factories/default/status", (route) => {
+    respond = () => route.fulfill({ json: activityFactoryStatus([]) });
+  }, { times: 1 });
+  await page.clock.fastForward(5000);
+  await expect.poll(() => Boolean(respond)).toBe(true);
+  await page.clock.fastForward(5000);
+  await expect(shortage).toBeHidden();
+  await expect(activity.getByText("Waiting for a runner")).toBeVisible();
+  await respond?.();
+});
+
+test("Current activity keeps retry, routing, gate and scoring states independent of the selected log", async ({ page }) => {
+  await mockActivityApi(page);
+  const previous: Schemas["SessionView"] = {
+    ...activitySession, id: "ses_intake", stage: "intake", status: "finished", attempt: 1,
+  };
+  const retried: Schemas["SessionView"] = {
+    ...activitySession, runner: undefined, attempt: 1, machine: "previous-machine", claimedAt: activityAt,
+    error: "Workspace preparation failed",
+  };
+  let run = activityRun([previous, { ...activitySession, runner: undefined, error: "Platform unavailable" }]);
+  await page.route(`**/factories/default/runs/${activitySummary.id}`, (route) => route.fulfill({ json: run }));
+  await page.route("**/factories/default/status", (route) => route.fulfill({ json: activityFactoryStatus([]) }));
+  await page.route("**/sessions/*/log?*", (route) => {
+    const url = new URL(route.request().url());
+    const id = url.pathname.split("/")[2];
+    const session = run.sessions.find((candidate) => candidate.id === id);
+    const chunks = id === previous.id && url.searchParams.get("after") === "0"
+      ? [{ seq: 1, attempt: 1, text: "Intake fixture log", createdAt: activityAt }]
+      : [];
+    return route.fulfill({ json: { sessionId: id, status: session?.status ?? "ready", chunks, last: chunks.length } satisfies Schemas["SessionLog"] });
+  });
+
+  await openActivityPage(page, `#/factories/default/runs/${activitySummary.id}`);
+  const activity = page.getByRole("region", { name: "Current activity" });
+  const sessionRow = page.getByRole("table", { name: "Sessions" }).getByRole("row").filter({ hasText: activitySession.id });
+  await expect(activity.getByText("Waiting for a runner")).toBeVisible();
+  await expect(activity).toContainText("host");
+  await expect(sessionRow).toContainText(/Last claim refusal:\s*Platform unavailable/);
+  await page.getByRole("button", { name: `Show the log of ${previous.id}` }).click();
+  const log = page.getByTestId("session-log");
+  await expect(log).toContainText("Intake fixture log");
+
+  run = activityRun([previous, retried]);
+  await expect(activity.getByText("Waiting to retry")).toBeVisible();
+  await expect(sessionRow).toContainText(/Last reported issue:\s*Workspace preparation failed/);
+  await expect(activity).not.toContainText("previous-machine");
+
+  const preparing: Schemas["SessionView"] = {
+    ...activitySession, status: "preparing", attempt: 2, machine: "linux-machine", claimedAt: activityAt,
+  };
+  run = activityRun([previous, preparing]);
+  await expect(activity.getByText("Preparing on linux-machine")).toBeVisible();
+  await expect(activity).not.toContainText("Workspace preparation failed");
+
+  run = activityRun([previous, { ...preparing, status: "running", startedAt: activityAt }]);
+  await expect(activity.getByText("Executing on linux-machine")).toBeVisible();
+
+  const finished: Schemas["SessionView"] = { ...preparing, status: "finished", finishedAt: activityAt };
+  const running: Schemas["SessionView"] = { ...preparing, status: "running", startedAt: activityAt };
+  const routing: Schemas["SessionView"] = { ...running, id: "ses_route", kind: "routing" };
+  const scorer: Schemas["SessionView"] = { ...running, id: "ses_judge", kind: "scorer" };
+  run = activityRun([previous, finished, routing, scorer]);
+  run.visits = [{ ...run.visits[0], status: "routing" }];
+  await expect(activity.getByText("Choosing the next stage")).toBeVisible();
+
+  const gate = { visit: 1, stage: "assess", name: "approve", prompt: "Approve these changes?", outputs: "approval" };
+  run = activityRun([previous, finished, scorer], { status: "gated", openGates: [gate] });
+  run.visits = [{ ...run.visits[0], status: "gated" }];
+  await expect(activity.getByText("Waiting for a gate answer")).toBeVisible();
+  await expect(activity.getByText("Scoring is in progress.")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Gate assess/approve" })).toBeVisible();
+
+  run = activityRun([previous, finished, scorer], { status: "done" });
+  await expect(activity.getByText("Run completed")).toBeVisible();
+  await expect(activity.getByText("Scoring is in progress.")).toBeVisible();
+  await expect(log).toContainText("Intake fixture log");
+
+  run = activityRun([previous, finished, { ...scorer, status: "finished" }], { status: "done" });
+  await expect(activity.getByText("Scoring is in progress.")).toBeHidden();
+});
+
+test("factory and fleet Runs use the scoped queue and retain status when activity is unavailable", async ({ page }) => {
+  await mockActivityApi(page);
+  const fallback = { ...activitySummary, id: "run_without_activity" };
+  const queued: Schemas["QueuedSession"] = {
+    id: activitySession.id,
+    factory: activitySummary.factory,
+    run: activitySummary.id,
+    kind: "stage",
+    endpoint: "linux",
+    status: "ready",
+    attempt: 0,
+    stage: "assess",
+    createdAt: activityAt,
+    waitSeconds: 42,
+  };
+  await page.route("**/factories/default/runs", (route) => route.fulfill({ json: { runs: [activitySummary, fallback] } }));
+  await page.route("**/factories/default/tree", (route) => route.fulfill({ json: {} }));
+  await page.route("**/factories/default/sessions", (route) =>
+    route.fulfill({ json: { sessions: [queued, { ...queued, id: "ses_other_factory", factory: "payments", run: fallback.id }] } }),
+  );
+  await page.route("**/fleet/runs?*", (route) => route.fulfill({ json: { runs: [activitySummary, fallback] } }));
+  await page.route(/\/fleet\/sessions(?:\?|$)/, (route) => {
+    const factory = new URL(route.request().url()).searchParams.get("factory");
+    return factory === "default"
+      ? route.fulfill({ status: 503, json: { detail: "Queue temporarily unavailable" } })
+      : route.fulfill({ json: { sessions: [queued] } });
+  });
+
+  await openActivityPage(page, "#/factories/default/runs");
+  const table = page.getByRole("table", { name: "Runs" });
+  const waitingRow = table.getByRole("row").filter({ has: page.getByRole("link", { name: activitySummary.id, exact: true }) });
+  const fallbackRow = table.getByRole("row").filter({ has: page.getByRole("link", { name: fallback.id, exact: true }) });
+  await expect(waitingRow).toContainText("Waiting for a runner");
+  await expect(fallbackRow.getByText("running", { exact: true })).toBeVisible();
+  await expect(fallbackRow).not.toContainText("Waiting for a runner");
+
+  await go(page, "#/runs");
+  const filter = page.getByRole("combobox", { name: "Factory" });
+  await expect(filter).toBeVisible();
+  await expect(waitingRow).toContainText("Waiting for a runner");
+  const scopedRequest = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname === "/fleet/sessions" && url.searchParams.get("factory") === "default";
+  });
+  await filter.selectOption({ label: "default" });
+  expect((await scopedRequest).status()).toBe(503);
+  await expect(waitingRow.getByText("running", { exact: true })).toBeVisible();
+  await expect(waitingRow).not.toContainText("Waiting for a runner");
+});
+
+
+test("Add factory creates a managed directory and Setup writes the predefined host files", async ({ page }) => {
+  await signIn(page, "/console/#/factories", "Factories");
+  await page.getByLabel("Factory id", { exact: true }).fill("planning-starter");
+  await expect(page.getByLabel("Directory on the server")).toHaveCount(0);
+  await page.getByRole("button", { name: "Add factory", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Setup", exact: true })).toBeVisible();
+
+  const path = join(e2eState().root, "factories", "planning-starter");
+  expect(existsSync(path)).toBe(true);
+  await page.getByLabel("Factory name").fill("Planning starter");
+  await page.getByRole("button", { name: "Create the factory", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "Form" })).toBeVisible();
+
+  const factory = parse(readFileSync(join(path, "factory.yaml"), "utf8"));
+  expect(factory.name).toBe("Planning starter");
+  expect(factory.workerDefaults.runner).toBeUndefined();
+  expect(factory.repositories).toEqual([]);
+  expect(factory["x-forge"]).toBeUndefined();
+  expect(existsSync(join(path, "stages/plan.md"))).toBe(true);
+  expect(existsSync(join(path, "workers/planner/worker.md"))).toBe(true);
+
+  await go(page, "#/factories/planning-starter");
+  await expect(page.getByRole("region", { name: "Factory files" })).toContainText(path);
+  await page.getByRole("link", { name: "Edit repositories", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Repositories", exact: true })).toBeVisible();
+  const help = page.getByRole("button", { name: "Help for Repositories", exact: true });
+  await help.hover();
+  const helpPanel = page.getByRole("group", { name: "Repositories help", exact: true });
+  await expect(helpPanel).toContainText("Repositories in the Factory's scope.");
+  await expect(helpPanel.locator("code")).toHaveText("/repositories");
+  const doc = helpPanel.getByRole("link", { name: "Adding a repository to the factory" });
+  const docsTabPromise = page.waitForEvent("popup");
+  await doc.click();
+  const docsTab = await docsTabPromise;
+  await expect(docsTab.getByRole("heading", { name: "Add a repository to an existing factory" })).toBeVisible();
+  await docsTab.close();
+
+  await page.getByRole("button", { name: "Add repository host", exact: true }).click();
+  await page.getByRole("combobox", { name: "Repository host 1 *", exact: true }).press("ArrowDown");
+  await page.getByRole("option", { name: "github", exact: true }).click();
+  await page.getByRole("button", { name: "Add repository host", exact: true }).click();
+  const customHost = page.getByRole("combobox", { name: "Repository host 2 *", exact: true });
+  await customHost.fill("git.example.test");
+  await customHost.press("Tab");
+  await expect(customHost).toHaveValue("git.example.test");
+
+  await page.route("**/code-hosts", (route) => route.fulfill({ json: { hosts: [] } }));
+  await page.route("**/factories/planning-starter/repository-search?*", (route) => {
+    expect(new URL(route.request().url()).searchParams.get("discover")).toBe("true");
+    return route.fulfill({ json: {
+      host: "github.com", kind: "github", credential: "token", notes: [],
+      repositories: [{ host: "github.com", owner: "acme", name: "widgets", allowed: false, reason: "Unlisted" }],
+    } });
+  });
+  await page.getByRole("button", { name: "Choose repository", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Choose repository" });
+  await picker.getByRole("button", { name: /acme\/widgets/ }).click();
+  await expect(page.getByLabel("Repository owner *", { exact: true })).toHaveValue("acme");
+  await expect(page.getByLabel("Repository owner *", { exact: true })).toHaveAttribute("name", "/repositories/0/owner");
+  await expect(page.getByLabel("Repository name *", { exact: true })).toHaveValue("widgets");
+  await page.getByRole("button", { name: "Choose repository", exact: true }).click();
+  await picker.getByRole("button", { name: /acme\/widgets/ }).click();
+  await expect(page.getByText("acme/widgets is already in the list.")).toBeVisible();
+  await expect(page.getByLabel("Repository owner *", { exact: true })).toHaveCount(1);
+  expect(parse(readFileSync(join(path, "factory.yaml"), "utf8"))).toEqual(factory);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Saved factory.yaml", { exact: false })).toBeVisible();
+  const edited = parse(readFileSync(join(path, "factory.yaml"), "utf8"));
+  expect(edited).toEqual({
+    ...factory,
+    codeForges: ["github", "git.example.test"],
+    repositories: [{ owner: "acme", name: "widgets", codeForge: "github" }],
+  });
+
+  await page.getByRole("link", { name: "All factory fields" }).click();
+  await page.getByRole("link", { name: "Blueprint fields", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Blueprint fields", exact: true })).toBeVisible();
+  const firstStage = page.getByRole("combobox", { name: "First stage *", exact: true }).first();
+  await expect(firstStage).toHaveValue("plan");
+  await expect(firstStage.getByRole("option", { name: "end", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Prompt instructions format", exact: true })).toHaveValue("1");
+  await expect(page.getByLabel("Prompt file path *", { exact: true })).toHaveValue("stages/plan.md");
 });

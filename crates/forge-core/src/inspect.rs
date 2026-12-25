@@ -19,11 +19,8 @@ pub mod phase {
     pub const PROVIDERS: i64 = 8;
 }
 
-/// Trigger providers that phase 5 executes.
-const INTAKE_PROVIDERS: [&str; 3] = ["github", "webhook", "schedule"];
-/// Trigger providers that phase 8 adds. A trigger for any other provider (Teams, Azure
-/// DevOps) validates, but no phase executes it, so its automation reads as inactive.
-const PROVIDER_EVENTS: [&str; 4] = ["gitlab", "slack", "linear", "jira"];
+/// Trigger providers with an active dispatch path.
+const INTAKE_PROVIDERS: [&str; 2] = ["webhook", "schedule"];
 
 fn execution(phase: i64) -> Value {
     json!({ "phase": phase, "active": api_doc::built(phase) })
@@ -175,20 +172,15 @@ pub fn view(checked: &Checked) -> (Value, String) {
         .map(|a| {
             files.push((a.file.clone(), a.etag.clone()));
             let (front, body) = markdown(a);
-            // The phase in which every trigger of the automation dispatches.
-            let providers: Vec<&str> = front
+            let supported = front
                 .get("triggers")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter_map(|tr| tr.get("provider").and_then(Value::as_str))
-                .collect();
-            let later = providers.iter().any(|p| !INTAKE_PROVIDERS.contains(p));
-            let unplanned = providers
-                .iter()
-                .any(|p| !INTAKE_PROVIDERS.contains(p) && !PROVIDER_EVENTS.contains(p));
-            let mut execution = execution(if later { phase::PROVIDERS } else { phase::INTAKE });
-            if unplanned {
+                .filter_map(|trigger| trigger.get("provider").and_then(Value::as_str))
+                .all(|provider| INTAKE_PROVIDERS.contains(&provider));
+            let mut execution = execution(phase::INTAKE);
+            if !supported {
                 execution["active"] = json!(false);
             }
             json!({

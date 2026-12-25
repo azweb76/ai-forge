@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { parseDocument } from "yaml";
+import { isMap, isScalar, isSeq, parseDocument } from "yaml";
 import { describe, putResource, type Problem, type Schemas } from "@/api/client";
 import type { Session } from "./App";
 import Button from "@mui/material/Button";
@@ -17,6 +17,10 @@ import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import { A, DataTable, Diagnostics, Field, Hint, Muted, Notice, Panel, Pre, Tone, at, PageTitle } from "./ui";
 import { HelpHeading } from "./Docs";
+import { FieldHelpRow } from "./FieldHelp";
+import { FactoryRepositoryPicker } from "./FactoryRepositoryPicker";
+import { hostForCodeForge } from "./codeHosts";
+import { factoryFieldChoices } from "./factoryFieldChoices";
 import SchemaForm, { fieldErrors, rootSchema, type Path } from "./SchemaForm";
 import { KINDS, kindOf } from "./Definitions";
 import FactCheckOutlined from "@mui/icons-material/FactCheckOutlined";
@@ -234,7 +238,8 @@ function NewFile({ factory }: { factory: string }) {
           margin="none"
           fullWidth={false}
           placeholder="workers/reviewer"
-          slotProps={{ htmlInput: { "aria-label": "New resource" } }}
+          label="Factory resource path"
+          slotProps={{ htmlInput: { spellCheck: false } }}
           value={resource}
           onChange={(e) => setResource(e.target.value)}
           sx={{ width: 360, maxWidth: "100%" }}
@@ -280,41 +285,99 @@ export function Editor({
   item,
   view,
   onSaved,
+  rootFields,
 }: {
   session: Session;
   resource: string;
   item: Item | null;
   view: View;
   onSaved: () => Promise<void>;
+  rootFields?: string[];
 }) {
   const kind = kindOf(resource);
-  const schema = rootSchema(kind.schema);
+  const schema = rootSchema(kind.schema) ?? (kind.kind === "skills" ? {
+    type: "object",
+    file: "skill",
+    properties: {
+      name: { type: "string", description: "Name the skill so workers can identify it." },
+      description: { type: "string", description: "Describe when the worker should use this skill." },
+    },
+  } : undefined);
   const name = resource.split("/").pop() ?? resource;
   const template = kind.kind && KINDS[kind.kind] ? KINDS[kind.kind].template(name) : "";
   const [text, setText] = useState(item?.source ?? template);
   const [etag, setEtag] = useState<string | null>(item?.etag ?? null);
-  const [tab, setTab] = useState(schema || kind.markdown ? 0 : 1);
+  const [tab, setTab] = useState(schema || kind.markdown || kind.text ? 0 : 1);
   const [busy, setBusy] = useState(false);
+  const [repositoryNotice, setRepositoryNotice] = useState<string | null>(null);
   const [saved, setSaved] = useState<Schemas["FactoryResourceWritten"] | null>(null);
-  const [problem, setProblem] = useState<{ status: number; p: Problem } | null>(null);
+  const [problem, setProblem] = useState<{ status: number; p: Problem; deleting?: boolean } | null>(null);
   const isNew = etag === null;
 
   const parts = kind.markdown ? splitMarkdown(text) : { front: text, body: "" };
-  const parsed = useMemo(() => {
-    const d = parseDocument(parts.front);
-    return { error: d.errors[0]?.message, value: (d.errors.length ? {} : (d.toJS() ?? {})) as Record<string, unknown> };
-  }, [parts.front]);
+  const document = useMemo(() => kind.text ? null : parseDocument(parts.front), [kind.text, parts.front]);
+  const parseError = document?.errors[0]?.message ??
+    (document?.contents && !isMap(document.contents) ? "Expected a mapping." : undefined);
+  const parsed = parseError ? {} : (document?.toJS() ?? {}) as Record<string, unknown>;
   const file = item?.file ?? "";
   const errors = fieldErrors(problem?.status === 422 ? problem.p.diagnostics : undefined, file);
 
-  function setField(path: Path, value: unknown) {
-    const d = parseDocument(parts.front);
-    if (d.errors.length) return;
-    if (value === undefined) d.deleteIn(path);
-    else d.setIn(path, value);
-    let front = d.toString();
+  const codeForges = Array.isArray(parsed.codeForges)
+    ? parsed.codeForges.filter((entry): entry is string => typeof entry === "string") : [];
+  const repositories = Array.isArray(parsed.repositories) ? parsed.repositories : [];
+  const repositoryPage = rootFields?.includes("repositories");
+
+  function addRepository(repo: Schemas["FoundRepository"]) {
+    if (!document || parseError || !repositoryPage) return;
+    setRepositoryNotice(null);
+    const next = document.clone();
+    const host = repo.host.toLowerCase();
+    const codeForge = codeForges.find((forge) => hostForCodeForge(forge) === host) ??
+      (host === "github.com" ? "github" : host === "gitlab.com" ? "gitlab" : host);
+    const inherited = codeForges[0] ?? "github";
+    if (repositories.some((entry) => entry?.owner === repo.owner && entry?.name === repo.name &&
+      hostForCodeForge(typeof entry.codeForge === "string" ? entry.codeForge : inherited) === host)) {
+      setRepositoryNotice(`${repo.owner}/${repo.name} is already in the list.`);
+    } else {
+      next.setIn(["repositories", repositories.length], { owner: repo.owner, name: repo.name, codeForge });
+    }
+    writeDocument(next);
+  }
+
+  function writeDocument(next: Pick<ReturnType<typeof parseDocument>, "toString">) {
+    let front = next.toString();
     if (front.trim() === "{}" || front.trim() === "null") front = "";
     setText(kind.markdown ? joinMarkdown(front, parts.body) : front);
+  }
+
+  function setField(path: Path, value: unknown) {
+    if (!document || parseError) return;
+    const next = document.clone();
+    if (value === undefined) next.deleteIn(path);
+    else next.setIn(path, value);
+    writeDocument(next);
+  }
+
+  function moveField(path: Path, key: string | number, direction: -1 | 1) {
+    if (!document || parseError) return;
+    const next = document.clone();
+    const container = path.length ? next.getIn(path, true) : next.contents;
+    if (isMap(container) && typeof key === "string") {
+      const index = container.items.findIndex((pair) => isScalar(pair.key) && String(pair.key.value) === key);
+      if (index < 0 || index + direction < 0 || index + direction >= container.items.length) return;
+      const [entry] = container.items.splice(index, 1);
+      container.items.splice(index + direction, 0, entry);
+    } else if (isSeq(container) && typeof key === "number") {
+      if (key + direction < 0 || key + direction >= container.items.length) return;
+      const [entry] = container.items.splice(key, 1);
+      container.items.splice(key + direction, 0, entry);
+    } else return;
+    writeDocument(next);
+  }
+
+  function mapKeys(path: Path) {
+    const container = path.length ? document?.getIn(path, true) : document?.contents;
+    return isMap(container) ? container.items.map(({ key }) => isScalar(key) ? String(key.value) : String(key)) : undefined;
   }
 
   async function save() {
@@ -331,7 +394,7 @@ export function Editor({
   }
 
   async function remove() {
-    if (!etag || !window.confirm(`Delete ${resource}? Forge validates the tree without it first.`)) return;
+    if (!etag || !window.confirm(`Delete ${resource}? Forge will keep the file if deleting it would break the factory.`)) return;
     setBusy(true);
     setProblem(null);
     const { error, response } = await session.api.DELETE("/factories/{factory}/tree/{resource}", {
@@ -341,13 +404,13 @@ export function Editor({
     if (response.ok) {
       await onSaved();
       window.location.hash = at(session.factory, listOf(resource));
-    } else setProblem({ status: response.status, p: (error as Problem | undefined) ?? { type: "about:blank", title: "", status: response.status } });
+    } else setProblem({ status: response.status, deleting: true, p: (error as Problem | undefined) ?? { type: "about:blank", title: "", status: response.status } });
   }
 
   return (
     <>
-      <PageTitle>
-        {name}{" "}
+      {!rootFields ? <PageTitle>
+        {resource === "factory" ? "Factory definition" : name}{" "}
         {item ? (
           <Muted>
             <code>{item.file}</code>
@@ -355,7 +418,7 @@ export function Editor({
         ) : (
           <Muted>(new file)</Muted>
         )}
-      </PageTitle>
+      </PageTitle> : null}
       {view.git?.dirty ? (
         <Hint>
           <Tone tone="warn">The factory tree has {view.git.changes.length} uncommitted change(s).</Tone> Forge writes the live tree; commit
@@ -363,19 +426,34 @@ export function Editor({
         </Hint>
       ) : null}
       <Panel>
-        <Tabs value={tab} onChange={(_, v: number) => setTab(v)} sx={{ mb: 2 }} aria-label="Editor">
-          <Tab label="Form" disabled={!schema && !kind.markdown} />
-          <Tab label="YAML" />
-        </Tabs>
+        {!rootFields && !kind.text ? (
+          <Tabs value={tab} onChange={(_, v: number) => setTab(v)} sx={{ mb: 2 }} aria-label="Editor">
+            <Tab label="Form" disabled={!schema && !kind.markdown} />
+            <Tab label="YAML" />
+          </Tabs>
+        ) : null}
         {tab === 0 ? (
           <>
-            {parsed.error ? (
-              <Notice tone="warn">The YAML does not parse, so the form cannot show it: {parsed.error}. Fix it on the YAML tab.</Notice>
+            {kind.text ? (
+              <FieldHelpRow label="Prompt" topic="blueprint" description="Instructions passed to the worker when this stage runs.">
+                <Field id="prompt" label="Prompt" rows={10} maxRows={40} value={text}
+                  onChange={(e) => setText(e.target.value)} />
+              </FieldHelpRow>
+            ) : parseError ? (
+              <Notice tone="warn">The form could not read this file. {parseError}{" "}
+                {rootFields ? <A href={at(session.factory, "/configuration")}>Open the full editor</A> : "Open the YAML tab to repair the file."}
+              </Notice>
             ) : schema ? (
-              <SchemaForm schema={schema} value={parsed.value} onChange={setField} errors={errors} resolved={resolvedOf(view, resource)} />
-            ) : (
-              <Hint>The spec has no schema for this kind; edit its front matter on the YAML tab.</Hint>
-            )}
+              <>
+                {repositoryPage && (parsed.repositories === undefined || Array.isArray(parsed.repositories)) ? (
+                  <FactoryRepositoryPicker session={session} codeForges={codeForges} onChoose={addRepository} />
+                ) : null}
+                {repositoryNotice ? <Notice tone="warn">{repositoryNotice}</Notice> : null}
+                <SchemaForm schema={schema} value={parsed} onChange={setField} errors={errors}
+                  resolved={resolvedOf(view, resource)} rootFields={rootFields} ordering={{ mapKeys, move: moveField }}
+                  choicesFor={factoryFieldChoices(view, resource, parsed)} />
+              </>
+            ) : null}
             {kind.markdown ? (
               <Field
                 id="body"
@@ -392,7 +470,8 @@ export function Editor({
         ) : (
           <Field
             id="source"
-            label="Source"
+            name="content"
+            label={kind.markdown ? "Markdown source" : "YAML source"}
             mono
             rows={22}
             maxRows={44}
@@ -464,6 +543,11 @@ export function Editor({
           </Notice>
         ) : problem ? (
           <Notice tone="bad">
+            {problem.deleting && problem.status === 422 ? (
+              <Typography variant="body2" gutterBottom sx={{ fontWeight: 600 }}>
+                File kept. Update the references or resolve the validation errors below before deleting it.
+              </Typography>
+            ) : null}
             <Typography variant="body2">{problem.p.detail ?? "Nothing was changed."}</Typography>
             <Diagnostics items={problem.p.diagnostics?.filter((d) => d.severity !== "note")} />
           </Notice>

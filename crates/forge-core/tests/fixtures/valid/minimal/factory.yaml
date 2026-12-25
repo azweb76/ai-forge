@@ -1,4 +1,4 @@
-schemaVersion: "0.1"
+schemaVersion: "0.2.0"
 name: Minimal
 repositories: []
 workerDefaults:

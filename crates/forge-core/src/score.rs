@@ -178,7 +178,7 @@ fn build<'a>(
                 required_repos: Vec::new(),
             },
             runner_spec,
-            model_hosts: resolve::model_hosts(factory, resolve::DEFAULT_EXECUTOR),
+            model_hosts: resolve::model_hosts(resolve::DEFAULT_EXECUTOR),
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -199,7 +199,6 @@ struct RunInfo {
     factory: String,
     intent: String,
     status: String,
-    grounding: bool,
 }
 
 struct Scored {
@@ -226,8 +225,7 @@ pub fn score_run(
 ) -> R<(bool, Value)> {
     let info = tx
         .query_row(
-            "SELECT id, ifnull(factory_id, ''), intent, status,
-                    json_extract(origin, '$.benchmark') IS NOT NULL AND json_extract(origin, '$.front.grounding') IS 1
+            "SELECT id, ifnull(factory_id, ''), intent, status
              FROM runs WHERE id = ?1",
             [run],
             |r| {
@@ -236,7 +234,6 @@ pub fn score_run(
                     factory: r.get(1)?,
                     intent: r.get(2)?,
                     status: r.get(3)?,
-                    grounding: r.get(4)?,
                 })
             },
         )
@@ -617,10 +614,8 @@ fn build_packet(
     p.insert("materials".into(), Value::Object(materials));
     p.insert("edges".into(), json!([]));
     p.insert("gates".into(), json!([]));
-    let mut secrets = r.secrets.clone();
-    if run.grounding {
-        crate::bench::isolate(&mut p, &mut secrets);
-    }
+    let secrets = r.secrets.clone();
+
     Ok((Value::Object(p), secrets))
 }
 
