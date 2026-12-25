@@ -7,11 +7,11 @@ use std::sync::OnceLock;
 pub const JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/forge.openapi.json"));
 
 /// The latest phase this server implements.
-pub const SERVER_PHASE: i64 = 13;
+pub const SERVER_PHASE: i64 = 12;
 
 /// The phases this server implements. Phases are not built in order: phase 11 (the fleet
 /// console) and phase 10 (contributions) landed before phase 9 (Kubernetes).
-pub const BUILT_PHASES: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13];
+pub const BUILT_PHASES: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12];
 
 /// Whether `phase` is built.
 pub fn built(phase: i64) -> bool {

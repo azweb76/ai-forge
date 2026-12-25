@@ -1,4 +1,3 @@
-mod api_authoring;
 pub mod api_bench;
 pub mod api_contrib;
 pub mod api_doc;
@@ -9,7 +8,6 @@ pub mod api_intake;
 pub mod api_readiness;
 pub mod api_runs;
 pub mod audit;
-mod authoring;
 pub mod bench;
 pub mod blueprint;
 pub mod changes;

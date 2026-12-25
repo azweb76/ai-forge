@@ -56,75 +56,6 @@ tags:
 security:
   - operatorToken: []
 paths:
-  /factory-drafts:
-    post:
-      operationId: generateFactoryDraft
-      x-forge-phase: 13
-      tags: [factories]
-      summary: Generate and validate an AI factory draft.
-      description: A new factory requires an admin token. Updates require an operator for the target factory.
-      security:
-        - operatorToken: []
-        - adminToken: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/FactoryDraftRequest"
-      responses:
-        "200":
-          description: The draft, including its exact patch and validation results.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/FactoryDraft"
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/FactoryDraftConflict" }
-        "412": { $ref: "#/components/responses/FactoryDraftStale" }
-        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
-        "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "500": { $ref: "#/components/responses/InternalError" }
-        "502": { $ref: "#/components/responses/AuthoringModelUnavailable" }
-        "503": { $ref: "#/components/responses/AuthoringModelUnavailable" }
-  /factory-drafts/{draft}/apply:
-    post:
-      operationId: applyFactoryDraft
-      x-forge-phase: 13
-      tags: [factories]
-      summary: Apply a reviewed draft to a managed factory or create the reviewed factory.
-      security:
-        - operatorToken: []
-        - adminToken: []
-      parameters:
-        - name: draft
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        "200":
-          description: The active factory.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [factory]
-                properties:
-                  factory:
-                    type: string
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "409": { $ref: "#/components/responses/FactoryDraftConflict" }
-        "412": { $ref: "#/components/responses/FactoryDraftStale" }
-        "421": { $ref: "#/components/responses/MisdirectedRequest" }
-        "422": { $ref: "#/components/responses/Unprocessable" }
-        "500": { $ref: "#/components/responses/InternalError" }
   /factories:
     get:
       operationId: listFactories
@@ -2505,24 +2436,6 @@ components:
         type: string
         minLength: 1
   responses:
-    FactoryDraftConflict:
-      description: The factory's source, registration, or files prevent publishing this draft.
-      content:
-        application/problem+json:
-          schema:
-            $ref: "#/components/schemas/Problem"
-    FactoryDraftStale:
-      description: The factory changed after drafting. Generate and review a new draft.
-      content:
-        application/problem+json:
-          schema:
-            $ref: "#/components/schemas/Problem"
-    AuthoringModelUnavailable:
-      description: The authoring model is unconfigured or did not return a usable proposal.
-      content:
-        application/problem+json:
-          schema:
-            $ref: "#/components/schemas/Problem"
     Unauthorized:
       description: No credential, or a credential this operation does not accept.
       content:
@@ -4410,6 +4323,19 @@ components:
           items:
             type: object
             additionalProperties: true
+    ProviderChallenge:
+      type: object
+      required: [challenge]
+      properties:
+        challenge:
+          type: string
+    ProviderEventAnswer:
+      description: |
+        `IngestResult` for a delivery (202), or `ProviderChallenge` for Slack's
+        `url_verification` (200).
+      oneOf:
+        - $ref: "#/components/schemas/IngestResult"
+        - $ref: "#/components/schemas/ProviderChallenge"
     SessionPlatform:
       type: object
       required: [os]
@@ -4908,60 +4834,6 @@ components:
           type: string
         runStatus:
           $ref: "#/components/schemas/RunStatus"
-    FactoryDraftRequest:
-      type: object
-      additionalProperties: false
-      required: [factory, intent]
-      properties:
-        factory:
-          type: string
-        name:
-          type: string
-          description: The display name for a new factory. Omit for updates.
-        intent:
-          type: string
-          maxLength: 16384
-        scope:
-          type: string
-          description: An exact factory or worker skill resource to edit.
-        previousDraft:
-          type: string
-          description: A draft to revise against the same factory revision.
-    FactoryDraft:
-      type: object
-      required: [id, factory, mode, valid, diagnostics, patch, stages, skills]
-      properties:
-        id:
-          type: string
-        factory:
-          type: string
-        mode:
-          type: string
-          enum: [apply, patch]
-        valid:
-          type: boolean
-        diagnostics:
-          type: array
-          items:
-            $ref: "#/components/schemas/Diagnostic"
-        patch:
-          type: string
-        stages:
-          type: array
-          items:
-            $ref: "#/components/schemas/StageView"
-        skills:
-          type: array
-          items:
-            type: object
-            required: [resource, workers]
-            properties:
-              resource:
-                type: string
-              workers:
-                type: array
-                items:
-                  type: string
     FactoryResourceRequest:
       type: object
       additionalProperties: false
