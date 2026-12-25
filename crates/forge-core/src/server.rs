@@ -17,7 +17,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{MethodFilter, MethodRouter, get};
+use axum::routing::{MethodFilter, MethodRouter, get, post};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -482,7 +482,7 @@ impl AppState {
         }))
     }
 
-    fn operator_token_ok(&self, token: &str) -> Option<Caller> {
+    pub(crate) fn operator_token_ok(&self, token: &str) -> Option<Caller> {
         let h = tokens::hash(token);
         let list = self.operator_tokens.read().unwrap_or_else(|e| e.into_inner());
         // Check every entry so timing does not reveal which one matched.
@@ -943,7 +943,7 @@ async fn get_factory(_state: Arc<AppState>, req: Request) -> Response {
 }
 
 /// Authenticates, then runs the handler for `op` or answers 501.
-async fn dispatch(state: Arc<AppState>, op: &'static Operation, mut req: Request) -> Response {
+pub(crate) async fn dispatch(state: Arc<AppState>, op: &'static Operation, mut req: Request) -> Response {
     let handler = handlers().get(op.id.as_str()).copied();
     if op.needs_credential() {
         let Some(token) = bearer(req.headers()).map(str::to_string) else {
@@ -1067,7 +1067,7 @@ async fn dispatch(state: Arc<AppState>, op: &'static Operation, mut req: Request
     }
 }
 
-fn retired_factory_operation(operation: &str) -> bool {
+pub(crate) fn retired_factory_operation(operation: &str) -> bool {
     matches!(
         operation,
         "putExecutor"
@@ -1083,7 +1083,7 @@ fn retired_factory_operation(operation: &str) -> bool {
     )
 }
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     let v = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     let (scheme, token) = v.split_once(' ')?;
     (scheme.eq_ignore_ascii_case("bearer") && !token.trim().is_empty()).then(|| token.trim())
@@ -1162,7 +1162,9 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
             json!({}),
         );
     }
-    if !safe && let Some(origin) = req.headers().get(header::ORIGIN) {
+    if (!safe || req.uri().path() == "/mcp")
+        && let Some(origin) = req.headers().get(header::ORIGIN)
+    {
         let ok = origin
             .to_str()
             .ok()
@@ -1204,7 +1206,9 @@ fn preflight(origin: &str) -> Response {
         );
         h.insert(
             header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static("authorization, content-type, if-match, if-none-match"),
+            HeaderValue::from_static(
+                "authorization, content-type, if-match, if-none-match, mcp-protocol-version, mcp-method, mcp-name",
+            ),
         );
         h.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
     }
@@ -1388,6 +1392,7 @@ pub fn app(state: Arc<AppState>) -> Router {
         router = router.route(path, mr);
     }
     router
+        .route("/mcp", post(crate::mcp::post))
         .route("/openapi.json", get(openapi_json))
         .route("/docs", get(docs_page))
         .route("/docs/", get(docs_page))

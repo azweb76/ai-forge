@@ -25,6 +25,7 @@ pub mod hosts;
 pub mod inspect;
 pub mod intake;
 pub mod loader;
+mod mcp;
 pub mod oidc;
 pub mod packet;
 pub mod readiness;

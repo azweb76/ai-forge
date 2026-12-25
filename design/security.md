@@ -21,6 +21,10 @@ A packet has two parts: `instructions` (worker prompt, stage prompt, skills, rub
 
 A scorer judge never receives secrets unless its scorer file declares them. Its answer must be one of the declared labels, and anything else is rejected.
 
+## Forge MCP
+
+MCP tool discovery uses Forge operator or admin credentials. Tool calls dispatch through the same REST handler with the caller's bearer credential. The API applies its existing factory scope, resource preconditions, validation and audit rules. Tool arguments can supply only the parameters declared by OpenAPI. The MCP route uses Forge's Host and Origin checks.
+
 ## Secrets
 
 - A session receives only the secrets that its resolved worker, automation, or scorer declares, never the factory's whole list.
