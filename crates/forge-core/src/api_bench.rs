@@ -52,8 +52,7 @@ pub async fn create_benchmark_trial(state: Arc<AppState>, req: Request) -> Respo
         }
     };
     let factory = ctx.id.clone();
-    let result = tx(&state, move |tx, env| bench::create(tx, env, &factory, &checked, &plan))
-    .await;
+    let result = tx(&state, move |tx, env| bench::create(tx, env, &factory, &checked, &plan)).await;
     match result {
         Ok(view) => {
             let location = format!(

@@ -78,9 +78,15 @@ async fn claims_preserve_worker_skill_scope_and_use_the_workspace_root() {
     assert!(instructions.get("workingDirectory").is_none());
     assert!(instructions.get("skillCatalog").is_none());
     let skills = instructions["skills"].as_array().unwrap();
-    let skill = skills.iter().find(|skill| skill["name"] == "conventional-commits").unwrap();
+    let skill = skills
+        .iter()
+        .find(|skill| skill["name"] == "conventional-commits")
+        .unwrap();
     assert_eq!(skill["scope"], "worker");
-    assert_eq!(session["argv"], json!(["claude", ".forge/packet.json", ".forge/result.json", "."]));
+    assert_eq!(
+        session["argv"],
+        json!(["claude", ".forge/packet.json", ".forge/result.json", "."])
+    );
     assert!(session["prompt"].as_str().unwrap().contains("Private to the foreman."));
 
     let (status, run) = post_as(

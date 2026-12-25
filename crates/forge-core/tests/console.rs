@@ -327,11 +327,21 @@ async fn retired_repository_policy_cannot_be_saved() {
     let view = f.factory().await;
     let source = f.read("factory.yaml");
     let attempted = format!("{source}\nx-forge: {{repositoryPolicy: {{allow: ['github.com/acme/*']}}}}\n");
-    let (status, problem, _) = f.put(
-        "factory", &attempted, &[("if-match", view["factory"]["etag"].as_str().unwrap())],
-    ).await;
+    let (status, problem, _) = f
+        .put(
+            "factory",
+            &attempted,
+            &[("if-match", view["factory"]["etag"].as_str().unwrap())],
+        )
+        .await;
     assert_eq!(status, 422, "{problem}");
-    assert!(problem["diagnostics"].as_array().unwrap().iter().any(|d| d["pointer"] == "/x-forge"));
+    assert!(
+        problem["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["pointer"] == "/x-forge")
+    );
     assert_eq!(f.read("factory.yaml"), source);
 }
 

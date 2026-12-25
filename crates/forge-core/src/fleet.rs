@@ -122,7 +122,14 @@ pub fn secret_places(tree: &Tree) -> Vec<SecretPlace> {
     let factory = "factory.yaml";
     if let Some(f) = tree.factory_value() {
         list_at(&mut out, f, factory, "/secrets", "allowlist");
-        for base in [if f.get("workerDefaults").is_some() { "/workerDefaults" } else { "/agentDefaults" }, "/scorerDefaults"] {
+        for base in [
+            if f.get("workerDefaults").is_some() {
+                "/workerDefaults"
+            } else {
+                "/agentDefaults"
+            },
+            "/scorerDefaults",
+        ] {
             list_at(&mut out, f, factory, &format!("{base}/secrets"), "secrets");
             harness_at(&mut out, f, factory, &format!("{base}/harness"));
             mcp_at(&mut out, f, factory, &format!("{base}/mcpServers"));
@@ -728,7 +735,6 @@ pub fn sort(rows: &mut [Value]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
 
     #[test]
     fn sorting_puts_trouble_first() {

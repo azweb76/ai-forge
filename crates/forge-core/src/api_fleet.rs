@@ -722,8 +722,6 @@ pub async fn list_factory_secrets(state: Arc<AppState>, req: Request) -> Respons
     }))
 }
 
-/// The header or scheme a provider's sender signs with.
-
 /// The next time a five-field schedule fires after `now`, within a year.
 fn next_fire(s: &crate::cron::Schedule, now: i64) -> Option<i64> {
     let start = now / 60_000 + 1;
@@ -755,10 +753,15 @@ pub async fn get_factory_intake(state: Arc<AppState>, req: Request) -> Response 
             )
         })
         .collect();
-    let automations: Vec<_> = checked.tree.automations.iter().map(|a| {
-        let front = a.data.as_ref().map(|m| m.front.value.clone()).unwrap_or(Value::Null);
-        (a.id.clone(), a.file.clone(), a.etag.clone(), front)
-    }).collect();
+    let automations: Vec<_> = checked
+        .tree
+        .automations
+        .iter()
+        .map(|a| {
+            let front = a.data.as_ref().map(|m| m.front.value.clone()).unwrap_or(Value::Null);
+            (a.id.clone(), a.file.clone(), a.etag.clone(), front)
+        })
+        .collect();
     let every_next: BTreeMap<String, i64> = state
         .scheduler
         .lock()

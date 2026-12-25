@@ -173,7 +173,6 @@ struct Delivery {
     tracked: Option<String>,
 }
 
-
 /// Records a delivery and opens a run for each enabled automation whose filter matches.
 fn dispatch(tx: &rusqlite::Transaction, env: &runs::Env, d: &Delivery) -> Result<Value, EngineError> {
     let id = runs::new_id("dlv");

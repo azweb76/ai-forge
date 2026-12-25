@@ -30,7 +30,11 @@ pub fn model_hosts(executor: &str) -> Vec<String> {
 }
 
 pub(crate) fn worker_defaults_key(factory: &Value) -> &'static str {
-    if factory.get("workerDefaults").is_some() { "workerDefaults" } else { "agentDefaults" }
+    if factory.get("workerDefaults").is_some() {
+        "workerDefaults"
+    } else {
+        "agentDefaults"
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

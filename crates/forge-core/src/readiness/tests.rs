@@ -156,14 +156,7 @@ fn oversized_scopes_prioritize_startup_and_cannot_pass() {
 #[test]
 fn bounds_reference_evidence() {
     let lines = "[unresolved](missing.md)\n".repeat(MAX_REFERENCES_PER_FILE + 1);
-    let report = scan(
-        "codex",
-        "",
-        &[("AGENTS.md", Some(&lines))],
-        &snapshot(),
-        2_000,
-        true,
-    );
+    let report = scan("codex", "", &[("AGENTS.md", Some(&lines))], &snapshot(), 2_000, true);
     let references = get(&report, "local-references");
     assert_eq!(references.status, "fail");
     assert_eq!(references.evidence.len(), MAX_EVIDENCE + 1);
@@ -238,14 +231,7 @@ fn includes_only_effective_forge_skills_in_startup_budget() {
 #[test]
 fn file_size_alone_is_advisory() {
     let large = "a".repeat(33_000);
-    let report = scan(
-        "codex",
-        "",
-        &[("AGENTS.md", Some(&large))],
-        &snapshot(),
-        10_000,
-        true,
-    );
+    let report = scan("codex", "", &[("AGENTS.md", Some(&large))], &snapshot(), 10_000, true);
     assert_eq!(get(&report, "file-size").status, "advisory");
     assert!(
         report

@@ -114,7 +114,6 @@ impl Forge {
         (resp.status().as_u16(), v)
     }
 
-
     async fn sentry(&self, delivery: &str, payload: &Value, secret: &str) -> (u16, Value) {
         self.sentry_at("127.0.0.1:8740", delivery, payload, secret).await
     }
@@ -267,8 +266,6 @@ async fn the_same_delivery_twice_opens_one_run() {
     let d = f.deliveries().await;
     assert_eq!(d.len(), 2);
     assert_eq!(d.iter().filter(|r| r["duplicate"] == true).count(), 1);
-
-
 }
 
 #[tokio::test]
@@ -277,7 +274,6 @@ async fn a_wrong_secret_is_refused_and_writes_nothing() {
     let (status, out) = f.sentry("req-bad", &sentry_issue(), "not-the-secret").await;
     assert_eq!(status, 401, "{out:#}");
     assert!(f.runs().await.is_empty());
-
 }
 
 #[tokio::test]

@@ -83,8 +83,7 @@ fn setup(state: &AppState, factory: &str, snapshot: Snapshot, id: &RepoId, worke
     let tx = db.conn().transaction()?;
     let repositories = runs::repositories(&tx, &snapshot.factory, &required, &[target])
         .map_err(|d| EngineError::Unprocessable("Repository is unavailable in this factory.".into(), d))?;
-    let host =
-        hosts::find(&tx, &id.host)?.ok_or_else(|| EngineError::NotFound("Unknown code host".into()))?;
+    let host = hosts::find(&tx, &id.host)?.ok_or_else(|| EngineError::NotFound("Unknown code host".into()))?;
     if host.kind() != "github" {
         return Err(EngineError::Unprocessable(
             "Agent Readiness currently supports GitHub hosts.".into(),
@@ -137,7 +136,9 @@ fn launch_check(setup: &Setup, _scope: &Scope, _view: &View) -> Check {
         check.fix = "Scope this worker to a single checkout or verify multi-repository discovery separately.".into();
     } else {
         check.status = "unverified".into();
-        check.evidence.push("The executor starts in the workspace above the checkout.".into());
+        check
+            .evidence
+            .push("The executor starts in the workspace above the checkout.".into());
         check.fix = "Verify how this executor discovers instructions in the checkout.".into();
     }
     check

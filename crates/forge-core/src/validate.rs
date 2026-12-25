@@ -211,11 +211,16 @@ impl<'a> Ctx<'a> {
                     let path = format!("{pointer}/{}", escape_pointer(key));
                     match key.as_str() {
                         "x-forge" => unsupported.push((path, "Forge-specific extensions have been removed")),
-                        "hooks" if child.as_array().is_some_and(|hooks| !hooks.is_empty()) =>
-                            unsupported.push((path, "this runtime cannot enforce hook sources")),
-                        "extends" if pointer.is_empty() || pointer == "/blueprint" ||
-                            (pointer.starts_with("/blueprint/") && pointer.contains("/stages/")) =>
-                            unsupported.push((path, "this runtime cannot resolve imported factory components")),
+                        "hooks" if child.as_array().is_some_and(|hooks| !hooks.is_empty()) => {
+                            unsupported.push((path, "this runtime cannot enforce hook sources"))
+                        }
+                        "extends"
+                            if pointer.is_empty()
+                                || pointer == "/blueprint"
+                                || (pointer.starts_with("/blueprint/") && pointer.contains("/stages/")) =>
+                        {
+                            unsupported.push((path, "this runtime cannot resolve imported factory components"))
+                        }
                         _ => inspect(child, &path, unsupported),
                     }
                 }
@@ -228,16 +233,41 @@ impl<'a> Ctx<'a> {
 
         let tree = self.tree;
         let mut documents = vec![(FACTORY, self.f)];
-        documents.extend(tree.workers.iter().filter_map(|r| r.data.as_ref().map(|m| (r.file.as_str(), &m.front))));
-        documents.extend(tree.automations.iter().filter_map(|r| r.data.as_ref().map(|m| (r.file.as_str(), &m.front))));
-        documents.extend(tree.scorers.iter().filter_map(|r| r.data.as_ref().map(|m| (r.file.as_str(), &m.front))));
-        documents.extend(tree.runners.iter().filter_map(|r| r.data.as_ref().map(|doc| (r.file.as_str(), doc))));
-        documents.extend(tree.webhooks.iter().filter_map(|r| r.data.as_ref().map(|doc| (r.file.as_str(), doc))));
+        documents.extend(
+            tree.workers
+                .iter()
+                .filter_map(|r| r.data.as_ref().map(|m| (r.file.as_str(), &m.front))),
+        );
+        documents.extend(
+            tree.automations
+                .iter()
+                .filter_map(|r| r.data.as_ref().map(|m| (r.file.as_str(), &m.front))),
+        );
+        documents.extend(
+            tree.scorers
+                .iter()
+                .filter_map(|r| r.data.as_ref().map(|m| (r.file.as_str(), &m.front))),
+        );
+        documents.extend(
+            tree.runners
+                .iter()
+                .filter_map(|r| r.data.as_ref().map(|doc| (r.file.as_str(), doc))),
+        );
+        documents.extend(
+            tree.webhooks
+                .iter()
+                .filter_map(|r| r.data.as_ref().map(|doc| (r.file.as_str(), doc))),
+        );
         for suite in &tree.suites {
             if let Some(doc) = &suite.suite.data {
                 documents.push((suite.suite.file.as_str(), doc));
             }
-            documents.extend(suite.tasks.iter().filter_map(|task| task.data.as_ref().map(|doc| (task.file.as_str(), doc))));
+            documents.extend(
+                suite
+                    .tasks
+                    .iter()
+                    .filter_map(|task| task.data.as_ref().map(|doc| (task.file.as_str(), doc))),
+            );
         }
         for (file, doc) in documents {
             let mut unsupported = Vec::new();
@@ -247,7 +277,13 @@ impl<'a> Ctx<'a> {
             }
         }
         if tree.root.join("imports").is_dir() {
-            self.err("unsupported-factory-capability", "imports", None, "", "this runtime cannot resolve imported factory components");
+            self.err(
+                "unsupported-factory-capability",
+                "imports",
+                None,
+                "",
+                "this runtime cannot resolve imported factory components",
+            );
         }
     }
 
@@ -431,7 +467,11 @@ impl<'a> Ctx<'a> {
     fn workers(&mut self) {
         let t = self.tree;
         let f = self.f;
-        self.runner_ref(FACTORY, f, &format!("/{}/runner", crate::resolve::worker_defaults_key(&f.value)));
+        self.runner_ref(
+            FACTORY,
+            f,
+            &format!("/{}/runner", crate::resolve::worker_defaults_key(&f.value)),
+        );
         self.runner_ref(FACTORY, f, "/scorerDefaults/runner");
 
         if t.workers.is_empty() {
@@ -488,8 +528,14 @@ impl<'a> Ctx<'a> {
                 .is_err_and(|error| error.ends_with("has no model or harness to inherit"))
             {
                 self.err(
-                    "model-xor-harness", FACTORY, Some(f), &format!("/{defaults_key}"),
-                    format!("worker `{}` needs a model or harness in its definition or the factory defaults", worker.id),
+                    "model-xor-harness",
+                    FACTORY,
+                    Some(f),
+                    &format!("/{defaults_key}"),
+                    format!(
+                        "worker `{}` needs a model or harness in its definition or the factory defaults",
+                        worker.id
+                    ),
                 );
             }
         }
@@ -1326,11 +1372,18 @@ impl<'a> Ctx<'a> {
         self.mcp(FACTORY, f, "/mcpServers", false);
 
         // (file, document, pointers to secret-bearing places)
-        let mut places: Vec<(&str, &Document, &'static str)> =
-            vec![
-                (FACTORY, f, if f.value.get("workerDefaults").is_some() { "/workerDefaults" } else { "/agentDefaults" }),
-                (FACTORY, f, "/scorerDefaults"),
-            ];
+        let mut places: Vec<(&str, &Document, &'static str)> = vec![
+            (
+                FACTORY,
+                f,
+                if f.value.get("workerDefaults").is_some() {
+                    "/workerDefaults"
+                } else {
+                    "/agentDefaults"
+                },
+            ),
+            (FACTORY, f, "/scorerDefaults"),
+        ];
         for w in &t.workers {
             if let Some(m) = &w.data {
                 places.push((&w.file, &m.front, ""));

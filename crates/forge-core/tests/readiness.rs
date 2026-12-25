@@ -27,7 +27,7 @@ struct Hub {
 }
 
 struct Fixture {
-    dir: tempfile::TempDir,
+    _dir: tempfile::TempDir,
     state: Arc<server::AppState>,
     app: Router,
     hub: Arc<Mutex<Hub>>,
@@ -78,7 +78,12 @@ impl Fixture {
             .put_executor("default", &["codex".into(), "exec".into()], "test")
             .unwrap();
         let app = server::app(state.clone());
-        Self { dir, state, app, hub }
+        Self {
+            _dir: dir,
+            state,
+            app,
+            hub,
+        }
     }
 
     async fn check(&self, url: &str, expected: u16) -> Value {

@@ -528,7 +528,6 @@ async fn a_factory_scorer_cannot_take_the_judges_name() {
     );
 }
 
-
 #[tokio::test]
 async fn a_benchmark_pin_cannot_add_an_unlisted_checkout() {
     let f = Forge::with(|dir| {
@@ -538,8 +537,13 @@ async fn a_benchmark_pin_cannot_add_an_unlisted_checkout() {
             "github.com:acme/widgets@",
             "github.com:acme/unlisted@",
         );
-    }).await;
+    })
+    .await;
     let (status, problem) = f.start_raw("dry-run-flag", "sonnet").await;
     assert_eq!(status, 422, "{problem}");
-    assert!(problem.to_string().contains("acme/unlisted is not in factory.yaml repositories"));
+    assert!(
+        problem
+            .to_string()
+            .contains("acme/unlisted is not in factory.yaml repositories")
+    );
 }

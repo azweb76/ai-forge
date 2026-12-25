@@ -819,9 +819,12 @@ async fn create_run_refuses_what_it_cannot_run() {
     // Repositories have to be listed even when a request uses a full URL.
     let f = Forge::new().await;
     let (status, body) = post_as(
-        &f.app, TOKEN, "/factories/default/runs",
+        &f.app,
+        TOKEN,
+        "/factories/default/runs",
         json!({ "intent": "x", "repositories": [{ "url": "https://github.com/acme/unlisted" }] }),
-    ).await;
+    )
+    .await;
     assert_eq!(status, 422, "{body}");
     assert!(body.to_string().contains("not in factory.yaml repositories"));
     let f = Forge::new().await;

@@ -56,7 +56,6 @@ pub struct Plan {
     /// The correctness judge, resolved now: model, runner, its runner file, MCP servers, network
     /// policy, and the task's success criteria.
     pub judge: Value,
-
 }
 
 fn invalid(checked: &Checked) -> EngineError {
@@ -267,13 +266,7 @@ pub fn plan(checked: &Checked, suite: &str, req: &TrialRequest) -> R<Plan> {
 }
 
 /// Starts the trial against the factory's current checked definition.
-pub fn create(
-    tx: &Transaction,
-    env: &Env,
-    factory: &str,
-    checked: &Checked,
-    plan: &Plan,
-) -> R<Value> {
+pub fn create(tx: &Transaction, env: &Env, factory: &str, checked: &Checked, plan: &Plan) -> R<Value> {
     let executors = runs::load_executors(tx, factory)?;
     let Some(judge_argv) = executors.get(resolve::DEFAULT_EXECUTOR).cloned() else {
         let msg = format!(

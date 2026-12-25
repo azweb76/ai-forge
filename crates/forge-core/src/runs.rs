@@ -589,9 +589,7 @@ pub(crate) fn repositories(
                 "run-repository",
                 "factory.yaml",
                 "/repositories",
-                format!(
-                    "{what} {owner}/{name} is not in factory.yaml repositories"
-                ),
+                format!("{what} {owner}/{name} is not in factory.yaml repositories"),
             ))),
             _ => Err(Box::new(diagnostic(
                 "run-repository",
@@ -726,9 +724,10 @@ pub(crate) fn repositories(
 fn pin(repos: &mut [Value], refs: &[Value]) {
     for pin in refs {
         let host = hosts::host_for_forge(pin["codeForge"].as_str().unwrap_or("github"));
-        if let Some(repo) = repos.iter_mut().find(|repo| {
-            repo["host"] == host && repo["owner"] == pin["owner"] && repo["name"] == pin["name"]
-        }) {
+        if let Some(repo) = repos
+            .iter_mut()
+            .find(|repo| repo["host"] == host && repo["owner"] == pin["owner"] && repo["name"] == pin["name"])
+        {
             repo["revision"] = pin["ref"].clone();
         }
     }

@@ -319,21 +319,32 @@ pub fn host_for_forge(code_forge: &str) -> String {
 }
 
 pub fn default_code_forge(factory: &Value) -> &str {
-    factory["codeForges"].as_array().and_then(|hosts| hosts.first())
-        .and_then(Value::as_str).unwrap_or("github")
+    factory["codeForges"]
+        .as_array()
+        .and_then(|hosts| hosts.first())
+        .and_then(Value::as_str)
+        .unwrap_or("github")
 }
 
 /// The factory file is the source of repository access. The tuple holds code forge, owner,
 /// repository name, and whether checkout is deferred.
 pub fn listed_repositories(factory: &Value) -> Vec<(String, String, String, bool)> {
-    factory["repositories"].as_array().into_iter().flatten().filter_map(|repo| {
-        Some((
-            repo["codeForge"].as_str().unwrap_or_else(|| default_code_forge(factory)).into(),
-            repo["owner"].as_str()?.into(),
-            repo["name"].as_str()?.into(),
-            repo["deferred"].as_bool().unwrap_or(false),
-        ))
-    }).collect()
+    factory["repositories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|repo| {
+            Some((
+                repo["codeForge"]
+                    .as_str()
+                    .unwrap_or_else(|| default_code_forge(factory))
+                    .into(),
+                repo["owner"].as_str()?.into(),
+                repo["name"].as_str()?.into(),
+                repo["deferred"].as_bool().unwrap_or(false),
+            ))
+        })
+        .collect()
 }
 
 // ---- naming a repository ------------------------------------------------------------------
@@ -499,6 +510,5 @@ mod tests {
         assert!(check_spec("github.com", &spec)[0].contains("pullRequestUser"));
         assert!(!host_name_ok("Git.Example.com"));
         assert!(host_name_ok("git.example.com:8443"));
-
     }
 }

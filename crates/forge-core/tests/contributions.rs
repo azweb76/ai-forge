@@ -385,40 +385,6 @@ impl Forge {
         body["claimed"].as_bool().unwrap().then(|| body["session"].clone())
     }
 
-    async fn submit(&self, s: &Value, extra: Value) -> Value {
-        let mut b = json!({ "leaseId": s["leaseId"], "exitCode": 0 });
-        if let (Some(o), Some(e)) = (b.as_object_mut(), extra.as_object()) {
-            o.extend(e.clone());
-        }
-        let (st, v) = post(
-            &self.app,
-            RUNNER_TOKEN,
-            &format!("/sessions/{}/result", s["sessionId"].as_str().unwrap()),
-            b,
-        )
-        .await;
-        assert_eq!(st, 200, "{v:#}");
-        v
-    }
-
-    /// Claims sessions until one is a stage session on `stage`, routing the run along the way.
-    async fn until_stage(&self, stage: &str) -> Value {
-        for _ in 0..10 {
-            let s = self.claim().await.expect("a session is ready");
-            if s["kind"] == "stage" && s["stage"] == stage {
-                return s;
-            }
-            let next = s["packet"]["edges"][0]["stage"].as_str().unwrap_or("end").to_string();
-            let r = if s["kind"] == "routing" {
-                json!({ "next": next })
-            } else {
-                json!({ "outputs": "done", "next": next })
-            };
-            self.submit(&s, json!({ "result": r })).await;
-        }
-        panic!("no stage session on {stage}");
-    }
-
     async fn run(&self, id: &str) -> Value {
         let (st, v) = get(&self.app, &format!("/factories/default/runs/{id}")).await;
         assert_eq!(st, 200, "{v:#}");
@@ -515,16 +481,30 @@ async fn the_repository_picker_separates_the_saved_list_from_discovery() {
     assert_eq!(body["repositories"][0]["allowed"], true);
 
     let (status, body) = send_as(
-        &f.app, TOKEN, "PUT", "/code-hosts/github.com",
+        &f.app,
+        TOKEN,
+        "PUT",
+        "/code-hosts/github.com",
         json!({"kind": "github", "apiUrl": f.api, "auth": {"token": {"secretName": "BOT_TOKEN"}}}),
-    ).await;
+    )
+    .await;
     assert_eq!(status, 201, "{body}");
     let (status, body) = get(&f.app, "/factories/default/repository-search?discover=true&q=tool").await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["credential"], "token");
-    let tools = body["repositories"].as_array().unwrap().iter().find(|r| r["name"] == "tools").unwrap();
+    let tools = body["repositories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "tools")
+        .unwrap();
     assert_eq!(tools["allowed"], false);
-    assert!(tools["reason"].as_str().unwrap().contains("not in factory.yaml repositories"));
+    assert!(
+        tools["reason"]
+            .as_str()
+            .unwrap()
+            .contains("not in factory.yaml repositories")
+    );
     let (_, body) = get(&f.app, "/factories/default/repository-search?q=tool").await;
     assert_eq!(body["repositories"], json!([]));
 }

@@ -700,7 +700,9 @@ pub type Handler = fn(Arc<AppState>, Request) -> HandlerFuture;
 /// Handlers by `operationId`. An operation in the document without an entry here returns 501.
 pub fn handlers() -> BTreeMap<&'static str, Handler> {
     let mut m: BTreeMap<&'static str, Handler> = BTreeMap::new();
-    m.insert("generateFactoryDraft", |s, r| Box::pin(crate::api_authoring::generate(s, r)));
+    m.insert("generateFactoryDraft", |s, r| {
+        Box::pin(crate::api_authoring::generate(s, r))
+    });
     m.insert("applyFactoryDraft", |s, r| Box::pin(crate::api_authoring::apply(s, r)));
     m.insert("validateFactory", |s, r| Box::pin(validate_factory(s, r)));
     m.insert("getFactory", |s, r| Box::pin(get_factory(s, r)));
@@ -1631,9 +1633,9 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
     let mut config = config;
     if config.factory.is_none()
         && db.factories()?.is_empty()
-        && !db
+        && db
             .factory(crate::db::DEFAULT_FACTORY)?
-            .is_some_and(|f| f.removed_at.is_some())
+            .is_none_or(|f| f.removed_at.is_none())
     {
         if Path::new("factory.yaml").is_file() {
             eprintln!("forge serve: no FORGE_FACTORY; serving the factory in this directory as `default`");

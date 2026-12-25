@@ -219,7 +219,8 @@ pub async fn search_repositories(state: Arc<AppState>, req: Request) -> Response
     if query(&req, "discover").as_deref() != Some("true") {
         let exact = hosts::parse_url(&q).ok();
         let query = q.to_ascii_lowercase();
-        let repositories: Vec<_> = listed.iter()
+        let repositories: Vec<_> = listed
+            .iter()
             .filter(|(forge, _, _, _)| hosts::host_for_forge(forge) == host.host)
             .filter(|(_, owner, name, _)| {
                 exact.as_ref().map_or_else(
@@ -228,10 +229,12 @@ pub async fn search_repositories(state: Arc<AppState>, req: Request) -> Response
                 )
             })
             .take(limit)
-            .map(|(_, owner, name, _)| json!({
-                "host": host.host, "owner": owner, "name": name, "allowed": true,
-                "reason": "listed in factory.yaml repositories",
-            }))
+            .map(|(_, owner, name, _)| {
+                json!({
+                    "host": host.host, "owner": owner, "name": name, "allowed": true,
+                    "reason": "listed in factory.yaml repositories",
+                })
+            })
             .collect();
         return json_ok(json!({
             "host": host.host, "kind": host.kind(), "query": q, "credential": "none",
@@ -262,9 +265,9 @@ pub async fn search_repositories(state: Arc<AppState>, req: Request) -> Response
                 owner: r["owner"].as_str().unwrap_or("").to_string(),
                 name: r["name"].as_str().unwrap_or("").to_string(),
             };
-            let allowed = listed.iter().any(|(f, o, n, _)| {
-                hosts::host_for_forge(f) == id.host && *o == id.owner && *n == id.name
-            });
+            let allowed = listed
+                .iter()
+                .any(|(f, o, n, _)| hosts::host_for_forge(f) == id.host && *o == id.owner && *n == id.name);
             let reason = if allowed {
                 "listed in factory.yaml repositories".to_string()
             } else {
