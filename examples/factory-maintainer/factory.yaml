@@ -1,0 +1,47 @@
+schemaVersion: "0.2.0"
+name: Factory Maintainer
+description: Plans, prepares, and reviews changes to Forge factory definitions.
+codeForges: [github]
+repositories:
+  - owner: azweb76
+    name: ai-forge
+workerDefaults:
+  harness:
+    type: claude-code
+    model: sonnet
+blueprint:
+  worker: foreman
+  start:
+    to: plan
+  stages:
+    plan:
+      worker: foreman
+      description: Identify the factory, intended behavior, and verification.
+      outputs: The target factory directory, proposed file changes, and checks.
+      prompt:
+        file: stages/plan.md
+      gates:
+        approve-plan:
+          prompt: Review the target, changes, and checks. Approve the plan to prepare a patch.
+          outputs: approved or stop
+      to:
+        - stage: change
+          when: The approve-plan answer is approved.
+        - stage: end
+          when: The approve-plan answer is stop.
+    change:
+      worker: maintainer
+      description: Prepare the approved changes in the run checkout.
+      inputs: The approved factory change plan.
+      outputs: A patch, changed paths, and validation results.
+      prompt:
+        file: stages/change.md
+      to: review
+    review:
+      worker: reviewer
+      description: Review the patch and its effect on future runs.
+      inputs: The approved plan, patch, and supporting validation results.
+      outputs: A verdict, lifecycle and skill-scope changes, and findings to address.
+      prompt:
+        file: stages/review.md
+      to: end

@@ -1,0 +1,1 @@
+Follow the approved plan in the repository checkout. Create or edit the related YAML and Markdown files together. Validate the complete factory from its root and record the result. Return a unified patch with the changed files and validation evidence.

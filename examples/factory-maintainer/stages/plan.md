@@ -1,0 +1,1 @@
+Locate the target factory in the checkout or inspect it using an operator-authorized Forge MCP connection. Trace the affected blueprint edges, worker prompts, shared skills, and worker overrides. List each resource to create or edit and what would count as a successful check. Flag changes to human gates or runtime access so the operator can review them.

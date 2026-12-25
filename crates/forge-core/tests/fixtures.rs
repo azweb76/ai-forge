@@ -120,3 +120,34 @@ async fn every_case_reports_what_it_expects() {
     );
     eprintln!("{} cases, {} rules covered", names.len(), covered.len());
 }
+
+#[test]
+fn factory_maintainer_example_validates_and_scopes_its_skills() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/factory-maintainer");
+    let checked = forge_core::validate::check(&root);
+    assert!(checked.report.valid, "{:#?}", checked.report.diagnostics);
+    let snapshot = forge_core::snapshot::Snapshot::take(&checked).unwrap();
+    assert_eq!(
+        snapshot
+            .skills_for("maintainer")
+            .iter()
+            .map(|skill| skill.name.as_str())
+            .collect::<Vec<_>>(),
+        ["inspect-forge", "edit-factory"]
+    );
+    assert_eq!(
+        snapshot
+            .skills_for("reviewer")
+            .iter()
+            .map(|skill| skill.name.as_str())
+            .collect::<Vec<_>>(),
+        ["inspect-forge", "review-factory"]
+    );
+    let gate = checked
+        .tree
+        .factory_value()
+        .unwrap()
+        .pointer("/blueprint/stages/plan/gates/approve-plan")
+        .unwrap();
+    assert!(gate.get("when").is_none());
+}

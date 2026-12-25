@@ -1,0 +1,1 @@
+Review the proposed patch against the approved plan. If the patch can be applied to your disposable checkout, validate the resulting factory tree there. Report what changes for a future run and identify any missing evidence. Give a clear verdict for the operator.

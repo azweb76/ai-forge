@@ -25,6 +25,7 @@ These guides are also served by the console's **Docs** page, where the diagrams 
 
 - [Install and run a forge](install-and-run.md)
 - [Watch and run the fleet](operate-the-fleet.md)
+- [Forge MCP](forge-mcp.md)
 - [Security model](security.md)
 
 ## Reference

@@ -22,6 +22,8 @@ This repository holds the design, split by phase. The shared decisions are in [d
 
 The schemas follow Open Factory Spec v0.2.0 at commit `131a6e0` of `warpdotdev/open-factory-spec`. Where that spec is silent or ambiguous, [design/spec-gaps.md](design/spec-gaps.md) records Forge's interpretation. The HTTP contract is OpenAPI 3.2.1.
 
+Forge exposes an MCP endpoint for its operator and admin operations. The Factory Maintainer example plans, edits, and reviews changes to factory definitions. See [Forge MCP](docs/guides/forge-mcp.md) and [the example](examples/factory-maintainer/README.md).
+
 ## Layout
 
 ```text
