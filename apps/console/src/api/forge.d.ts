@@ -1086,7 +1086,7 @@ export interface paths {
         };
         /**
          * Writes made through the API.
-         * @description Newest first, paged: who (the token id, or `service` for the scheduler), which operation,
+         * @description Newest first, paged: who (a token id, `local-admin`, or `service`), which operation,
          *     which factory and resource, the status code, and when. Bodies are never stored. The admin
          *     token sees every row; an operator token sees the rows of its factories. Runner calls and
          *     the scorer client's `scoreRun` are not recorded. Phase 11.
@@ -1941,7 +1941,7 @@ export interface components {
             /** Format: date-time */
             openedAt: string;
             answer?: string;
-            /** @description `operator:` and the answering token's id, as listOperatorTokens shows it. */
+            /** @description `operator:` followed by the answering token's id, or `local-admin`. */
             answeredBy?: string;
             /** Format: date-time */
             answeredAt?: string;
@@ -3156,7 +3156,7 @@ export interface components {
         };
         AuditEvent: {
             id: number;
-            /** @description The first 12 hex digits of the token's hash, or `service`. */
+            /** @description The first 12 hex digits of the token's hash, `local-admin`, or `service`. */
             tokenId: string;
             operationId: string;
             method: string;

@@ -45,15 +45,15 @@ export function forgeById(forges: Forge[], id: string | null): Forge | undefined
   return forges.find((f) => f.id === id);
 }
 
-/** The forges that answer with a token: the ones whose pages can load. */
+/** The forges whose pages can load. */
 export function signedIn(forges: Forge[]): (Forge & { api: Client })[] {
   return forges.filter((f): f is Forge & { api: Client } => f.state === "ok" && f.api !== null);
 }
 
-/** `listFactories` with a token, on the forge at `url`. Resolves to the forge's new state. */
+/** Checks access to the forge at `url` through `listFactories`. */
 export async function connect(
   base: Pick<Forge, "id" | "label" | "url">,
-  token: string,
+  token: string | null,
 ): Promise<Forge> {
   const api = client(token, base.url);
   const empty = { ...base, api: null, token: null, admin: false, factories: [], phases: [] };

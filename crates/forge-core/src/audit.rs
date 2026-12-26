@@ -35,7 +35,8 @@ impl Pending {
             return None;
         }
         let token = match req.extensions().get::<Caller>()? {
-            Caller::Operator { hash, .. } => hash[..hash.len().min(12)].to_string(),
+            Caller::Operator { hash: Some(hash), .. } => hash[..hash.len().min(12)].to_string(),
+            Caller::Operator { hash: None, .. } => "local-admin".to_string(),
             Caller::Service if op.id == "scoreRun" => return None,
             Caller::Service => "service".to_string(),
             Caller::Runner { .. } => return None,

@@ -321,7 +321,7 @@ pub async fn answer_gate(state: Arc<AppState>, req: Request) -> Response {
     let gate = segment(&req, 6);
     let factory = factory_ctx(&req).id;
     let who = match caller(&req) {
-        Caller::Operator { hash, .. } => operator_label(&hash),
+        Caller::Operator { hash, .. } => operator_label(hash.as_deref()),
         Caller::Runner { .. } | Caller::Service => return forbidden("only an operator answers gates"),
     };
     let Answer { answer } = match body(req).await {
@@ -372,7 +372,7 @@ async fn score(state: Arc<AppState>, req: Request, again: bool) -> Response {
     let ctx = factory_ctx(&req);
     let id = segment(&req, 4);
     let by = match caller(&req) {
-        Caller::Operator { hash, .. } => operator_label(&hash),
+        Caller::Operator { hash, .. } => operator_label(hash.as_deref()),
         Caller::Service if !again => "service".to_string(),
         Caller::Service => return forbidden("rescoreRun takes an operator token"),
         Caller::Runner { .. } => return forbidden("a runner does not score runs"),
@@ -1311,6 +1311,9 @@ pub async fn put_runner_endpoint(state: Arc<AppState>, req: Request) -> Response
 
 /// Who an operator token is in `answeredBy` and `requestedBy`: `operator:` and the token's id, the
 /// first 12 hex digits of its hash, as `listOperatorTokens` and the audit log show it.
-fn operator_label(hash: &str) -> String {
-    format!("operator:{}", &hash[..hash.len().min(12)])
+fn operator_label(hash: Option<&str>) -> String {
+    match hash {
+        Some(hash) => format!("operator:{}", &hash[..hash.len().min(12)]),
+        None => "local-admin".to_string(),
+    }
 }

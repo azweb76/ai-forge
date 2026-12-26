@@ -60,6 +60,9 @@ enum Command {
     /// runner for every Linux runner file. They may start the programs in
     /// FORGE_RUNNER_ALLOWED_EXECUTABLES, or else the program of each executor.
     Serve {
+        /// Allow tokenless local admin access on a loopback listener.
+        #[arg(long)]
+        no_auth: bool,
         /// Run the runners in this process: `auto` (on a loopback address), `on`, or `off`.
         #[arg(long, env = "FORGE_LOCAL_RUNNERS", value_parser = ["auto", "on", "off"], default_value = "auto")]
         local_runners: String,
@@ -396,6 +399,7 @@ fn main() -> ExitCode {
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
         Command::Serve {
+            no_auth,
             local_runners,
             rotate_admin_token,
             rotate_host_runner_token,
@@ -409,6 +413,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             forge_core::server::serve(
                 config,
                 forge_core::server::ServeOptions {
+                    no_auth,
                     rotate_admin_token,
                     rotate_host_runner_token,
                     local_runners: local.then(|| {

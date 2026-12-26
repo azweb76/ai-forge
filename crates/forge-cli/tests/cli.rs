@@ -31,6 +31,10 @@ fn serve(factory: &Path, db: &Path) -> Server {
 }
 
 fn serve_with(factory: &Path, db: &Path, env: &[(&str, &str)]) -> Server {
+    serve_with_args(factory, db, env, &[])
+}
+
+fn serve_with_args(factory: &Path, db: &Path, env: &[(&str, &str)], args: &[&str]) -> Server {
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -38,6 +42,7 @@ fn serve_with(factory: &Path, db: &Path, env: &[(&str, &str)]) -> Server {
         .port();
     let mut child = Command::new(FORGE)
         .arg("serve")
+        .args(args)
         .env("FORGE_LOCAL_RUNNERS", "off")
         .env("FORGE_LISTEN", format!("127.0.0.1:{port}"))
         .env("FORGE_FACTORY", factory)
@@ -69,7 +74,12 @@ fn serve_with(factory: &Path, db: &Path, env: &[(&str, &str)]) -> Server {
     Server {
         child,
         api,
-        token: token.expect("first start prints an operator token"),
+        token: if args.contains(&"--no-auth") {
+            assert!(token.is_none(), "--no-auth minted a token on startup");
+            String::new()
+        } else {
+            token.expect("first start prints an operator token")
+        },
     }
 }
 
@@ -78,18 +88,33 @@ fn forge(server: &Server, args: &[&str]) -> (i32, String, String) {
 }
 
 fn forge_as(server: &Server, token: &str, args: &[&str]) -> (i32, String, String) {
-    let out = Command::new(FORGE)
+    let mut command = Command::new(FORGE);
+    command
         .args(args)
         .env("FORGE_API", &server.api)
-        .env("FORGE_TOKEN", token)
-        .env_remove("FORGE_FACTORY_ID")
-        .output()
-        .unwrap();
+        .env_remove("FORGE_FACTORY_ID");
+    if token.is_empty() {
+        command.env_remove("FORGE_TOKEN");
+    } else {
+        command.env("FORGE_TOKEN", token);
+    }
+    let out = command.output().unwrap();
     (
         out.status.code().unwrap(),
         String::from_utf8(out.stdout).unwrap(),
         String::from_utf8(out.stderr).unwrap(),
     )
+}
+
+#[test]
+fn no_auth_works_with_the_cli_without_a_token() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = serve_with_args(&fixture("full"), &tmp.path().join("forge.sqlite"), &[], &["--no-auth"]);
+    let (code, out, err) = forge(&server, &["factory", "list"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("default"), "{out}");
+    let (code, _, err) = forge(&server, &["token", "list"]);
+    assert_eq!(code, 0, "{err}");
 }
 
 #[test]

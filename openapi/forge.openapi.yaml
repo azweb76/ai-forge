@@ -19,7 +19,7 @@ info:
     returns 501 with `application/problem+json` that echoes its `operationId`. The phase is in
     each operation's `x-forge-phase`.
 
-    Every route requires a bearer credential except `GET /openapi.json`, `GET /docs`,
+    By default, API operations require a bearer credential except `GET /openapi.json`, `GET /docs`,
     `ingestWebhook`, and `ingestProviderEvent`, which check the sender's own secret instead. Requests whose `Host` is not the configured host get 421. State-changing
     requests that carry an `Origin` header must come from the configured origin, and those a
     browser marks `Sec-Fetch-Site: cross-site` or `same-site` get 403. A console served by
@@ -28,6 +28,10 @@ info:
     credentials) and pass the `Origin` check. A request body must be
     sent as `application/json`; any other `Content-Type` gets 415, so a plain HTML form on another
     site cannot reach an operation.
+
+    With `forge serve --no-auth` on a loopback listener, local requests that omit Authorization
+    can use operator and admin operations. Browser requests must come from this origin.
+    Runner operations still require runner credentials.
 
     The console is served from this origin at `/console/`; `/` redirects there.
   license:
@@ -1894,7 +1898,7 @@ paths:
       tags: [fleet]
       summary: Writes made through the API.
       description: |
-        Newest first, paged: who (the token id, or `service` for the scheduler), which operation,
+        Newest first, paged: who (a token id, `local-admin`, or `service`), which operation,
         which factory and resource, the status code, and when. Bodies are never stored. The admin
         token sees every row; an operator token sees the rows of its factories. Runner calls and
         the scorer client's `scoreRun` are not recorded. Phase 11.
@@ -3582,7 +3586,7 @@ components:
           type: string
         answeredBy:
           type: string
-          description: "`operator:` and the answering token's id, as listOperatorTokens shows it."
+          description: "`operator:` followed by the answering token's id, or `local-admin`."
         answeredAt:
           type: string
           format: date-time
@@ -5760,7 +5764,7 @@ components:
           type: integer
         tokenId:
           type: string
-          description: The first 12 hex digits of the token's hash, or `service`.
+          description: The first 12 hex digits of the token's hash, `local-admin`, or `service`.
         operationId:
           type: string
         method:

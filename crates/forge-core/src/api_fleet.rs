@@ -692,7 +692,7 @@ pub async fn put_default_executor(state: Arc<AppState>, req: Request) -> Respons
             json!({}),
         );
     }
-    let by = crate::api_factory::operator_label(&hash);
+    let by = crate::api_factory::operator_label(hash.as_deref());
     let st = state.clone();
     let res = tokio::task::spawn_blocking(move || {
         let now = st.now();

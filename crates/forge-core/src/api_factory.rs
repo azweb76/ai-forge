@@ -130,8 +130,11 @@ pub fn harness_name_ok(n: &str) -> bool {
 }
 
 /// Who changed an executor: the operator token's fingerprint, never the token.
-pub fn operator_label(hash: &str) -> String {
-    format!("operator token {}", &hash[..hash.len().min(12)])
+pub fn operator_label(hash: Option<&str>) -> String {
+    match hash {
+        Some(hash) => format!("operator token {}", &hash[..hash.len().min(12)]),
+        None => "local admin".to_string(),
+    }
 }
 
 /// `putExecutor`: replaces the agent argv for one harness type, recording who changed it.
@@ -162,7 +165,7 @@ pub async fn put_executor(state: Arc<AppState>, req: Request) -> Response {
     if b.argv.iter().any(|a| a.len() > 4096 || a.contains('\0')) {
         return bad("each argv element is at most 4096 characters and has no NUL");
     }
-    let by = operator_label(&hash);
+    let by = operator_label(hash.as_deref());
     let st = state.clone();
     let res = tokio::task::spawn_blocking(move || {
         let now = st.now();

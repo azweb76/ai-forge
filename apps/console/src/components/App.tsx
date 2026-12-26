@@ -76,14 +76,13 @@ import RocketLaunchOutlined from "@mui/icons-material/RocketLaunchOutlined";
 import Logout from "@mui/icons-material/Logout";
 import Login from "@mui/icons-material/Login";
 
-/** A signed-in token on one forge, with the factory a page works on. */
+/** Access to the forge and factory a page works on. */
 export type Session = {
   api: Client;
-  token: string;
   /** The factory in the address. */
   factory: string;
   factories: Schemas["FactoryRecord"][];
-  /** Whether the token is an admin token. */
+  /** Whether the session has admin access. */
   admin: boolean;
   /** `null` for the home forge, else the link id. */
   forge: string | null;
@@ -188,11 +187,12 @@ export function redirectOld(hash: string): string | null {
   return `#/factories/${m[1]}/${section}${m[3]}`;
 }
 
-/** Signs in to the home forge, then shows the page the hash names. Deep links
+/** Connects to the home forge, then shows the page the hash names. Deep links
  * `/console/f/{factory}/...` and `#/f/{factory}/...` move to `#/factories/{factory}/...`. Every
- * token is kept in memory only: reloading the page signs out of every forge. */
+ * token is kept in memory only and cleared on reload. */
 export default function App() {
   const [forges, setForges] = useState<Forge[]>([]);
+  const [checkingHome, setCheckingHome] = useState(true);
   const hash = useHash();
   useEffect(() => {
     // `/console/f/payments/runs` opens `#/factories/payments/runs`.
@@ -217,6 +217,19 @@ export default function App() {
     });
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    void connect({ id: null, label: "This forge", url: window.location.origin }, null).then((next) => {
+      if (!active) return;
+      if (next.state === "ok" && next.api) {
+        setForges([next]);
+        void loadLinks(next.api);
+      }
+      setCheckingHome(false);
+    });
+    return () => { active = false; };
+  }, [loadLinks]);
+
   const value: Forges = useMemo(
     () => ({
       forges,
@@ -235,7 +248,7 @@ export default function App() {
       },
       async refresh(id) {
         const f = forgeById(forges, id);
-        if (!f?.api || !f.token) return;
+        if (!f?.api) return;
         const next = await connect(f, f.token);
         setForges((prev) => prev.map((p) => (p.id === id ? { ...next, label: p.label } : p)));
         if (id === null && next.api) await loadLinks(next.api);
@@ -252,6 +265,9 @@ export default function App() {
           <Docs factory={null} slug={slug} section={section} />
         </Container>
       );
+    }
+    if (checkingHome) {
+      return <Container component="main" sx={{ py: 3 }}><Typography role="status">Connecting to Forge…</Typography></Container>;
     }
     return (
       <ForgesContext.Provider value={value}>
@@ -337,9 +353,11 @@ function Shell({ route }: { route: Route }) {
               API docs
             </Button>
             <ColorSchemeToggle onBar />
-            <Button startIcon={<Logout />} variant="outlined" color="inherit" size="medium" onClick={() => signOut(null)} sx={{ borderColor: "rgba(255,255,255,0.5)" }}>
-              Sign out
-            </Button>
+            {forgeById(forges, null)?.token && (
+              <Button startIcon={<Logout />} variant="outlined" color="inherit" size="medium" onClick={() => signOut(null)} sx={{ borderColor: "rgba(255,255,255,0.5)" }}>
+                Sign out
+              </Button>
+            )}
           </Stack>
         </Toolbar>
       </AppBar>
@@ -437,7 +455,6 @@ function FactoryPage({ route, factory, rest }: { route: Route; factory: string; 
   }
   const session: Session = {
     api: forge.api!,
-    token: forge.token!,
     factory,
     factories: forge.factories,
     admin: forge.admin,

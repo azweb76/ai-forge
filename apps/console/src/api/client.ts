@@ -9,8 +9,9 @@ export type Problem = Schemas["Problem"];
 
 /** A client that sends `token` as the bearer credential to `baseUrl`, this page's own forge by
  * default or a linked forge. The token lives only in memory and goes only to that forge. */
-export function client(token: string, baseUrl?: string): Client {
+export function client(token: string | null, baseUrl?: string): Client {
   const c = createClient<paths>({ baseUrl: baseUrl ?? window.location.origin });
+  if (token === null) return c;
   const auth: Middleware = {
     onRequest({ request }) {
       request.headers.set("Authorization", `Bearer ${token}`);

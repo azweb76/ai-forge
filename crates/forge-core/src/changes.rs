@@ -400,8 +400,12 @@ struct PublishReq {
 pub async fn publish_factory_changes(state: Arc<AppState>, req: Request) -> Response {
     let f = factory_ctx(&req).id;
     let who = match caller(&req) {
-        Caller::Operator { hash, factories: None } => format!("admin token {}", &hash[..hash.len().min(12)]),
-        Caller::Operator { hash, .. } => format!("operator token {}", &hash[..hash.len().min(12)]),
+        Caller::Operator {
+            hash: Some(hash),
+            factories: None,
+        } => format!("admin token {}", &hash[..hash.len().min(12)]),
+        Caller::Operator { hash: Some(hash), .. } => format!("operator token {}", &hash[..hash.len().min(12)]),
+        Caller::Operator { hash: None, .. } => "local admin".to_string(),
         _ => "Forge".into(),
     };
     let b: PublishReq = match body(req).await {

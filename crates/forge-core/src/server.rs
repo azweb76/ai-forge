@@ -290,6 +290,8 @@ impl Config {
 pub type SecretSource = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 pub struct Options {
+    /// Allow tokenless local admin access on a loopback listener.
+    pub no_auth: bool,
     /// How long a lease lasts without a heartbeat (`FORGE_LEASE_SECONDS`).
     pub lease_seconds: i64,
     pub secrets: SecretSource,
@@ -311,6 +313,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Options {
         Options {
+            no_auth: false,
             lease_seconds: 60,
             secrets: Arc::new(|name: &str| std::env::var(name).ok().filter(|v| !v.is_empty())),
             console: Console::embedded(),
@@ -367,9 +370,10 @@ fn gh_auth_token() -> Option<String> {
 /// Who called. `dispatch` puts it in the request's extensions.
 #[derive(Debug, Clone)]
 pub enum Caller {
-    /// An admin token (`factories` is `None`) or an operator token bound to `factories`.
+    /// An admin (`factories` is `None`) or an operator bound to `factories`.
     Operator {
-        hash: String,
+        /// The bearer token's hash, or `None` for a tokenless local admin.
+        hash: Option<String>,
         factories: Option<Vec<String>>,
     },
     /// A runner token, with the endpoints it is bound to as `(factory, name, provider)`.
@@ -414,6 +418,7 @@ type CachedStatus = (i64, Value, Vec<Value>);
 
 pub struct AppState {
     pub config: Config,
+    no_auth: bool,
     /// Active admin and operator tokens. `forge serve` is the only writer of the token table,
     /// and every change reloads this copy.
     operator_tokens: RwLock<Vec<OperatorToken>>,
@@ -462,6 +467,7 @@ impl AppState {
             hosts: config.allowed_hosts(),
             origins: config.allowed_origins(),
             config,
+            no_auth: opts.no_auth,
             operator_tokens: RwLock::new(operator_tokens),
             openapi_json: serde_json::to_string(&doc).unwrap(),
             db: Mutex::new(db),
@@ -493,7 +499,7 @@ impl AppState {
             }
         }
         found.map(|t| Caller::Operator {
-            hash: h,
+            hash: Some(h),
             factories: t.factories.clone(),
         })
     }
@@ -946,37 +952,20 @@ async fn get_factory(_state: Arc<AppState>, req: Request) -> Response {
 pub(crate) async fn dispatch(state: Arc<AppState>, op: &'static Operation, mut req: Request) -> Response {
     let handler = handlers().get(op.id.as_str()).copied();
     if op.needs_credential() {
-        let Some(token) = bearer(req.headers()).map(str::to_string) else {
-            return unauthorized(op, "this operation requires a bearer token");
-        };
         // An operation that has not landed answers 501 to an operator, whatever credential it
         // will take when it lands.
-        let operator_route = op.accepts("operatorToken") || op.accepts("adminToken") || handler.is_none();
-        let caller = if let Some(c) = operator_route.then(|| state.operator_token_ok(&token)).flatten() {
-            Some(c)
-        } else if op.accepts("serviceCredential") && handler.is_some() && state.service_token_ok(&token) {
-            Some(Caller::Service)
-        } else if op.accepts("runnerToken") && handler.is_some() {
-            let hash = tokens::hash(&token);
-            if state.is_local_runner(&hash) {
-                // A factory or runner file added since the last registration gets its endpoint.
-                if op.id == "registerRunner"
-                    && let Err(e) = state.ensure_local_endpoints()
-                {
-                    tracing::error!("local runner endpoints: {e:#}");
-                }
-                Some(Caller::Runner {
-                    hash,
-                    endpoints: state.local_endpoints(),
-                })
-            } else if !state.predefined_factory_defaults {
-                let endpoints = state.db().runner_endpoints_for(&hash).unwrap_or_default();
-                (!endpoints.is_empty()).then_some(Caller::Runner { hash, endpoints })
-            } else {
-                None
-            }
+        let accepts_operator = op.accepts("operatorToken") || op.accepts("adminToken");
+        let operator_route = accepts_operator || handler.is_none();
+        let caller = if accepts_operator && req.extensions().get::<LocalAdmin>().is_some() {
+            Some(Caller::Operator {
+                hash: None,
+                factories: None,
+            })
         } else {
-            None
+            let Some(token) = bearer(req.headers()) else {
+                return unauthorized(op, "this operation requires a bearer token");
+            };
+            authenticate_bearer(&state, op, token, operator_route, handler.is_some())
         };
         let caller = match caller {
             Some(c) => c,
@@ -1083,6 +1072,42 @@ pub(crate) fn retired_factory_operation(operation: &str) -> bool {
     )
 }
 
+fn authenticate_bearer(
+    state: &AppState,
+    op: &Operation,
+    token: &str,
+    operator_route: bool,
+    implemented: bool,
+) -> Option<Caller> {
+    if let Some(caller) = operator_route.then(|| state.operator_token_ok(token)).flatten() {
+        return Some(caller);
+    }
+    if implemented && op.accepts("serviceCredential") && state.service_token_ok(token) {
+        return Some(Caller::Service);
+    }
+    if !implemented || !op.accepts("runnerToken") {
+        return None;
+    }
+    let hash = tokens::hash(token);
+    if state.is_local_runner(&hash) {
+        // A factory or runner file added since the last registration gets its endpoint.
+        if op.id == "registerRunner"
+            && let Err(e) = state.ensure_local_endpoints()
+        {
+            tracing::error!("local runner endpoints: {e:#}");
+        }
+        Some(Caller::Runner {
+            hash,
+            endpoints: state.local_endpoints(),
+        })
+    } else if !state.predefined_factory_defaults {
+        let endpoints = state.db().runner_endpoints_for(&hash).unwrap_or_default();
+        (!endpoints.is_empty()).then_some(Caller::Runner { hash, endpoints })
+    } else {
+        None
+    }
+}
+
 pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     let v = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     let (scheme, token) = v.split_once(' ')?;
@@ -1111,22 +1136,21 @@ fn is_intake_route(method: &Method, path: &str) -> bool {
 /// Refuses a foreign `Host` (421) on every route, which blocks DNS rebinding against a loopback
 /// bind, and a foreign `Origin` (403) on state-changing requests. A `FORGE_INGRESS_HOSTS` name is
 /// answered on the intake routes and refused everywhere else.
-async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
+async fn guard(State(state): State<Arc<AppState>>, mut req: Request, next: Next) -> Response {
     let host = req
         .headers()
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .map(str::to_string)
         .or_else(|| req.uri().authority().map(|a| a.to_string()));
-    let default_port = state.config.origin().default_port();
-    let host_ok = host
+    let origin = state.config.origin();
+    let host = host
         .as_deref()
-        .and_then(|h| split_host_port(h, default_port).ok())
-        .is_some_and(|hp| {
-            state.hosts.contains(&hp)
-                || (state.config.ingress_hosts.contains(&hp) && is_intake_route(req.method(), req.uri().path()))
-        });
-    if !host_ok {
+        .and_then(|h| split_host_port(h, origin.default_port()).ok());
+    let api_host = host.as_ref().is_some_and(|hp| state.hosts.contains(hp));
+    let intake_host = host.as_ref().is_some_and(|hp| state.config.ingress_hosts.contains(hp))
+        && is_intake_route(req.method(), req.uri().path());
+    if !api_host && !intake_host {
         return problem(
             StatusCode::MISDIRECTED_REQUEST,
             "the Host header does not name this server",
@@ -1177,6 +1201,21 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
             );
         }
     }
+    if state.no_auth
+        && state.config.listen.ip().is_loopback()
+        && api_host
+        && let Some((host, port)) = host
+        && local_admin_request(
+            req.headers(),
+            Origin {
+                scheme: origin.scheme,
+                host,
+                port,
+            },
+        )
+    {
+        req.extensions_mut().insert(LocalAdmin);
+    }
     let mut resp = next.run(req).await;
     let h = resp.headers_mut();
     if let Some(o) = console_origin.as_deref().and_then(|o| HeaderValue::from_str(o).ok()) {
@@ -1190,6 +1229,26 @@ async fn guard(State(state): State<Arc<AppState>>, req: Request, next: Next) -> 
     h.entry(header::CACHE_CONTROL)
         .or_insert(HeaderValue::from_static("no-store"));
     resp
+}
+
+/// Granted by the HTTP guard, so internal dispatch and MCP keep their own credentials.
+#[derive(Clone)]
+struct LocalAdmin;
+
+fn local_admin_request(headers: &HeaderMap, origin: Origin) -> bool {
+    // Explicit credentials still follow their normal role restrictions. Browser requests from
+    // another origin require a token, even for reads and configured linked consoles.
+    !headers.contains_key(header::AUTHORIZATION)
+        && headers.get(header::ORIGIN).is_none_or(|value| {
+            value
+                .to_str()
+                .is_ok_and(|value| value.eq_ignore_ascii_case(&origin.serialize()))
+        })
+        && headers.get("sec-fetch-site").is_none_or(|value| {
+            value
+                .to_str()
+                .is_ok_and(|value| matches!(value, "same-origin" | "none"))
+        })
 }
 
 /// Answers a CORS preflight from an origin in `FORGE_CONSOLE_ORIGINS`. Credentials are never
@@ -1419,6 +1478,7 @@ pub fn oidc_key_path(db: &std::path::Path) -> PathBuf {
 
 #[derive(Default)]
 pub struct ServeOptions {
+    pub no_auth: bool,
     pub rotate_admin_token: bool,
     pub rotate_host_runner_token: bool,
     /// Start runners beside the server: called once the server listens, with what they need.
@@ -1612,6 +1672,9 @@ pub(crate) fn retire_factory_configuration(db: &mut Db) -> anyhow::Result<()> {
 
 /// Opens the database, issues tokens on first start, and serves until Ctrl-C.
 pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
+    if opts.no_auth && !config.listen.ip().is_loopback() {
+        bail!("--no-auth requires a loopback FORGE_LISTEN address");
+    }
     schemas::init();
     if opts.rotate_host_runner_token {
         bail!("external runner credentials have been retired. Forge starts its own runners");
@@ -1646,13 +1709,17 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
         let n = db.revoke_operator_tokens()?;
         eprintln!("forge serve: revoked {n} admin token(s)");
     }
-    if !db.active_operator_tokens()?.iter().any(|t| t.factories.is_none()) {
+    if (!opts.no_auth || opts.rotate_admin_token) && !db.active_operator_tokens()?.iter().any(|t| t.factories.is_none())
+    {
         let token = tokens::new_operator_token();
         db.add_operator_token(&tokens::hash(&token), tokens::OPERATOR_ENV)?;
         eprintln!(
             "forge serve: new admin token (shown once; export it as {}):\n{token}",
             tokens::OPERATOR_ENV
         );
+    }
+    if opts.no_auth {
+        eprintln!("forge serve: tokenless local admin access enabled");
     }
     if let Some(text) = std::env::var("FORGE_EXECUTORS").ok().filter(|v| !v.trim().is_empty()) {
         for (harness, by) in seed_executors(&db, &parse_executors(&text)?)? {
@@ -1675,6 +1742,7 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
     }
     let executors = db.executors()?;
     let mut options = Options {
+        no_auth: opts.no_auth,
         predefined_factory_defaults: true,
         ..Options::default()
     };

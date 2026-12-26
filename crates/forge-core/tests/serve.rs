@@ -120,14 +120,7 @@ async fn serves_over_tls_and_holds_the_database() {
         Some(key_path.to_str().unwrap()),
     )
     .unwrap();
-    let server = tokio::spawn(server::serve(
-        config,
-        ServeOptions {
-            rotate_admin_token: false,
-            rotate_host_runner_token: false,
-            local_runners: None,
-        },
-    ));
+    let server = tokio::spawn(server::serve(config, ServeOptions::default()));
 
     let client = reqwest::Client::builder()
         .add_root_certificate(reqwest::Certificate::from_pem(cert.cert.pem().as_bytes()).unwrap())
@@ -176,6 +169,118 @@ fn non_loopback_needs_tls_and_an_api_url() {
     assert!(err.to_string().contains("FORGE_API"), "{err}");
 }
 
+#[tokio::test]
+async fn no_auth_refuses_a_non_loopback_listener_even_with_tls() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("forge.sqlite");
+    let config = Config::build(
+        Some("0.0.0.0:8740"),
+        Some("https://forge.example"),
+        db.to_str(),
+        None,
+        Some("cert.pem"),
+        Some("key.pem"),
+    )
+    .unwrap();
+    let err = server::serve(
+        config,
+        ServeOptions {
+            no_auth: true,
+            ..ServeOptions::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("--no-auth requires a loopback FORGE_LISTEN"),
+        "{err}"
+    );
+    assert!(!db.exists());
+}
+
+#[tokio::test]
+async fn no_auth_grants_local_admin_access_and_preserves_credential_boundaries() {
+    use axum::body::Body;
+    use serde_json::json;
+
+    let dir = factory();
+    let linked = "https://linked.example";
+    let config = Config::build(None, None, None, None, None, None)
+        .unwrap()
+        .with_console_origins(linked)
+        .unwrap();
+    let state = state_on(
+        config,
+        dir.path(),
+        server::Options {
+            no_auth: true,
+            ..server::Options::default()
+        },
+    );
+    let app = server::app(state);
+    let (response, factories) = send_json(&app, request("GET", "/factories").body(Body::empty()).unwrap()).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(factories["admin"], true);
+
+    let create = request("POST", "/operator-tokens")
+        .header("origin", "http://127.0.0.1:8740")
+        .header("sec-fetch-site", "same-origin")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({ "factories": ["default"] }).to_string()))
+        .unwrap();
+    let (response, issued) = send_json(&app, create).await;
+    assert_eq!(response.status(), 201, "{issued}");
+    let operator = issued["token"].as_str().unwrap();
+    let (response, audit) = send_json(&app, request("GET", "/audit").body(Body::empty()).unwrap()).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(audit["events"][0]["operationId"], "createOperatorToken");
+    assert_eq!(audit["events"][0]["tokenId"], "local-admin");
+
+    let token_list = "/operator-tokens";
+    let register = "/runners/register";
+    let cases = [
+        (
+            request("GET", token_list).header("authorization", format!("Bearer {operator}")),
+            403,
+        ),
+        (
+            request("GET", token_list).header("authorization", "Bearer invalid"),
+            401,
+        ),
+        (request("GET", token_list).header("origin", linked), 401),
+        (request("GET", token_list).header("sec-fetch-site", "cross-site"), 401),
+        (request("POST", token_list).header("origin", linked), 401),
+        (
+            request("POST", token_list).header("origin", "https://other.example"),
+            403,
+        ),
+        (
+            axum::http::Request::builder()
+                .uri(token_list)
+                .header("host", "other.example:8740"),
+            421,
+        ),
+        (request("POST", register), 401),
+        (authed("POST", register), 401),
+        (request("POST", "/mcp"), 401),
+    ];
+    for (req, status) in cases {
+        let req = req.body(Body::empty()).unwrap();
+        let context = format!("{} {} {:?}", req.method(), req.uri(), req.headers());
+        let (response, _) = send(&app, req).await;
+        assert_eq!(response.status(), status, "{context}");
+    }
+    let registration = request("POST", register)
+        .header("authorization", format!("Bearer {RUNNER_TOKEN}"))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({ "machine": "local-test", "names": ["host"], "provider": "host" }).to_string(),
+        ))
+        .unwrap();
+    let (response, body) = send_json(&app, registration).await;
+    assert_eq!(response.status(), 200, "{body}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn rotation_revokes_the_old_token() {
     install_tls_provider();
@@ -202,8 +307,7 @@ async fn rotation_revokes_the_old_token() {
         config,
         ServeOptions {
             rotate_admin_token: true,
-            rotate_host_runner_token: false,
-            local_runners: None,
+            ..ServeOptions::default()
         },
     ));
     let client = reqwest::Client::new();
