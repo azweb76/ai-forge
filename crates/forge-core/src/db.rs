@@ -804,6 +804,19 @@ impl Db {
             migrate_13(&tx)?;
             tx.execute("INSERT INTO schema_migrations (version) VALUES (13)", [])?;
         }
+        if current < 14 {
+            tx.execute_batch(
+                "CREATE TABLE github_poll_state (
+                     factory_id   TEXT NOT NULL REFERENCES factories(id),
+                     factory_root TEXT NOT NULL,
+                     repository   TEXT NOT NULL,
+                     enabled_at   INTEGER NOT NULL,
+                     scanned_at   INTEGER,
+                     PRIMARY KEY (factory_id, factory_root, repository)
+                 );",
+            )?;
+            tx.execute("INSERT INTO schema_migrations (version) VALUES (14)", [])?;
+        }
         let broken: Option<String> = tx
             .query_row("SELECT \"table\" FROM pragma_foreign_key_check LIMIT 1", [], |r| {
                 r.get(0)

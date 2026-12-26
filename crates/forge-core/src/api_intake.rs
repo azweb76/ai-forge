@@ -168,13 +168,17 @@ struct Delivery {
     supported: bool,
     delivery_id: Option<String>,
     payload: Value,
-    checked: Checked,
     /// Set when the delivery moved one of Forge's contributions (phase 10).
     tracked: Option<String>,
 }
 
 /// Records a delivery and opens a run for each enabled automation whose filter matches.
-fn dispatch(tx: &rusqlite::Transaction, env: &runs::Env, d: &Delivery) -> Result<Value, EngineError> {
+fn dispatch(
+    tx: &rusqlite::Transaction,
+    env: &runs::Env,
+    d: &Delivery,
+    checked: &Checked,
+) -> Result<Value, EngineError> {
     let id = runs::new_id("dlv");
     let event = Event {
         provider: &d.provider,
@@ -231,6 +235,10 @@ fn dispatch(tx: &rusqlite::Transaction, env: &runs::Env, d: &Delivery) -> Result
             .optional()?;
         if let Some((first, runs)) = first {
             let runs: Vec<String> = serde_json::from_str(&runs).unwrap_or_default();
+            // Polling deliberately overlaps scans of GitHub's delayed feed.
+            if d.source_kind == "provider" {
+                return Ok(json!({ "id": first, "runs": runs }));
+            }
             return record(
                 "duplicate",
                 true,
@@ -255,7 +263,7 @@ fn dispatch(tx: &rusqlite::Transaction, env: &runs::Env, d: &Delivery) -> Result
             &[],
         );
     }
-    let verdicts = intake::verdicts(&event, &automations(&d.checked));
+    let verdicts = intake::verdicts(&event, &automations(checked));
     let mut matches: Vec<Value> = verdicts.iter().map(Verdict::to_json).collect();
     let why_not = if !d.factory_enabled {
         Some(format!("factory `{}` is disabled", d.factory))
@@ -273,7 +281,7 @@ fn dispatch(tx: &rusqlite::Transaction, env: &runs::Env, d: &Delivery) -> Result
         if !(v.matched && v.enabled) {
             continue;
         }
-        let Some(mut origin) = origin_for(&d.checked, &v.automation) else {
+        let Some(mut origin) = origin_for(checked, &v.automation) else {
             continue;
         };
         origin.kind = d.source_kind.into();
@@ -295,7 +303,7 @@ fn dispatch(tx: &rusqlite::Transaction, env: &runs::Env, d: &Delivery) -> Result
             automation: Some(v.automation.clone()),
             schedule: None,
         };
-        match runs::create_run(tx, env, &d.factory, &d.checked, &req, Some(origin)) {
+        match runs::create_run(tx, env, &d.factory, checked, &req, Some(origin)) {
             Ok(run) => {
                 matches[i]["run"] = json!(run);
                 run_ids.push(run);
@@ -336,8 +344,8 @@ fn dispatch(tx: &rusqlite::Transaction, env: &runs::Env, d: &Delivery) -> Result
     record(status, false, detail, &matches, &run_ids)
 }
 
-async fn accept(state: &Arc<AppState>, d: Delivery) -> Response {
-    match tx(state, move |tx, env| dispatch(tx, env, &d)).await {
+async fn accept(state: &Arc<AppState>, d: Delivery, checked: Checked) -> Response {
+    match tx(state, move |tx, env| dispatch(tx, env, &d, &checked)).await {
         Ok(v) => (StatusCode::ACCEPTED, axum::Json(v)).into_response(),
         Err(r) => r,
     }
@@ -421,10 +429,36 @@ pub async fn ingest_webhook(state: Arc<AppState>, req: Request) -> Response {
         supported: true,
         delivery_id,
         payload,
-        checked,
         tracked: None,
     };
-    accept(&state, d).await
+    accept(&state, d, checked).await
+}
+
+/// Dispatches a repository event fetched by the server through GitHub's API.
+pub(crate) fn dispatch_polled_github(
+    tx: &rusqlite::Transaction,
+    env: &runs::Env,
+    factory: &crate::db::FactoryRow,
+    checked: &Checked,
+    event: &str,
+    delivery_id: String,
+    payload: Value,
+) -> Result<(), EngineError> {
+    let delivery = Delivery {
+        factory: factory.id.clone(),
+        factory_enabled: factory.enabled,
+        source_kind: "provider",
+        source: "github".into(),
+        source_disabled: false,
+        provider: "github".into(),
+        event: event.into(),
+        supported: true,
+        delivery_id: Some(delivery_id),
+        payload,
+        tracked: None,
+    };
+    dispatch(tx, env, &delivery, checked)?;
+    Ok(())
 }
 
 /// `POST /factories/{factory}/providers/{provider}/events`.

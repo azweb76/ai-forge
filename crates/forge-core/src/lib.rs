@@ -21,6 +21,7 @@ pub mod factories;
 pub mod factory_write;
 pub mod fleet;
 pub mod git;
+mod github_poll;
 pub mod hosts;
 pub mod inspect;
 pub mod intake;

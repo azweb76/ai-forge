@@ -40,7 +40,7 @@ MCP tool discovery uses Forge operator or admin credentials. Tool calls dispatch
 - A code host's credential (a GitHub App private key or a host token) is an environment variable of `forge serve`, named by the host's registry row. It is never in a factory's `secrets`, so no session can declare it.
 - Without a configured GitHub App or host token, only the built-in runners authenticated with the server's per-process runner token can receive the local GitHub login for checkout. Forge sends it in the claim's read credential for a policy-approved github.com repository. The runner confines the header to the canonical HTTPS clone and disables global Git rewrites and redirects. The login retains its original scope. This path grants no push or PR capability and adds no worker secret. Host workers still run as the local user.
 - With `contribute: agent` the agent gets the same minted token as a secret file, so a prompt-injected agent can write anywhere that token reaches, until it expires.
-- The first webhook stage is sealed. It receives no cloud identity and the runner’s network policy limits egress.
+- The first stage of an external event run is sealed. It receives no cloud identity and the runner’s network policy limits egress.
 - A run can access only repositories in the factory’s saved repository list.
 - Fork mode on GitHub uses `auth.pullRequestUser`, a bot user's classic token, only to open, update and close pull requests.
 - Forge never merges, approves, or pushes to a base branch. Publishing factory edits pushes only `forge/factory/<factory>/*` in the factory's own repository, and a discard or sync is recorded in the audit log.
@@ -50,7 +50,7 @@ MCP tool discovery uses Forge operator or admin credentials. Tool calls dispatch
 - Each factory is its own OIDC issuer (phase 8). Its discovery document and JWKS are public, because the cloud provider fetches them without a credential. They reveal the factory's id and the public key only.
 - One P-256 private key signs for every factory. It lives in `FORGE_OIDC_KEY` or in a file beside the database with mode 0600, never in SQLite. Anyone who reads it can mint tokens for any factory, so it gets the same care as the database.
 - A token lives five minutes and names the factory, run, stage, worker, and session. A cloud trust policy should pin `sub` (`factory:<factory>:worker:<worker>`), so one factory's worker cannot assume another's role.
-- The first webhook stage is sealed. It receives no cloud identity and the runner’s network policy limits egress.
+- The first stage of an external event run is sealed. It receives no cloud identity and the runner’s network policy limits egress.
 - `forge-runner` makes the exchange and hands the agent only the resulting short-lived credentials, as secret files. It replaces their values with `[secret:NAME]` in the log and result it sends, since the server cannot redact what it never saw.
 
 ## Runner tokens

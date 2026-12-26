@@ -11,7 +11,7 @@ This repository holds the design, split by phase. The shared decisions are in [d
 | 3. Runners | [design/phases/03-runners.md](design/phases/03-runners.md) | Run stages in containers on this machine or another |
 | 4. Console | [design/phases/04-console.md](design/phases/04-console.md) | Monitor runs and edit the factory |
 | 4b. Factories | [design/phases/04b-factories.md](design/phases/04b-factories.md) | Host several factories on one forge, with scoped tokens and opt-in shared runners |
-| 5. Intake | [design/phases/05-intake.md](design/phases/05-intake.md) | Start runs from automations, webhooks, and GitHub events |
+| 5. Intake | [design/phases/05-intake.md](design/phases/05-intake.md) | Schedules, authenticated webhooks, and opt-in GitHub polling are implemented. The original direct provider endpoint has been retired. |
 | 6. Score | [design/phases/06-score.md](design/phases/06-score.md) | Grade a finished stage or task |
 | 7. Benchmark | [design/phases/07-benchmark.md](design/phases/07-benchmark.md) | Replay pinned tasks across configurations |
 | 8. Providers | [design/phases/08-providers.md](design/phases/08-providers.md) | More operating systems, identity, and automation providers |
@@ -38,7 +38,7 @@ Phase 1 accepts the whole factory tree and enforces every cross-file invariant. 
 
 ## Running it
 
-Forge serves factory directories, validates Open Factory Spec 0.2.0 files, runs blueprints, and stores the results. The console at `/console/` shows factory health, runs, gates, deliveries, and runners, and edits factory files in place. Runs can check out only repositories listed in the factory. Scheduled and signed webhook automations can start runs. Scorers and benchmarks can evaluate stored results and replay tasks from pinned commits. The phase index above describes the original designs, including features that have since been retired.
+Forge serves factory directories, validates Open Factory Spec 0.2.0 files, runs blueprints, and stores the results. The console at `/console/` shows factory health, runs, gates, deliveries, and runners, and edits factory files in place. Runs can check out only repositories listed in the factory. Schedules, authenticated webhooks, and opt-in GitHub polling can start automations. Scorers and benchmarks can evaluate stored results and replay tasks from pinned commits. The phase index above describes the original designs, including features that have since been retired.
 
 You need Rust 1.88 or newer, Node 22 and pnpm 12, and Docker for the docker provider. `make` builds the console and the `forge` and `forge-runner` binaries, with the console embedded in `forge`, and `make check` runs everything CI runs except the browser test, which is `make e2e`.
 
@@ -125,6 +125,7 @@ A registry credential for a private image is `user:password` in the runner's env
 | `FORGE_API` | `http://` plus `FORGE_LISTEN` | The URL clients use. The server answers only this `Host`, plus the loopback names when it is unset. |
 | `FORGE_DB` | `./forge.sqlite` | The runtime database. One `forge serve` holds it at a time. |
 | `FORGE_TLS_CERT`, `FORGE_TLS_KEY` | unset | PEM files. Set both to serve HTTPS. |
+| `FORGE_GITHUB_POLL` | `off` | Set to `on` to poll listed GitHub.com repositories for automation triggers. See [GitHub repository events](docs/guides/automations.md#from-github-repository-events). |
 | `FORGE_INGRESS_HOSTS` | unset | Server: more `Host` names, comma-separated `host[:port]`, that only the two intake `POST` routes answer, for a webhook sender that reaches the server through a tunnel or an ingress. Every other route refuses them (421). |
 | `FORGE_EXECUTORS` | unset | Server: harness type to argv, as JSON. Seeds executor rows an operator has not set. With none set at all, the server seeds the built-in `claude-code` executor. |
 | `FORGE_LOCAL_RUNNERS` | `auto` | Server: run a host runner, and a docker runner when Docker is running, in the server's own process. `auto` does on a loopback `FORGE_LISTEN`; `on` or `off`. |
@@ -165,6 +166,7 @@ An automation in `automations/<name>/automation.md` starts a run when one of its
 
 - `provider: schedule`, `event: cron_fired`: `forge serve` fires the cron in UTC. A tick missed while the server was down is not replayed.
 - `provider: webhook`, `event: received`, `filter.webhook: <name>`: the sender posts JSON to `FORGE_API/factories/{factory}/webhooks/<name>`, authenticated as `webhooks/<name>.yaml` says (`token`, `url-token`, or `signature` with `github`, `sentry`, `stripe`, `standard-webhooks` or `pagerduty`).
+- `provider: github` with [a supported event](docs/guides/automations.md#from-github-repository-events) uses the same automation matching and delivery log when GitHub polling is enabled.
 
 Each factory has its own URLs and secrets. A sender's delivery id is kept, so a redelivery opens no second run. The payload is untrusted: it reaches the agent as data in the packet's materials, and the run's sessions get only the secrets the target worker declares. Deliveries, with each automation's filter result and the runs they opened, are on the console's Deliveries page and at `GET /factories/{factory}/deliveries`.
 

@@ -602,6 +602,20 @@ pub fn github_event(header: &str, payload: &Value) -> (String, bool) {
     let action = payload.get("action").and_then(Value::as_str);
     match (header, action) {
         ("issues", Some("labeled")) => ("issue_labeled".into(), true),
+        ("issues", Some("opened")) => ("issue_created".into(), true),
+        ("issues", Some("closed")) => ("issue_closed".into(), true),
+        ("pull_request", Some("opened")) => ("pull_request_opened".into(), true),
+        ("pull_request", Some("merged")) => ("pull_request_merged".into(), true),
+        ("pull_request", Some("closed"))
+            if payload.pointer("/pull_request/merged") == Some(&json!(true))
+                || payload
+                    .pointer("/pull_request/merged_at")
+                    .is_some_and(|at| at.is_string()) =>
+        {
+            ("pull_request_merged".into(), true)
+        }
+        ("pull_request", Some("closed")) => ("pull_request_closed".into(), true),
+        ("push", None) => ("push".into(), true),
         (h, Some(a)) => (format!("{h}.{a}"), false),
         (h, None) => (h.to_string(), false),
     }
@@ -661,6 +675,8 @@ impl Event<'_> {
                 .unwrap_or_default()
         };
         match self.provider {
+            "github" if self.event == "push" => truncate(&self.payload.to_string(), MAX_MATERIAL),
+            "github" if self.event.starts_with("pull_request_") => text("/pull_request/body"),
             "github" => text("/issue/body"),
             "gitlab" => match self.payload.pointer("/object_attributes/note") {
                 Some(_) => text("/object_attributes/note"),
@@ -706,6 +722,12 @@ impl Event<'_> {
                 let site = api.find("/rest/").map(|i| &api[..i])?;
                 Some(format!("{site}/browse/{key}"))
             }
+            "github" => p
+                .pointer("/issue/html_url")
+                .or_else(|| p.pointer("/pull_request/html_url"))
+                .or_else(|| p.get("compare"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
             "slack" => None,
             "gitlab" => p
                 .pointer("/object_attributes/url")
@@ -733,11 +755,41 @@ impl Event<'_> {
                 .collect()
         };
         match (self.provider, self.event, key) {
-            ("github", "issue_labeled", "repos") => Some(s("/repository/full_name")),
+            ("github", _, "repos") => Some(s("/repository/full_name")),
             ("github", "issue_labeled", "labels") => Some(s("/label/name")),
-            ("github", "issue_labeled", "authors") => Some(s("/issue/user/login")),
-            ("github", "issue_labeled", "assignees") => Some(logins("/issue/assignees")),
-            ("github", "issue_labeled", "states") => Some(s("/issue/state")),
+            ("github", "push", "branches") => Some(
+                p["ref"]
+                    .as_str()
+                    .and_then(|r| r.strip_prefix("refs/heads/"))
+                    .map(|r| json!(r))
+                    .into_iter()
+                    .collect(),
+            ),
+            ("github", _, "base_branches") if self.event.starts_with("pull_request_") => {
+                Some(s("/pull_request/base/ref"))
+            }
+            ("github", _, "pr_numbers") if self.event.starts_with("pull_request_") => Some(s("/pull_request/number")),
+            ("github", event, _) if event.starts_with("issue_") || event.starts_with("pull_request_") => {
+                let subject = if event.starts_with("issue_") {
+                    "issue"
+                } else {
+                    "pull_request"
+                };
+                match key {
+                    "labels" => Some(
+                        p[subject]["labels"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|label| label.get("name").cloned())
+                            .collect(),
+                    ),
+                    "authors" => Some(s(&format!("/{subject}/user/login"))),
+                    "assignees" => Some(logins(&format!("/{subject}/assignees"))),
+                    "states" => Some(s(&format!("/{subject}/state"))),
+                    _ => None,
+                }
+            }
             ("webhook", _, "webhook") => Some(self.webhook.map(|w| json!(w)).into_iter().collect()),
             // Slack: the channel is the message's or, for a reaction, the item's.
             ("gitlab", _, "repos") => Some(s("/project/path_with_namespace")),

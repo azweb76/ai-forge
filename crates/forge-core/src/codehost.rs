@@ -13,14 +13,16 @@ pub type Secrets<'a> = &'a (dyn Fn(&str) -> Option<String> + Send + Sync);
 
 /// An HTTP client for code hosts. One per server.
 pub fn client() -> reqwest::Client {
+    client_builder().build().expect("the HTTP client builds")
+}
+
+pub(crate) fn client_builder() -> reqwest::ClientBuilder {
     // ring keeps the build free of a C toolchain (see server.rs).
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .user_agent("forge-factory")
-        .build()
-        .expect("the HTTP client builds")
 }
 
 /// What a session may do in a repository.

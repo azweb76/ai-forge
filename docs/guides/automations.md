@@ -1,18 +1,19 @@
 ---
 title: Start runs automatically
-summary: Automations that start runs on a schedule, from signed webhooks, and from GitHub, GitLab, Slack, Linear and Jira events; deliveries, filters, and how untrusted events are sealed.
+summary: Start runs on a schedule, from authenticated webhooks, or from GitHub repository polling. Learn how filters, deliveries, and event isolation work.
 order: 22
 group: Set up a factory
 ---
 
 # Start runs automatically
 
-An **automation** starts a run when one of its triggers fires: a schedule, a signed webhook from a service such as Sentry, or an event from GitHub, GitLab, Slack, Linear or Jira. Each event a sender posts is a **delivery**; Forge records every one, with which automations matched and the runs they opened.
+An **automation** starts a run on a schedule, from an authenticated webhook, or from a polled GitHub repository event. The delivery log shows which automations matched each event and which runs they opened.
 
 ```mermaid
 flowchart LR
   cron["Schedule<br/>(cron, UTC)"] --> sched["Scheduler in forge serve"]
-  sender["Sender<br/>(Sentry, GitHub, Slack, ...)"] -- "POST JSON" --> route["Intake route<br/>/factories/f/webhooks/name<br/>/factories/f/providers/p/events"]
+  sender["Webhook sender"] -- "POST JSON" --> route["Intake route<br/>/factories/f/webhooks/name"]
+  github["GitHub repository poller"] --> delivery
   route --> verify{"Signature or<br/>token valid?"}
   verify -- no --> refuse["401, no record"]
   verify -- yes --> delivery[("Delivery recorded")]
@@ -86,9 +87,37 @@ deliveryIdHeader: Request-ID # optional: the sender's id, to drop redeliveries
 
 **Settings → Intake** lists every URL with the scheme the sender must use, whether its secret is set, and its last delivery.
 
-## From GitHub, GitLab, Slack, Linear and Jira
+## From GitHub repository events
 
-Use an authenticated factory webhook to receive an approved integration’s event. Configure the webhook and match its identifier under the automation’s standard `triggers` field. Direct provider endpoints have been retired.
+Set `FORGE_GITHUB_POLL=on` in the environment of `forge serve` and start or restart the server. Forge polls the GitHub.com repositories listed in each factory's `factory.yaml`, including repositories whose checkout is deferred.
+
+Set `FORGE_GITHUB_POLL_TOKEN` to a fine-grained personal access token with access to the listed repositories and **Metadata: Read**. This credential is for the server's polling calls. If it is unset, Forge uses the token secret configured for the `github.com` code host, then `GH_TOKEN` or `GITHUB_TOKEN` when the host has no token configured. Local-runner setups can resolve those names from the existing `gh auth token` login. See [GitHub's repository events endpoint](https://docs.github.com/en/rest/activity/events#list-repository-events).
+
+Use a regular GitHub trigger. For example, `automations/triage/automation.md` can start a run for newly opened issues in `acme/widgets` that already carry the `triage` label.
+
+```markdown
+---
+triggers:
+  - provider: github
+    event: issue_created
+    filter:
+      repos: [acme/widgets]
+      labels: [triage]
+---
+Triage the new issue and record what should happen next.
+```
+
+| Event | What Forge polls |
+| --- | --- |
+| `issue_created`, `issue_closed` | Issues opened or closed |
+| `pull_request_opened`, `pull_request_closed`, `pull_request_merged` | Pull requests opened, closed without merging, or merged |
+| `push` | A push that changes the head of the repository's current default branch |
+
+Use `repos` and `skip_bots` across these events. Issue and pull request filters also include `labels`, `authors`, `assignees`, `states`, `keywords`, and `mentioned`. Pull request filters include `base_branches` and numeric `pr_numbers`. Push filters include `branches`. Values use Forge's existing scalar, list, or `in` matching where applicable. Changed-file `paths` filters require data beyond this version's feed.
+
+Forge opens no runs for events dated before it starts watching a repository. It saves that cutoff and delivery IDs in the Forge database and checks the available feed again after a restart. It normally polls once a minute and follows GitHub's requested delays. GitHub can delay events by up to six hours and retains up to 300 events from the last 30 days. Forge logs a warning when that window may have dropped events and processes what is still available. A push with multiple commits is one delivery. Forge uses the branch currently reported by GitHub and treats a force-push that changes its head as a push. [GitHub Events API limits](https://docs.github.com/en/rest/activity/events).
+
+For other integrations, configure an authenticated factory webhook and match its identifier with a `provider: webhook` trigger. The public provider route remains retired.
 
 ## Deliveries
 
@@ -105,4 +134,4 @@ Senders must reach `FORGE_API`. When they come through a tunnel or an ingress un
 
 ## Keep events from steering the agent
 
-An event is untrusted input. Forge limits the first stage of a webhook run to the model endpoint and keeps checkout access read-only. The factory repository list determines which repositories the run can use.
+An event is untrusted input. Forge limits the first stage of an event-triggered run to the model endpoint and keeps checkout access read-only. The factory repository list determines which repositories the run can use.

@@ -509,7 +509,7 @@ fn a_phase_4_snapshot_shared_by_two_roots_gets_a_copy_for_each_factory() {
         .unwrap();
     }
     let mut db = Db::open_with(&db_path, None).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 13);
+    assert_eq!(db.schema_version().unwrap(), 14);
     let rows: Vec<(String, String, String, i64)> = {
         let mut st = db
             .conn()
@@ -574,7 +574,7 @@ async fn a_phase_4_database_keeps_its_runs_and_tokens_under_default() {
         .unwrap();
     }
     let db = Db::open_with(&db_path, None).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 13);
+    assert_eq!(db.schema_version().unwrap(), 14);
     assert_eq!(db.factories().unwrap().len(), 1);
     assert_eq!(
         db.executors().unwrap().len(),

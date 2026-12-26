@@ -53,6 +53,8 @@ pub struct Config {
     pub tls: Option<Tls>,
     /// `FORGE_INGRESS_HOSTS`: more `Host` values, answered on the intake routes only.
     pub ingress_hosts: Vec<(String, u16)>,
+    /// `FORGE_GITHUB_POLL`: poll GitHub events for declared repositories.
+    pub github_poll: bool,
     /// `FORGE_CONSOLE_ORIGINS`: origins of consoles served by other forges that may call this one
     /// from a browser (phase 11). Matched exactly; never a wildcard.
     pub console_origins: Vec<String>,
@@ -131,7 +133,7 @@ fn split_host_port(authority: &str, default_port: u16) -> Result<(String, u16), 
 
 impl Config {
     /// Reads `FORGE_LISTEN`, `FORGE_API`, `FORGE_DB`, `FORGE_FACTORY`, `FORGE_TLS_CERT`,
-    /// `FORGE_TLS_KEY` and `FORGE_INGRESS_HOSTS`.
+    /// `FORGE_TLS_KEY`, `FORGE_INGRESS_HOSTS` and `FORGE_GITHUB_POLL`.
     pub fn from_env() -> anyhow::Result<Config> {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
         let config = Config::build(
@@ -144,6 +146,11 @@ impl Config {
         )?;
         let mut config = config;
         config.name = var("FORGE_NAME").map(|n| n.trim().to_string());
+        config.github_poll = match var("FORGE_GITHUB_POLL").as_deref().map(str::trim) {
+            Some("on") => true,
+            None | Some("off") => false,
+            _ => bail!("FORGE_GITHUB_POLL must be on or off"),
+        };
         let config = match var("FORGE_INGRESS_HOSTS") {
             Some(list) => config.with_ingress_hosts(&list)?,
             None => config,
@@ -238,6 +245,7 @@ impl Config {
             factory: factory.map(PathBuf::from),
             tls,
             ingress_hosts: Vec::new(),
+            github_poll: false,
             console_origins: Vec::new(),
             name: None,
         })
@@ -1856,6 +1864,9 @@ pub async fn serve(config: Config, opts: ServeOptions) -> anyhow::Result<()> {
             crate::changes::sweep(&s).await;
         }
     });
+    if config.github_poll {
+        crate::github_poll::start(&state);
+    }
     let app = app(state);
     eprintln!(
         "forge serve: {} (listening on {}), factories [{}], database {}, forge-wide executors [{}]",
