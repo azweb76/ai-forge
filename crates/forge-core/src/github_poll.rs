@@ -1,7 +1,9 @@
-//! Poll GitHub's repository event feed without exposing a provider intake route.
+//! Poll GitHub issues and repository activity through the existing provider dispatch.
+
+mod issues;
 
 use crate::db::{FACTORY_COLS, FactoryRow};
-use crate::{api_intake, codehost, db, hosts, intake, server::AppState, validate};
+use crate::{api_intake, api_runs, codehost, db, hosts, intake, runs::EngineError, server, server::AppState, validate};
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{StatusCode, Url, header};
 use rusqlite::{OptionalExtension, params};
@@ -101,7 +103,46 @@ fn github_repositories(checked: &validate::Checked) -> BTreeSet<String> {
     })
 }
 
-type Subscriptions = BTreeMap<String, Vec<FactoryRow>>;
+struct Subscription {
+    factory: FactoryRow,
+    issue_generation: i64,
+}
+
+type Subscriptions = BTreeMap<String, Vec<Subscription>>;
+
+pub(crate) async fn reset_issue_cache(state: Arc<AppState>, req: axum::extract::Request) -> axum::response::Response {
+    let ctx = server::factory_ctx(&req);
+    let repo = format!("{}/{}", api_runs::segment(&req, 4), api_runs::segment(&req, 5)).to_ascii_lowercase();
+    let checked = match server::checked(ctx.root.clone()).await {
+        Ok(checked) => checked,
+        Err(response) => return response,
+    };
+    if !github_repositories(&checked).contains(&repo) {
+        return server::problem(
+            StatusCode::NOT_FOUND,
+            "GitHub repository is not listed in this factory",
+            json!({}),
+        );
+    }
+    match api_runs::tx(&state, move |tx, env| {
+        let root = ctx.root.to_string_lossy();
+        let still_registered = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM factories WHERE id = ?1 AND source = ?2 AND removed_at IS NULL)",
+            params![ctx.id, root],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !still_registered {
+            return Err(EngineError::NotFound("factory source changed".into()));
+        }
+        let cleared = issues::reset(tx, &ctx.id, &root, &repo, env.now)?;
+        Ok(json!({"repository": repo, "cleared": cleared}))
+    })
+    .await
+    {
+        Ok(result) => api_runs::json_ok(result),
+        Err(response) => response,
+    }
+}
 
 /// Establish the activation boundary before any requests, including if the token or API is down.
 fn subscriptions(state: &AppState, now: i64) -> Result<Subscriptions> {
@@ -110,17 +151,27 @@ fn subscriptions(state: &AppState, now: i64) -> Result<Subscriptions> {
     for factory in factories {
         let checked = validate::check(Path::new(&factory.source));
         for repo in github_repositories(&checked) {
-            subscriptions.entry(repo).or_default().push(factory.clone());
+            subscriptions.entry(repo).or_default().push(Subscription {
+                factory: factory.clone(),
+                issue_generation: 0,
+            });
         }
     }
     let mut db = state.db();
     let tx = db.conn().transaction()?;
-    for (repo, factories) in &subscriptions {
-        for factory in factories {
+    for (repo, factories) in &mut subscriptions {
+        for subscription in factories {
+            let factory = &subscription.factory;
             tx.execute(
                 "INSERT OR IGNORE INTO github_poll_state (factory_id, factory_root, repository, enabled_at)
                  VALUES (?1, ?2, ?3, ?4)",
                 params![factory.id, factory.source, repo, now],
+            )?;
+            subscription.issue_generation = tx.query_row(
+                "SELECT issue_generation FROM github_poll_state
+                 WHERE factory_id = ?1 AND factory_root = ?2 AND repository = ?3",
+                params![factory.id, factory.source, repo],
+                |row| row.get(0),
             )?;
         }
     }
@@ -168,11 +219,17 @@ impl Poller {
         for (repo, factories) in subscriptions {
             match self.fetch(&repo, &token).await {
                 Ok(feed) => {
+                    let issue_scan = self.fetch_issues(&repo, &token).await;
+                    if let Err(error) = &issue_scan {
+                        tracing::warn!(%repo, "GitHub issue poll: {error:#}");
+                    }
                     let state = state.clone();
                     tokio::task::spawn_blocking(move || {
-                        for factory in &factories {
-                            if let Err(error) = apply(&state, factory, &repo, now, &feed) {
-                                tracing::warn!(factory = %factory.id, %repo, "GitHub poll: {error:#}");
+                        for subscription in &factories {
+                            if let Err(error) =
+                                apply(&state, subscription, &repo, now, &feed, issue_scan.as_deref().ok())
+                            {
+                                tracing::warn!(factory = %subscription.factory.id, %repo, "GitHub poll: {error:#}");
                             }
                         }
                     })
@@ -248,11 +305,7 @@ impl Poller {
                 .append_pair("page", &page.to_string());
             let response = self.get(url, token).await?;
             // Use only the relation, and construct each URL on the same authenticated endpoint.
-            let has_next = response
-                .headers()
-                .get_all(header::LINK)
-                .iter()
-                .any(|link| link.to_str().is_ok_and(|value| value.contains("rel=\"next\"")));
+            let has_next = has_next_page(&response);
             let batch: Vec<Activity> = response.json().await?;
             activity.extend(batch);
             if !has_next {
@@ -273,12 +326,44 @@ impl Poller {
             saturated,
         })
     }
+
+    async fn fetch_issues(&mut self, name: &str, token: &str) -> Result<Vec<issues::Issue>> {
+        let base = self.api.join(&format!("/repos/{name}/issues"))?;
+        let mut items = Vec::new();
+        for page in 1_u64.. {
+            ensure!(
+                self.backoff.is_zero(),
+                "GitHub rate limit reached before the issue scan finished"
+            );
+            let mut url = base.clone();
+            url.query_pairs_mut()
+                .append_pair("state", "all")
+                .append_pair("sort", "created")
+                .append_pair("direction", "asc")
+                .append_pair("per_page", &PAGE_SIZE.to_string())
+                .append_pair("page", &page.to_string());
+            let response = self.get(url, token).await?;
+            let has_next = has_next_page(&response);
+            items.extend(response.json::<Vec<Value>>().await?);
+            if !has_next {
+                return issues::Issue::list(items);
+            }
+        }
+        unreachable!()
+    }
+}
+
+fn has_next_page(response: &reqwest::Response) -> bool {
+    response
+        .headers()
+        .get_all(header::LINK)
+        .iter()
+        .any(|link| link.to_str().is_ok_and(|value| value.contains("rel=\"next\"")))
 }
 
 fn normalize(repo: &Repository, event: &Activity) -> Result<Option<PolledEvent>> {
     let action = event.payload["action"].as_str();
     let header = match (event.kind.as_str(), action) {
-        ("IssuesEvent", Some("opened" | "closed")) => "issues",
         ("PullRequestEvent", Some("opened" | "closed" | "merged")) => "pull_request",
         ("PushEvent", _) => "push",
         _ => return Ok(None),
@@ -309,7 +394,6 @@ fn normalize(repo: &Repository, event: &Activity) -> Result<Option<PolledEvent>>
                 "compare": format!("{repo_url}/compare/{before}...{head}"),
             });
         }
-        "issues" => ensure!(payload["issue"].is_object(), "GitHub issue event has no issue"),
         "pull_request" => {
             let number = payload["pull_request"]["number"]
                 .as_u64()
@@ -336,7 +420,15 @@ fn normalize(repo: &Repository, event: &Activity) -> Result<Option<PolledEvent>>
     }))
 }
 
-fn apply(state: &AppState, factory: &FactoryRow, repo: &str, now: i64, feed: &Feed) -> Result<()> {
+fn apply(
+    state: &AppState,
+    subscription: &Subscription,
+    repo: &str,
+    now: i64,
+    feed: &Feed,
+    issue_scan: Option<&[issues::Issue]>,
+) -> Result<()> {
+    let factory = &subscription.factory;
     let checked = validate::check(Path::new(&factory.source));
     if !github_repositories(&checked).contains(repo) {
         return Ok(());
@@ -362,6 +454,20 @@ fn apply(state: &AppState, factory: &FactoryRow, repo: &str, now: i64, feed: &Fe
         tracing::warn!(factory = %factory.id, %repo, "GitHub event feed may have lost events outside its retention window");
     }
     let env = state.env();
+    if let Some(issue_scan) = issue_scan {
+        issues::apply(&tx, subscription, repo, &feed.repo, issue_scan, |event| {
+            api_intake::dispatch_polled_github(
+                &tx,
+                &env,
+                &factory,
+                &checked,
+                &event.name,
+                event.delivery_id,
+                event.payload,
+            )?;
+            Ok(())
+        })?;
+    }
     for activity in feed
         .activity
         .iter()

@@ -1308,6 +1308,45 @@ paths:
                 $ref: "#/components/schemas/Jwks"
         "404": { $ref: "#/components/responses/NotFound" }
         "421": { $ref: "#/components/responses/MisdirectedRequest" }
+  /factories/{factory}/github-issues/{owner}/{repo}/reset:
+    post:
+      operationId: resetGithubIssueCache
+      x-forge-phase: 5
+      tags: [intake]
+      summary: Reset the issue cache for one listed GitHub repository.
+      description: |
+        On the next successful issue scan, the factory receives a fresh opening event for
+        every currently open issue. Existing runs and delivery history are kept.
+      parameters:
+        - $ref: "#/components/parameters/FactoryId"
+        - name: owner
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: repo
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The issue cache was reset.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [repository, cleared]
+                properties:
+                  repository:
+                    type: string
+                  cleared:
+                    type: integer
+                    minimum: 0
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "421": { $ref: "#/components/responses/MisdirectedRequest" }
+        "500": { $ref: "#/components/responses/InternalError" }
   /factories/{factory}/deliveries:
     get:
       operationId: listDeliveries

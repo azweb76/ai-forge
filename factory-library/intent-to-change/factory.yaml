@@ -1,0 +1,48 @@
+schemaVersion: "0.2.0"
+name: Intent to change
+description: Turns an intent into a testable spec and produces an independently checked patch.
+repositories: []
+workerDefaults:
+  harness:
+    type: claude-code
+    model: sonnet
+blueprint:
+  worker: verifier
+  start:
+    to: spec
+  stages:
+    spec:
+      worker: spec-author
+      description: Turn the intent or delivered issue into a testable specification.
+      outputs: Scope, preserved behavior, acceptance checks, and any unresolved question.
+      prompt:
+        file: stages/spec.md
+      to: implement
+    implement:
+      worker: implementer
+      description: Implement the specification in the selected repository.
+      outputs: Base commit, changed paths, checks, and a patch artifact.
+      prompt: Implement the spec and submit the complete candidate patch.
+      to: verify
+    verify:
+      worker: verifier
+      description: Independently apply and check the initial patch.
+      outputs: PASS, RETRY, or BLOCKED with commands, exit statuses, and findings.
+      prompt: Check the initial candidate against the spec and route on the observed verdict.
+      to:
+        - stage: repair
+          when: The verification verdict is RETRY and there is an actionable implementation finding.
+        - stage: end
+          when: The verification verdict is PASS or BLOCKED.
+    repair:
+      worker: implementer
+      description: Address the findings and produce a full replacement patch.
+      outputs: Base commit, changed paths, checks, and a replacement patch artifact.
+      prompt: Apply the first candidate and address the verifier's findings.
+      to: verify-repair
+    verify-repair:
+      worker: verifier
+      description: Independently apply and check the replacement patch.
+      outputs: PASS, FAIL, or BLOCKED with commands, exit statuses, and findings.
+      prompt: Check the full replacement candidate against the spec and record the final verdict.
+      to: end

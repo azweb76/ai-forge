@@ -604,6 +604,8 @@ pub fn github_event(header: &str, payload: &Value) -> (String, bool) {
         ("issues", Some("labeled")) => ("issue_labeled".into(), true),
         ("issues", Some("opened")) => ("issue_created".into(), true),
         ("issues", Some("closed")) => ("issue_closed".into(), true),
+        ("issues", Some("edited")) => ("issue_updated".into(), true),
+        ("issues", Some("reopened")) => ("issue_reopened".into(), true),
         ("pull_request", Some("opened")) => ("pull_request_opened".into(), true),
         ("pull_request", Some("merged")) => ("pull_request_merged".into(), true),
         ("pull_request", Some("closed"))

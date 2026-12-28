@@ -677,6 +677,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/factories/{factory}/github-issues/{owner}/{repo}/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset the issue cache for one listed GitHub repository.
+         * @description On the next successful issue scan, the factory receives a fresh opening event for
+         *     every currently open issue. Existing runs and delivery history are kept.
+         */
+        post: operations["resetGithubIssueCache"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/factories/{factory}/deliveries": {
         parameters: {
             query?: never;
@@ -4864,6 +4885,38 @@ export interface operations {
             };
             404: components["responses"]["NotFound"];
             421: components["responses"]["MisdirectedRequest"];
+        };
+    };
+    resetGithubIssueCache: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The factory's id, a slug of 1 to 40 lower-case letters, digits and `-`. */
+                factory: components["parameters"]["FactoryId"];
+                owner: string;
+                repo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The issue cache was reset. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        repository: string;
+                        cleared: number;
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            421: components["responses"]["MisdirectedRequest"];
+            500: components["responses"]["InternalError"];
         };
     };
     listDeliveries: {

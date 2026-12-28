@@ -11,7 +11,7 @@ This repository holds the design, split by phase. The shared decisions are in [d
 | 3. Runners | [design/phases/03-runners.md](design/phases/03-runners.md) | Run stages in containers on this machine or another |
 | 4. Console | [design/phases/04-console.md](design/phases/04-console.md) | Monitor runs and edit the factory |
 | 4b. Factories | [design/phases/04b-factories.md](design/phases/04b-factories.md) | Host several factories on one forge, with scoped tokens and opt-in shared runners |
-| 5. Intake | [design/phases/05-intake.md](design/phases/05-intake.md) | Schedules, authenticated webhooks, and opt-in GitHub polling are implemented. The original direct provider endpoint has been retired. |
+| 5. Intake | [design/phases/05-intake.md](design/phases/05-intake.md) | Schedules, authenticated webhooks, and opt-in GitHub polling are implemented. Issue polling discovers existing open issues and tracks changes in SQLite. The original direct provider endpoint has been retired. |
 | 6. Score | [design/phases/06-score.md](design/phases/06-score.md) | Grade a finished stage or task |
 | 7. Benchmark | [design/phases/07-benchmark.md](design/phases/07-benchmark.md) | Replay pinned tasks across configurations |
 | 8. Providers | [design/phases/08-providers.md](design/phases/08-providers.md) | More operating systems, identity, and automation providers |
@@ -23,6 +23,8 @@ This repository holds the design, split by phase. The shared decisions are in [d
 The schemas follow Open Factory Spec v0.2.0 at commit `131a6e0` of `warpdotdev/open-factory-spec`. Where that spec is silent or ambiguous, [design/spec-gaps.md](design/spec-gaps.md) records Forge's interpretation. The HTTP contract is OpenAPI 3.2.1.
 
 Forge exposes an MCP endpoint for its operator and admin operations. The Factory Maintainer example plans, edits, and reviews changes to factory definitions. See [Forge MCP](docs/guides/forge-mcp.md) and [the example](examples/factory-maintainer/README.md).
+
+The [factory library](factory-library/README.md) contains reusable factory definitions you can register with Forge.
 
 ## Layout
 

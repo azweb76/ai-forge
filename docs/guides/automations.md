@@ -91,9 +91,9 @@ deliveryIdHeader: Request-ID # optional: the sender's id, to drop redeliveries
 
 Set `FORGE_GITHUB_POLL=on` in the environment of `forge serve` and start or restart the server. Forge polls the GitHub.com repositories listed in each factory's `factory.yaml`, including repositories whose checkout is deferred.
 
-Set `FORGE_GITHUB_POLL_TOKEN` to a fine-grained personal access token with access to the listed repositories and **Metadata: Read**. This credential is for the server's polling calls. If it is unset, Forge uses the token secret configured for the `github.com` code host, then `GH_TOKEN` or `GITHUB_TOKEN` when the host has no token configured. Local-runner setups can resolve those names from the existing `gh auth token` login. See [GitHub's repository events endpoint](https://docs.github.com/en/rest/activity/events#list-repository-events).
+The polling credential needs access to the listed repositories with **Metadata: Read** for repository events and **Issues: Read** for the issue list. Forge uses `FORGE_GITHUB_POLL_TOKEN` if set, then the token secret configured for the `github.com` code host, then `GH_TOKEN` or `GITHUB_TOKEN` when the host has no token configured. Local-runner setups can resolve those names from an existing GitHub CLI login.
 
-Use a regular GitHub trigger. For example, `automations/triage/automation.md` can start a run for newly opened issues in `acme/widgets` that already carry the `triage` label.
+Use a regular GitHub trigger. For example, `automations/triage/automation.md` can start a run for open issues in `acme/widgets` with the `triage` label when Forge first sees them.
 
 ```markdown
 ---
@@ -109,13 +109,19 @@ Triage the new issue and record what should happen next.
 
 | Event | What Forge polls |
 | --- | --- |
-| `issue_created`, `issue_closed` | Issues opened or closed |
+| `issue_created` | The first scan that sees an open issue |
+| `issue_closed`, `issue_reopened` | A change to a known issue's open or closed state |
+| `issue_updated` | A change to a known issue's title, body, labels, assignees, milestone, lock, or state reason |
 | `pull_request_opened`, `pull_request_closed`, `pull_request_merged` | Pull requests opened, closed without merging, or merged |
 | `push` | A push that changes the head of the repository's current default branch |
 
 Use `repos` and `skip_bots` across these events. Issue and pull request filters also include `labels`, `authors`, `assignees`, `states`, `keywords`, and `mentioned`. Pull request filters include `base_branches` and numeric `pr_numbers`. Push filters include `branches`. Values use Forge's existing scalar, list, or `in` matching where applicable. Changed-file `paths` filters require data beyond this version's feed.
 
-Forge opens no runs for events dated before it starts watching a repository. It saves that cutoff and delivery IDs in the Forge database and checks the available feed again after a restart. It normally polls once a minute and follows GitHub's requested delays. GitHub can delay events by up to six hours and retains up to 300 events from the last 30 days. Forge logs a warning when that window may have dropped events and processes what is still available. A push with multiple commits is one delivery. Forge uses the branch currently reported by GitHub and treats a force-push that changes its head as a push. [GitHub Events API limits](https://docs.github.com/en/rest/activity/events).
+Forge scans the issue list and queues newly discovered open issues oldest first. Runs may execute concurrently. The cache is scoped to a factory and repository and survives restarts. Each scan records the observed state and its deliveries together. Edits between polls may be combined into a single update, and the issue list cannot identify the actor for a change. Comments alone do not trigger an update.
+
+To start issue discovery over for one repository, use the Forge operator API `POST /factories/{factory}/github-issues/{owner}/{repo}/reset`. The next complete scan will deliver a fresh `issue_created` for each current open issue, which can start additional runs. Earlier deliveries and runs stay available, and active runs continue.
+
+Push and pull request events still use the repository activity feed and its activation cutoff. Forge normally polls once a minute and follows GitHub's requested delays. GitHub can delay feed events by up to six hours and retains up to 300 events from the last 30 days. Forge logs a warning when that window may have dropped events. A push with multiple commits is one delivery. Forge uses the branch currently reported by GitHub and treats a force-push that changes its head as a push. [GitHub Events API limits](https://docs.github.com/en/rest/activity/events).
 
 For other integrations, configure an authenticated factory webhook and match its identifier with a `provider: webhook` trigger. The public provider route remains retired.
 

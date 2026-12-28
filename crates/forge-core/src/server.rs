@@ -772,6 +772,9 @@ pub fn handlers() -> BTreeMap<&'static str, Handler> {
         Box::pin(api_intake::ingest_provider_event(s, r))
     });
     m.insert("listDeliveries", |s, r| Box::pin(api_intake::list_deliveries(s, r)));
+    m.insert("resetGithubIssueCache", |s, r| {
+        Box::pin(crate::github_poll::reset_issue_cache(s, r))
+    });
     m.insert("getDelivery", |s, r| Box::pin(api_intake::get_delivery(s, r)));
     m.insert("getOidcConfiguration", |s, r| Box::pin(oidc_configuration(s, r)));
     m.insert("getOidcKeys", |s, r| Box::pin(oidc_keys(s, r)));

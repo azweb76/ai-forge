@@ -10,6 +10,7 @@ use std::sync::Mutex;
 struct Pages {
     first: Vec<Value>,
     second: Vec<Value>,
+    issues: Vec<Value>,
     limited: bool,
 }
 
@@ -101,6 +102,55 @@ fn issue(id: &str, time: i64, action: &str, label: &str) -> Value {
     )
 }
 
+fn issue_record(number: i64, time: i64, state: &str, label: &str) -> Value {
+    let time = chrono::DateTime::from_timestamp_millis(time).unwrap().to_rfc3339();
+    json!({
+        "number": number, "created_at": time, "updated_at": time, "state": state,
+        "title": "A matching issue", "body": "Issue text is untrusted data",
+        "labels": [{ "name": label }]
+    })
+}
+
+#[tokio::test]
+async fn issue_scan_requires_all_pages() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let unavailable = Arc::new(AtomicBool::new(true));
+    let app = Router::new()
+        .route(
+            "/repos/acme/widgets/issues",
+            get(
+                |State(unavailable): State<Arc<AtomicBool>>, Query(query): Query<BTreeMap<String, String>>| async move {
+                    assert_eq!(query["state"], "all");
+                    match query["page"].as_str() {
+                        "1" => (
+                            [("link", "<https://example.invalid/ignored>; rel=\"next\"")],
+                            Json(vec![issue_record(1, 1000, "open", "triage")]),
+                        )
+                            .into_response(),
+                        "2" if unavailable.load(Ordering::Relaxed) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                        "2" => Json(vec![issue_record(2, 2000, "closed", "triage")]).into_response(),
+                        _ => panic!("unexpected issue page"),
+                    }
+                },
+            ),
+        )
+        .with_state(unavailable.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut poller = Poller {
+        http: codehost::client(),
+        api,
+        interval: INTERVAL,
+        backoff: Duration::ZERO,
+    };
+    assert!(poller.fetch_issues("acme/widgets", "fixture").await.is_err());
+    unavailable.store(false, Ordering::Relaxed);
+    assert_eq!(poller.fetch_issues("acme/widgets", "fixture").await.unwrap().len(), 2);
+    server.abort();
+}
+
 fn deliveries(state: &AppState) -> Vec<(String, String)> {
     let db = state.db();
     db.conn_ref()
@@ -161,6 +211,16 @@ Triage this GitHub event.
             get(|| async { Json(json!({ "id": 101, "full_name": "acme/widgets", "default_branch": "main" })) }),
         )
         .route("/repos/acme/widgets/events", get(events))
+        .route(
+            "/repos/acme/widgets/issues",
+            get(
+                |State(pages): State<Arc<Mutex<Pages>>>, Query(query): Query<BTreeMap<String, String>>| async move {
+                    assert_eq!(query["state"], "all");
+                    assert_eq!(query["direction"], "asc");
+                    Json(pages.lock().unwrap().issues.clone())
+                },
+            ),
+        )
         .with_state(pages.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let api = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
@@ -193,6 +253,10 @@ Triage this GitHub event.
             issue("2", baseline + 2_000, "opened", "triage"),
         ];
         pages.second = vec![historical];
+        pages.issues = vec![
+            issue_record(3, baseline + 3_000, "open", "unmatched"),
+            issue_record(2, baseline - 10_000, "open", "triage"),
+        ];
         pages.limited = true;
     }
     assert!(poller.sweep(&state).await.is_err());
@@ -256,8 +320,7 @@ fn closes_and_merges_keep_distinct_trigger_names_and_pushes_are_default_branch_o
         let activity = serde_json::from_value(event(id, 0, kind, payload)).unwrap();
         normalize(&repo, &activity).unwrap()
     };
-    let closed_issue = map("1", "IssuesEvent", json!({"action":"closed", "issue": {}})).unwrap();
-    assert_eq!(closed_issue.name, "issue_closed");
+    assert!(map("1", "IssuesEvent", json!({"action":"closed", "issue": {}})).is_none());
     let pr = |id, action, merged| {
         map(
             id,
@@ -286,4 +349,83 @@ fn closes_and_merges_keep_distinct_trigger_names_and_pushes_are_default_branch_o
     let event = push("refs/heads/main", "b".repeat(40)).unwrap();
     assert_eq!(event.name, "push");
     assert_eq!(event.payload["after"], "b".repeat(40));
+}
+
+#[test]
+fn issue_scans_persist_ordered_changes_and_reset_only_one_subscription() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("cache.sqlite");
+    let mut db = db::Db::open(&database).unwrap();
+    let factory = dir.path().join("factory");
+    fs::create_dir(&factory).unwrap();
+    server::bootstrap_default(&db, &factory).unwrap();
+    let root = db.factory("default").unwrap().unwrap().source;
+    let repo = Repository {
+        id: 101,
+        full_name: "acme/widgets".into(),
+        default_branch: "main".into(),
+    };
+    let other = Repository {
+        id: 202,
+        full_name: "acme/other".into(),
+        default_branch: "main".into(),
+    };
+    let oldest = issue_record(7, 1_000, "open", "triage");
+    let newest = issue_record(3, 2_000, "open", "triage");
+    let mut pull = issue_record(2, 500, "open", "triage");
+    pull["pull_request"] = json!({});
+    let closed = issue_record(1, 0, "closed", "triage");
+    let reset = |db: &mut db::Db, repo: &Repository| {
+        let tx = db.conn().transaction().unwrap();
+        let count = issues::reset(&tx, "default", &root, &repo.full_name, 10_000).unwrap();
+        tx.commit().unwrap();
+        count
+    };
+    let scan = |db: &mut db::Db, repo: &Repository, generation, entries| {
+        let subscription = Subscription {
+            factory: db.factory("default").unwrap().unwrap(),
+            issue_generation: generation,
+        };
+        let entries = issues::Issue::list(entries).unwrap();
+        let tx = db.conn().transaction().unwrap();
+        let mut out = Vec::new();
+        issues::apply(&tx, &subscription, &repo.full_name, repo, &entries, |event| {
+            out.push((
+                event.name,
+                event.payload["issue"]["number"].as_i64().unwrap(),
+                event.delivery_id,
+            ));
+            Ok(())
+        })
+        .unwrap();
+        tx.commit().unwrap();
+        out
+    };
+    assert_eq!(reset(&mut db, &repo), 0);
+    assert_eq!(reset(&mut db, &other), 0);
+    let initial = scan(&mut db, &repo, 1, vec![newest.clone(), oldest.clone(), pull, closed]);
+    assert_eq!(
+        initial
+            .iter()
+            .map(|(name, number, _)| (name.as_str(), *number))
+            .collect::<Vec<_>>(),
+        [("issue_created", 7), ("issue_created", 3)]
+    );
+    assert_eq!(scan(&mut db, &other, 1, vec![oldest.clone()]).len(), 1);
+    drop(db);
+    let mut db = db::Db::open(&database).unwrap();
+    assert!(scan(&mut db, &repo, 1, vec![oldest.clone(), newest.clone()]).is_empty());
+    let mut edited = oldest.clone();
+    edited["body"] = json!("Revised requirements");
+    assert_eq!(scan(&mut db, &repo, 1, vec![edited.clone()])[0].0, "issue_updated");
+    edited["state"] = json!("closed");
+    assert_eq!(scan(&mut db, &repo, 1, vec![edited.clone()])[0].0, "issue_closed");
+    edited["state"] = json!("open");
+    assert_eq!(scan(&mut db, &repo, 1, vec![edited.clone()])[0].0, "issue_reopened");
+    assert_eq!(reset(&mut db, &repo), 3);
+    assert!(scan(&mut db, &other, 1, vec![oldest]).is_empty());
+    assert!(scan(&mut db, &repo, 1, vec![edited.clone()]).is_empty());
+    let replay = scan(&mut db, &repo, 2, vec![edited]);
+    assert_eq!((&*replay[0].0, replay[0].1), ("issue_created", 7));
+    assert_ne!(replay[0].2, initial[0].2);
 }

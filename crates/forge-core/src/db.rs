@@ -817,6 +817,24 @@ impl Db {
             )?;
             tx.execute("INSERT INTO schema_migrations (version) VALUES (14)", [])?;
         }
+        if current < 15 {
+            tx.execute_batch(
+                "ALTER TABLE github_poll_state ADD COLUMN issue_generation INTEGER NOT NULL DEFAULT 0;
+                 CREATE TABLE github_issue_state (
+                     factory_id   TEXT NOT NULL,
+                     factory_root TEXT NOT NULL,
+                     repository   TEXT NOT NULL,
+                     number       INTEGER NOT NULL,
+                     state        TEXT NOT NULL,
+                     fingerprint  TEXT NOT NULL,
+                     revision     INTEGER NOT NULL,
+                     PRIMARY KEY (factory_id, factory_root, repository, number),
+                     FOREIGN KEY (factory_id, factory_root, repository)
+                         REFERENCES github_poll_state(factory_id, factory_root, repository)
+                 );",
+            )?;
+            tx.execute("INSERT INTO schema_migrations (version) VALUES (15)", [])?;
+        }
         let broken: Option<String> = tx
             .query_row("SELECT \"table\" FROM pragma_foreign_key_check LIMIT 1", [], |r| {
                 r.get(0)
